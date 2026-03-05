@@ -139,9 +139,11 @@ final class Configuration implements ConfigurationInterface
                 if (isset($this->entities[$entity]['computed_audit_table_name'])) {
                     continue;
                 }
+
                 if (!class_exists($entity)) {
                     continue;
                 }
+
                 if (!is_subclass_of($entity, Model::class)) {
                     continue;
                 }

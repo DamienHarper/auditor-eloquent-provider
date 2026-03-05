@@ -57,7 +57,8 @@
       "@rector",
       "@cs-fix",
       "@phpstan"
-    ]
+    ],
+    "update-tools": "composer update --working-dir=tools/php-cs-fixer ; composer update --working-dir=tools/phpstan ; composer update --working-dir=tools/rector"
   },
   "config": {
     "sort-packages": true

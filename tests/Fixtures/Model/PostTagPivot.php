@@ -15,5 +15,6 @@ class PostTagPivot extends Pivot
     public $incrementing = false;
 
     public $timestamps = false;
+
     protected $table = 'post_tag';
 }

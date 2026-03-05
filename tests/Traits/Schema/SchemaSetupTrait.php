@@ -60,6 +60,7 @@ trait SchemaSetupTrait
         foreach ($schema->getTables() as $table) {
             $schema->dropIfExists(\is_array($table) ? ($table['name'] ?? '') : $table);
         }
+
         $schema->enableForeignKeyConstraints();
     }
 
@@ -84,12 +85,12 @@ trait SchemaSetupTrait
     private function buildConnectionConfig(): array
     {
         $url = $_ENV['DATABASE_URL'] ?? getenv('DATABASE_URL') ?: 'sqlite:///:memory:';
-        $parsed = parse_url($url);
+        $parsed = parse_url((string) $url);
         $driver = $parsed['scheme'] ?? 'sqlite';
 
         if ('sqlite' === $driver) {
             $database = isset($parsed['path']) && '/:memory:' !== $parsed['path']
-                ? ltrim($parsed['path'], '/')
+                ? mb_ltrim($parsed['path'], '/')
                 : ':memory:';
 
             return ['driver' => 'sqlite', 'database' => $database, 'prefix' => ''];
@@ -98,14 +99,14 @@ trait SchemaSetupTrait
         parse_str($parsed['query'] ?? '', $query);
 
         return [
-            'driver'   => $driver,
-            'host'     => $parsed['host'] ?? '127.0.0.1',
-            'port'     => $parsed['port'] ?? ($driver === 'pgsql' ? 5432 : 3306),
-            'database' => ltrim($parsed['path'] ?? '/auditor', '/'),
+            'driver' => $driver,
+            'host' => $parsed['host'] ?? '127.0.0.1',
+            'port' => $parsed['port'] ?? ('pgsql' === $driver ? 5_432 : 3_306),
+            'database' => mb_ltrim($parsed['path'] ?? '/auditor', '/'),
             'username' => $parsed['user'] ?? 'auditor',
             'password' => $parsed['pass'] ?? '',
-            'charset'  => $query['charset'] ?? 'utf8mb4',
-            'prefix'   => '',
+            'charset' => $query['charset'] ?? 'utf8mb4',
+            'prefix' => '',
         ];
     }
 

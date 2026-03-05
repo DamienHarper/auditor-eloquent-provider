@@ -56,9 +56,11 @@ trait AuditTrait
             if (\in_array($field, $globalIgnored, true)) {
                 continue;
             }
+
             if (\in_array($field, $entityIgnored, true)) {
                 continue;
             }
+
             if (null !== $value) {
                 $diff[$field] = ['new' => $value];
             }
@@ -86,9 +88,11 @@ trait AuditTrait
             if (\in_array($field, $globalIgnored, true)) {
                 continue;
             }
+
             if (\in_array($field, $entityIgnored, true)) {
                 continue;
             }
+
             $old = $originals[$field] ?? null;
 
             if ($old === $new) {
