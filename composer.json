@@ -10,15 +10,6 @@
       "email": "damien.harper@gmail.com"
     }
   ],
-  "repositories": [
-    {
-      "type": "path",
-      "url": "../auditor",
-      "options": {
-        "symlink": true
-      }
-    }
-  ],
   "require": {
     "php": ">=8.4",
     "damienharper/auditor": "dev-feature/eloquent-provider",
