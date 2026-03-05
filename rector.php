@@ -17,6 +17,7 @@ return RectorConfig::configure()
         earlyReturn: true,
         rectorPreset: true,
         phpunitCodeQuality: true,
+        symfonyCodeQuality: true,
     )
     ->withAttributesSets(
         all: true,

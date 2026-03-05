@@ -1,5 +1,16 @@
-/vendor/
-/build/
-/tools/
-*.cache
+.idea/
+vendor/
+tests/coverage/
+docs/changelogs/
+.DS_Store
+.php_cs.cache
+.php-cs-fixer.cache
 .phpunit.result.cache
+.phpunit.cache/
+composer.lock
+*.sqlite
+
+###> phpunit/phpunit ###
+/phpunit.xml
+/.phpunit.cache/
+###< phpunit/phpunit ###

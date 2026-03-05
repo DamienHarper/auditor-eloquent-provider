@@ -22,13 +22,9 @@ trait SchemaSetupTrait
     {
         parent::setUp();
 
-        // Fresh Capsule for each test (SQLite in-memory → guaranteed empty DB)
+        // Fresh Capsule for each test — connection config driven by DATABASE_URL env var
         $capsule = new Manager();
-        $capsule->addConnection([
-            'driver' => 'sqlite',
-            'database' => ':memory:',
-            'prefix' => '',
-        ]);
+        $capsule->addConnection($this->buildConnectionConfig());
         $capsule->setAsGlobal();
         $capsule->bootEloquent();
 
@@ -57,13 +53,14 @@ trait SchemaSetupTrait
     {
         parent::tearDown();
 
-        // SQLite :memory: drops automatically when the connection closes,
-        // but explicitly drop tables to avoid cross-test pollution if the
-        // same connection were reused.
+        // Drop all tables to avoid cross-test pollution.
+        // Works for both SQLite :memory: and real database servers.
         $schema = Manager::schema();
+        $schema->disableForeignKeyConstraints();
         foreach ($schema->getTables() as $table) {
             $schema->dropIfExists(\is_array($table) ? ($table['name'] ?? '') : $table);
         }
+        $schema->enableForeignKeyConstraints();
     }
 
     /**
@@ -72,6 +69,44 @@ trait SchemaSetupTrait
     private function getDefaultConnection(): Connection
     {
         return Manager::connection();
+    }
+
+    /**
+     * Builds an Eloquent connection config array from the DATABASE_URL environment variable.
+     * Falls back to SQLite in-memory when DATABASE_URL is not set.
+     *
+     * Supported URL formats:
+     *   sqlite:///:memory:
+     *   mysql://user:password@host/database?serverVersion=8&charset=utf8mb4
+     *   pgsql://user:password@host/database?serverVersion=15&charset=utf8
+     *   mysql://user:password@host/database?serverVersion=11&charset=utf8mb4  (MariaDB)
+     */
+    private function buildConnectionConfig(): array
+    {
+        $url = $_ENV['DATABASE_URL'] ?? getenv('DATABASE_URL') ?: 'sqlite:///:memory:';
+        $parsed = parse_url($url);
+        $driver = $parsed['scheme'] ?? 'sqlite';
+
+        if ('sqlite' === $driver) {
+            $database = isset($parsed['path']) && '/:memory:' !== $parsed['path']
+                ? ltrim($parsed['path'], '/')
+                : ':memory:';
+
+            return ['driver' => 'sqlite', 'database' => $database, 'prefix' => ''];
+        }
+
+        parse_str($parsed['query'] ?? '', $query);
+
+        return [
+            'driver'   => $driver,
+            'host'     => $parsed['host'] ?? '127.0.0.1',
+            'port'     => $parsed['port'] ?? ($driver === 'pgsql' ? 5432 : 3306),
+            'database' => ltrim($parsed['path'] ?? '/auditor', '/'),
+            'username' => $parsed['user'] ?? 'auditor',
+            'password' => $parsed['pass'] ?? '',
+            'charset'  => $query['charset'] ?? 'utf8mb4',
+            'prefix'   => '',
+        ];
     }
 
     private function createAndInitEloquentProvider(): void

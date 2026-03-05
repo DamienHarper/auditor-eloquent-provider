@@ -1,0 +1,6 @@
+{
+    "require": {
+        "rector/rector": "^2.0",
+        "phpunit/phpunit": "^11.0"
+    }
+}
