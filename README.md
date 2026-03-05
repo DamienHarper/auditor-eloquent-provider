@@ -1,292 +1,77 @@
-# auditor-eloquent-provider
-
-[![PHP](https://img.shields.io/badge/PHP-%3E%3D8.4-blue)](https://php.net)
-[![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
-
-Eloquent ORM provider for the [`damienharper/auditor`](https://github.com/DamienHarper/auditor) audit-log library.
-
-Tracks **inserts**, **updates**, **deletes**, **soft deletes**, and **many-to-many pivot changes** for any Eloquent model — with the same Reader/Query/Filter API as the Doctrine provider.
-
----
-
-## Requirements
+# auditor-eloquent-provider [![Tweet](https://img.shields.io/twitter/url/http/shields.io.svg?style=social)](https://twitter.com/intent/tweet?text=auditor-eloquent-provider,%20Eloquent%20ORM%20audit%20logs%20made%20easy.&url=https://github.com/DamienHarper/auditor-eloquent-provider&hashtags=auditor)
 
-| Component | Version |
-|-----------|---------|
-| PHP | ≥ 8.4 |
-| illuminate/database | ≥ 11.0 |
-| damienharper/auditor | ≥ 5.0 |
+[![Latest Stable Version](https://poser.pugx.org/damienharper/auditor-eloquent-provider/v/stable)](https://packagist.org/packages/damienharper/auditor-eloquent-provider)
+[![Latest Unstable Version](https://poser.pugx.org/damienharper/auditor-eloquent-provider/v/unstable)](https://packagist.org/packages/damienharper/auditor-eloquent-provider)
+[![auditor-eloquent-provider CI](https://github.com/DamienHarper/auditor-eloquent-provider/actions/workflows/ci.yml/badge.svg)](https://github.com/DamienHarper/auditor-eloquent-provider/actions/workflows/ci.yml)
+[![Scrutinizer Code Quality](https://scrutinizer-ci.com/g/DamienHarper/auditor-eloquent-provider/badges/quality-score.png?b=main)](https://scrutinizer-ci.com/g/DamienHarper/auditor-eloquent-provider/?branch=main)
+[![codecov](https://codecov.io/gh/DamienHarper/auditor-eloquent-provider/branch/main/graph/badge.svg)](https://app.codecov.io/gh/DamienHarper/auditor-eloquent-provider/branch/main)
+[![License](https://poser.pugx.org/damienharper/auditor-eloquent-provider/license)](https://packagist.org/packages/damienharper/auditor-eloquent-provider)
+[![Total Downloads](https://poser.pugx.org/damienharper/auditor-eloquent-provider/downloads)](https://packagist.org/packages/damienharper/auditor-eloquent-provider)
+[![Monthly Downloads](https://poser.pugx.org/damienharper/auditor-eloquent-provider/d/monthly)](https://packagist.org/packages/damienharper/auditor-eloquent-provider)
 
-## Installation
+The purpose of `auditor-eloquent-provider` is to bring the power of [`auditor`](https://github.com/DamienHarper/auditor) to applications using Eloquent ORM (Laravel or standalone via Illuminate Database).
 
-```bash
-composer require damienharper/auditor-eloquent-provider
-```
 
----
+## Architecture
+This library implements the two-service architecture defined by the `auditor` core:
+- **Auditing services** responsible for collecting audit events from Eloquent model events
+- **Storage services** responsible for persisting audit entries to the database
 
-## Basic configuration
+Both services are provided by the `EloquentProvider`.
 
-### Standalone (no Laravel)
 
-```php
-use DH\Auditor\Auditor;
-use DH\Auditor\Configuration as AuditorConfiguration;
-use DH\Auditor\Provider\Eloquent\EloquentProvider;
-use DH\Auditor\Provider\Eloquent\Configuration;
-use Illuminate\Database\Capsule\Manager;
-use Illuminate\Events\Dispatcher;
+## EloquentProvider
+`EloquentProvider` offers both auditing and storage services for **Eloquent ORM** models.
+It creates audit logs for all Eloquent model lifecycle changes:
 
-// 1. Bootstrap Illuminate/Capsule
-$capsule = new Manager();
-$capsule->addConnection([
-    'driver'   => 'sqlite',
-    'database' => ':memory:',
-]);
-$dispatcher = new Dispatcher();
-$capsule->setEventDispatcher($dispatcher);
-$capsule->setAsGlobal();
-$capsule->bootEloquent();
+- inserts and updates including their diffs and field-level changes.
+- many-to-many pivot changes, association and dissociation actions (requires a custom `Pivot` model).
+- if available, the user responsible for these changes and their IP address are recorded.
+- audit entries are inserted within the same database transaction as the originating change.
 
-// Share the same dispatcher with Eloquent model events
-\Illuminate\Database\Eloquent\Model::setEventDispatcher($dispatcher);
-Manager::connection()->setEventDispatcher($dispatcher);
+`EloquentProvider` supports the following RDBMS:
+* MySQL
+* MariaDB
+* PostgreSQL
+* SQLite
 
-// 2. Create the provider
-$provider = new EloquentProvider(
-    new Configuration(),
-    new \Symfony\Component\EventDispatcher\EventDispatcher()
-);
+`EloquentProvider` should work with **any other** database supported by Illuminate Database.
+Though, we can only really support the ones we can test with [GitHub Actions](https://github.com/features/actions).
 
-// 3. Register audited entities
-$provider->getConfiguration()->setEntities([
-    App\Models\User::class   => null,
-    App\Models\Post::class   => null,
-]);
+**NOTE:** Bulk operations performed via `Model::query()->update([...])` or `Model::query()->delete()` bypass
+Eloquent model events and are therefore **not tracked**.
 
-// 4. Create the Auditor and register the provider
-$auditor = new Auditor(new AuditorConfiguration());
-$auditor->registerProvider($provider);
 
-// 5. Load attributes and register subscriber
-$provider->registerAuditingService();
-```
+## Official Documentation
+`auditor-eloquent-provider` documentation can be found locally in the [docs/](docs/) folder.
 
----
+- [Introduction](docs/index.md)
+- [Installation](docs/getting-started/installation.md)
+- [Quick Start](docs/getting-started/quick-start.md)
+- [EloquentProvider](docs/providers/eloquent/index.md)
+- [Querying Audits](docs/querying/index.md)
 
-## Entity configuration
 
-### Programmatic
+## Version Information
+| Version | Status                      | Requirements                                           |
+|:--------|:----------------------------|:-------------------------------------------------------|
+| 1.x     | Active development :rocket: | PHP >= 8.4, Illuminate Database >= 11.0, auditor >= 4.0 |
 
-```php
-$provider->getConfiguration()->setEntities([
-    App\Models\User::class => [
-        'enabled'  => true,
-        'roles'    => ['ROLE_ADMIN'],
-        'ignored'  => ['password'],
-    ],
-    App\Models\Post::class => null,  // defaults
-]);
-```
+Changelog is available in [CHANGELOG.md](CHANGELOG.md).
 
-### PHP Attributes
 
-```php
-use DH\Auditor\Attribute\Auditable;
-use DH\Auditor\Attribute\Ignore;
-use DH\Auditor\Attribute\Security;
+## Contributing
+`auditor-eloquent-provider` is an open source project. Contributions made by the community are welcome.
+Send us your ideas, code reviews, pull requests and feature requests to help us improve this project.
 
-#[Auditable]
-#[Security(view: ['ROLE_ADMIN'])]
-class User extends \Illuminate\Database\Eloquent\Model
-{
-    #[Ignore]
-    protected string $password;
-}
-```
+Do not forget to provide unit tests when contributing to this project.
+See [docs/contributing.md](docs/contributing.md) for setup and guidelines.
 
----
 
-## Soft delete tracking
-
-If a model uses `Illuminate\Database\Eloquent\SoftDeletes`, the provider automatically:
-
-- **Soft delete** → audit entry of type `remove` + `extra_data = {"soft_delete": true}`
-- **Force delete** → audit entry of type `remove` with no `soft_delete` flag
-- **Restore** → audit entry of type `update` with `deleted_at` field showing the previous timestamp
-
-No extra configuration required.
-
----
-
-## Many-to-many pivot auditing
-
-Because `BelongsToMany::attach()`/`detach()` performs raw SQL without firing Eloquent model events, M2M auditing requires the relation to use a **custom `Pivot` model**:
-
-```php
-// app/Models/PostTagPivot.php
-use Illuminate\Database\Eloquent\Relations\Pivot;
-
-class PostTagPivot extends Pivot {}
-```
-
-```php
-// In Post model
-public function tags(): BelongsToMany
-{
-    return $this->belongsToMany(Tag::class, 'post_tag')
-                ->using(PostTagPivot::class);
-}
-```
-
-With this in place, `$post->tags()->attach(...)` fires Eloquent model events on `PostTagPivot` and the subscriber captures them as `associate`/`dissociate` audit entries.
-
----
-
-## Reading audit logs
-
-```php
-use DH\Auditor\Provider\Eloquent\Persistence\Reader\Reader;
-use DH\Auditor\Provider\Eloquent\Persistence\Reader\Filter\SimpleFilter;
-use DH\Auditor\Provider\Eloquent\Persistence\Reader\Filter\RangeFilter;
-use DH\Auditor\Provider\Eloquent\Persistence\Reader\Query;
-use DH\Auditor\Model\TransactionType;
-
-$reader = new Reader($provider);
-
-// All audit entries for Post, paginated
-$entries = $reader->createQuery(Post::class)->execute();
-
-// Only inserts
-$query = $reader->createQuery(Post::class, [
-    'type'      => TransactionType::INSERT,
-    'page_size' => 25,
-    'page'      => 1,
-]);
-$entries = $query->execute();
-
-// Filter by object id
-$query = $reader->createQuery(Post::class, ['object_id' => '42', 'page_size' => null]);
-
-// Add filters manually
-$query = $reader->createQuery(Post::class, ['page_size' => null]);
-$query->addFilter(new SimpleFilter(Query::USER_ID, '7'));
-$query->addFilter(new RangeFilter(Query::ID, 100, 200));
-$query->addOrderBy(Query::CREATED_AT, 'DESC');
-$entries = $query->execute();
-
-// Count
-$total = $query->count();
-
-// Group by transaction hash
-$byHash = $reader->getAuditsByTransactionHash('abc123');
-```
-
-### Available filters
-
-| Class | Description |
-|-------|-------------|
-| `SimpleFilter` | Exact match on a column |
-| `RangeFilter` | `BETWEEN` on a column |
-| `DateRangeFilter` | Date range with timezone conversion |
-| `NullFilter` | `IS NULL` on a column |
-| `JsonFilter` | Match a key inside a JSON column |
-
-### Query constants (filterable fields)
-
-| Constant | Column |
-|----------|--------|
-| `Query::TYPE` | `type` |
-| `Query::OBJECT_ID` | `object_id` |
-| `Query::TRANSACTION_HASH` | `transaction_hash` |
-| `Query::USER_ID` | `blame_id` |
-| `Query::CREATED_AT` | `created_at` |
-| `Query::ID` | `id` |
-
----
-
-## Blame / user info
-
-Implement a user provider callable on the auditor configuration:
-
-```php
-use DH\Auditor\Configuration as AuditorConfiguration;
-
-$auditorConfig = new AuditorConfiguration();
-$auditorConfig->setUserProvider(static function (): array {
-    // Return info about the current user
-    $user = auth()->user();
-    return [
-        'id'       => $user?->id,
-        'username' => $user?->email,
-        'ip'       => request()->ip(),
-        'firewall' => 'main',
-        'fqdn'     => gethostname() ?: null,
-    ];
-});
-```
-
----
-
-## Extra data
-
-Attach arbitrary metadata to every audit entry via a global provider:
-
-```php
-$auditorConfig->setExtraDataProvider(static function (): array {
-    return ['request_id' => (string) Str::uuid()];
-});
-```
-
-The data is stored in the `extra_data` JSON column and accessible as `$entry->extraData['request_id']`.
-
----
-
-## Multi-connection setup
-
-When audit rows should be written to a different DB connection than the audited models, provide a storage mapper callable:
-
-```php
-$provider->getConfiguration()->setStorageMapper(
-    static fn (string $entity): string => 'audit_connection'
-);
-```
-
----
-
-## Schema management
-
-The `SchemaManager` creates and updates audit tables automatically:
-
-```php
-use DH\Auditor\Provider\Eloquent\Persistence\Schema\SchemaManager;
-
-$schemaManager = new SchemaManager($provider);
-$schemaManager->updateAuditSchema();  // idempotent — safe to call on every deploy
-```
-
-Each audited entity gets an `{entity_table}_audit` table (configurable via `table_prefix` / `table_suffix` in `Configuration`).
-
----
-
-## Running tests
-
-```bash
-composer install
-composer test            # all tests (SQLite in-memory)
-composer test:coverage   # with Xdebug coverage
-```
-
-## Code quality
-
-```bash
-composer qa              # rector + cs-fix + phpstan
-composer cs-fix          # style only
-composer phpstan         # static analysis
-```
-
----
+## Credits
+- Thanks to [all contributors](https://github.com/DamienHarper/auditor-eloquent-provider/graphs/contributors)
+- Built on top of the [`auditor`](https://github.com/DamienHarper/auditor) core library by [Damien Harper](https://github.com/DamienHarper)
+- Special thanks to [JetBrains](https://www.jetbrains.com/?from=auditor) for their *Licenses for Open Source Development*
 
 ## License
-
-MIT — see [LICENSE](LICENSE).
+`auditor-eloquent-provider` is free to use and is licensed under the [MIT license](http://www.opensource.org/licenses/mit-license.php)
