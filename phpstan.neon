@@ -1,0 +1,27 @@
+parameters:
+    level: max
+    inferPrivatePropertyTypeFromConstructor: true
+    treatPhpDocTypesAsCertain: false
+
+    paths:
+        - src
+
+    ignoreErrors:
+        - identifier: missingType.iterableValue
+        - identifier: missingType.generics
+        # Illuminate magic properties / mixed return values (no larastan stubs)
+        - identifier: method.notFound
+        # TODO: Fix these typing issues progressively (PHPStan 2.x is stricter)
+        - identifier: assign.propertyType
+        - identifier: argument.type
+        - identifier: return.type
+        - identifier: offsetAccess.nonOffsetAccessible
+        - identifier: offsetAccess.invalidOffset
+        - identifier: offsetAccess.nonArray
+        - identifier: offsetAssign.valueType
+        - identifier: array.invalidKey
+        - identifier: foreach.nonIterable
+        - identifier: binaryOp.invalid
+        - identifier: cast.string
+        - identifier: function.alreadyNarrowedType
+        - identifier: catch.neverThrown

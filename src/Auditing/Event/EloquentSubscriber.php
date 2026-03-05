@@ -1,0 +1,343 @@
+<?php
+
+declare(strict_types=1);
+
+namespace DH\Auditor\Provider\Eloquent\Auditing\Event;
+
+use DH\Auditor\Provider\Eloquent\EloquentProvider;
+use DH\Auditor\Provider\Eloquent\Model\PivotTarget;
+use DH\Auditor\Provider\Eloquent\Model\Transaction;
+use Illuminate\Contracts\Events\Dispatcher;
+use Illuminate\Database\Connection;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\Pivot;
+use Illuminate\Database\Events\TransactionCommitted;
+use Illuminate\Database\Events\TransactionRolledBack;
+
+/**
+ * Listens to Eloquent model events and DB transaction events, buffers changes into
+ * Transaction objects, and flushes them via TransactionManager at the right time.
+ *
+ * M2M pivot auditing requires BelongsToMany relations to use a custom Pivot model class
+ * via `->using(SomePivot::class)`. Standard `attach()`/`detach()` without a custom pivot
+ * class performs raw SQL and does not fire Eloquent model events.
+ */
+final class EloquentSubscriber
+{
+    /** @var array<string, Transaction> Active transactions keyed by connection name */
+    private array $transactions = [];
+
+    /** @var \WeakMap<Model, array<string, mixed>> Attributes captured in 'creating' (before ID assigned) */
+    private \WeakMap $pendingInserts;
+
+    /** @var \WeakMap<Model, array{dirty: array<string, mixed>, originals: array<string, mixed>}> */
+    private \WeakMap $pendingUpdates;
+
+    /** @var \WeakMap<Model, mixed> Entity IDs captured in 'deleting' */
+    private \WeakMap $pendingDeletes;
+
+    /** @var \WeakMap<Model, bool> Tracks whether a delete is a soft-delete */
+    private \WeakMap $pendingSoftDeletes;
+
+    public function __construct(private readonly EloquentProvider $provider)
+    {
+        $this->pendingInserts = new \WeakMap();
+        $this->pendingUpdates = new \WeakMap();
+        $this->pendingDeletes = new \WeakMap();
+        $this->pendingSoftDeletes = new \WeakMap();
+    }
+
+    /**
+     * Register all event listeners on the Eloquent/DB event dispatcher.
+     */
+    public function register(Dispatcher $dispatcher): void
+    {
+        $dispatcher->listen('eloquent.creating: *', $this->onCreating(...));
+        $dispatcher->listen('eloquent.created: *', $this->onCreated(...));
+        $dispatcher->listen('eloquent.updating: *', $this->onUpdating(...));
+        $dispatcher->listen('eloquent.updated: *', $this->onUpdated(...));
+        $dispatcher->listen('eloquent.deleting: *', $this->onDeleting(...));
+        $dispatcher->listen('eloquent.deleted: *', $this->onDeleted(...));
+        $dispatcher->listen('eloquent.restoring: *', $this->onRestoring(...));
+        $dispatcher->listen('eloquent.restored: *', $this->onRestored(...));
+        $dispatcher->listen(TransactionCommitted::class, $this->onTransactionCommitted(...));
+        $dispatcher->listen(TransactionRolledBack::class, $this->onTransactionRolledBack(...));
+    }
+
+    // -------------------------------------------------------------------------
+    // INSERT
+    // -------------------------------------------------------------------------
+
+    public function onCreating(string $event, array $payload): void
+    {
+        $model = $payload[0] ?? null;
+        if (!$model instanceof Model || $model instanceof Pivot) {
+            return;
+        }
+
+        if (!$this->provider->isAudited($model)) {
+            return;
+        }
+
+        $this->pendingInserts[$model] = $model->getAttributes();
+    }
+
+    public function onCreated(string $event, array $payload): void
+    {
+        $model = $payload[0] ?? null;
+        if (!$model instanceof Model) {
+            return;
+        }
+
+        // Pivot models → handle as M2M associate
+        if ($model instanceof Pivot) {
+            $this->handlePivotCreated($model);
+
+            return;
+        }
+
+        if (!$this->provider->isAudited($model)) {
+            return;
+        }
+
+        $attributes = $this->pendingInserts[$model] ?? $model->getAttributes();
+        // Ensure the PK is included (it's set after the actual INSERT)
+        $attributes[$model->getKeyName()] = $model->getKey();
+        unset($this->pendingInserts[$model]);
+
+        $transaction = $this->getOrCreateTransaction($model->getConnection()->getName());
+        $transaction->insert($model, $attributes);
+        $this->maybeFlush($model->getConnection());
+    }
+
+    // -------------------------------------------------------------------------
+    // UPDATE
+    // -------------------------------------------------------------------------
+
+    public function onUpdating(string $event, array $payload): void
+    {
+        $model = $payload[0] ?? null;
+        if (!$model instanceof Model || $model instanceof Pivot) {
+            return;
+        }
+
+        if (!$this->provider->isAudited($model)) {
+            return;
+        }
+
+        $dirty = $model->getDirty();
+        $originals = [];
+        foreach (array_keys($dirty) as $field) {
+            $originals[$field] = $model->getOriginal($field);
+        }
+
+        $this->pendingUpdates[$model] = ['dirty' => $dirty, 'originals' => $originals];
+    }
+
+    public function onUpdated(string $event, array $payload): void
+    {
+        $model = $payload[0] ?? null;
+        if (!$model instanceof Model || $model instanceof Pivot) {
+            return;
+        }
+
+        if (!$this->provider->isAudited($model)) {
+            return;
+        }
+
+        $changeset = $this->pendingUpdates[$model] ?? ['dirty' => [], 'originals' => []];
+        unset($this->pendingUpdates[$model]);
+
+        if ([] === $changeset['dirty']) {
+            return;
+        }
+
+        $transaction = $this->getOrCreateTransaction($model->getConnection()->getName());
+        $transaction->update($model, $changeset);
+        $this->maybeFlush($model->getConnection());
+    }
+
+    // -------------------------------------------------------------------------
+    // DELETE / SOFT-DELETE
+    // -------------------------------------------------------------------------
+
+    public function onDeleting(string $event, array $payload): void
+    {
+        $model = $payload[0] ?? null;
+        if (!$model instanceof Model || $model instanceof Pivot) {
+            return;
+        }
+
+        if (!$this->provider->isAudited($model)) {
+            return;
+        }
+
+        $this->pendingDeletes[$model] = $model->getKey();
+
+        // Detect soft-delete: model uses SoftDeletes trait and is not force-deleting
+        if (method_exists($model, 'isForceDeleting') && !$model->isForceDeleting()) {
+            $this->pendingSoftDeletes[$model] = true;
+        }
+    }
+
+    public function onDeleted(string $event, array $payload): void
+    {
+        $model = $payload[0] ?? null;
+        if (!$model instanceof Model) {
+            return;
+        }
+
+        // Pivot models → handle as M2M dissociate
+        if ($model instanceof Pivot) {
+            $this->handlePivotDeleted($model);
+
+            return;
+        }
+
+        if (!$this->provider->isAudited($model)) {
+            return;
+        }
+
+        $id = $this->pendingDeletes[$model] ?? $model->getKey();
+        $isSoftDelete = $this->pendingSoftDeletes[$model] ?? false;
+        unset($this->pendingDeletes[$model], $this->pendingSoftDeletes[$model]);
+
+        $extraData = $isSoftDelete ? json_encode(['soft_delete' => true], JSON_THROW_ON_ERROR) : null;
+
+        $transaction = $this->getOrCreateTransaction($model->getConnection()->getName());
+        $transaction->removeWithExtraData($model, $id, $extraData);
+        $this->maybeFlush($model->getConnection());
+    }
+
+    // -------------------------------------------------------------------------
+    // SOFT-DELETE RESTORE
+    // -------------------------------------------------------------------------
+
+    public function onRestoring(string $event, array $payload): void
+    {
+        $model = $payload[0] ?? null;
+        if (!$model instanceof Model || !$this->provider->isAudited($model)) {
+            return;
+        }
+
+        $deletedAtColumn = method_exists($model, 'getDeletedAtColumn') ? $model->getDeletedAtColumn() : 'deleted_at';
+        $this->pendingUpdates[$model] = [
+            'dirty' => [$deletedAtColumn => null],
+            'originals' => [$deletedAtColumn => $model->getAttribute($deletedAtColumn)],
+        ];
+    }
+
+    public function onRestored(string $event, array $payload): void
+    {
+        $model = $payload[0] ?? null;
+        if (!$model instanceof Model || !$this->provider->isAudited($model)) {
+            return;
+        }
+
+        $changeset = $this->pendingUpdates[$model] ?? ['dirty' => [], 'originals' => []];
+        unset($this->pendingUpdates[$model]);
+
+        if ([] === $changeset['dirty']) {
+            return;
+        }
+
+        $transaction = $this->getOrCreateTransaction($model->getConnection()->getName());
+        $transaction->update($model, $changeset);
+        $this->maybeFlush($model->getConnection());
+    }
+
+    // -------------------------------------------------------------------------
+    // DB TRANSACTION EVENTS
+    // -------------------------------------------------------------------------
+
+    public function onTransactionCommitted(TransactionCommitted $event): void
+    {
+        $connectionName = $event->connectionName;
+        if (isset($this->transactions[$connectionName])) {
+            $this->provider->getTransactionManager()->process($this->transactions[$connectionName]);
+            unset($this->transactions[$connectionName]);
+        }
+    }
+
+    public function onTransactionRolledBack(TransactionRolledBack $event): void
+    {
+        unset($this->transactions[$event->connectionName]);
+    }
+
+    // -------------------------------------------------------------------------
+    // Helpers
+    // -------------------------------------------------------------------------
+
+    private function getOrCreateTransaction(string $connectionName): Transaction
+    {
+        return $this->transactions[$connectionName] ??= new Transaction($connectionName);
+    }
+
+    private function maybeFlush(Connection $connection): void
+    {
+        // If not inside an explicit transaction, flush immediately (auto-commit mode)
+        if (0 === $connection->transactionLevel()) {
+            $connectionName = $connection->getName();
+            if (isset($this->transactions[$connectionName])) {
+                $this->provider->getTransactionManager()->process($this->transactions[$connectionName]);
+                unset($this->transactions[$connectionName]);
+            }
+        }
+    }
+
+    /**
+     * Handle a Pivot model creation as an M2M associate audit entry.
+     * Requires the BelongsToMany relation to use ->using(SomePivot::class).
+     */
+    private function handlePivotCreated(Pivot $model): void
+    {
+        $parent = $model->pivotParent;
+        if (!$parent instanceof Model || !$this->provider->isAudited($parent)) {
+            return;
+        }
+
+        $relatedId = $model->getAttribute($model->getRelatedKey());
+        $relatedClass = $model->pivotRelated instanceof Model ? $model->pivotRelated::class : null;
+        $joinTable = $model->getTable();
+
+        $target = new PivotTarget($relatedId);
+        $mapping = [
+            'target_id' => $relatedId,
+            'target_class' => $relatedClass,
+            'join_table' => $joinTable,
+            'relation' => null,
+        ];
+
+        $transaction = $this->getOrCreateTransaction($model->getConnection()->getName());
+        $transaction->associate($parent, $target, $mapping);
+        $this->maybeFlush($model->getConnection());
+    }
+
+    /**
+     * Handle a Pivot model deletion as an M2M dissociate audit entry.
+     * Requires the BelongsToMany relation to use ->using(SomePivot::class).
+     */
+    private function handlePivotDeleted(Pivot $model): void
+    {
+        $parent = $model->pivotParent;
+        if (!$parent instanceof Model || !$this->provider->isAudited($parent)) {
+            return;
+        }
+
+        $relatedId = $model->getAttribute($model->getRelatedKey());
+        $relatedClass = $model->pivotRelated instanceof Model ? $model->pivotRelated::class : null;
+        $joinTable = $model->getTable();
+
+        $target = new PivotTarget($relatedId);
+        $mapping = [
+            'target_id' => $relatedId,
+            'target_class' => $relatedClass,
+            'join_table' => $joinTable,
+            'relation' => null,
+        ];
+
+        $transaction = $this->getOrCreateTransaction($model->getConnection()->getName());
+        $transaction->dissociate($parent, $target, $mapping);
+        $this->maybeFlush($model->getConnection());
+    }
+}

@@ -1,0 +1,177 @@
+<?php
+
+declare(strict_types=1);
+
+namespace DH\Auditor\Provider\Eloquent\Tests\Persistence\Reader;
+
+use DH\Auditor\Exception\AccessDeniedException;
+use DH\Auditor\Exception\InvalidArgumentException;
+use DH\Auditor\Model\Entry;
+use DH\Auditor\Model\TransactionType;
+use DH\Auditor\Provider\Eloquent\Persistence\Reader\Reader;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Author;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Comment;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Post;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Tag;
+use DH\Auditor\Provider\Eloquent\Tests\Traits\Schema\BlogSchemaSetupTrait;
+use PHPUnit\Framework\Attributes\Small;
+use PHPUnit\Framework\TestCase;
+
+/**
+ * @internal
+ */
+#[Small]
+final class ReaderTest extends TestCase
+{
+    use BlogSchemaSetupTrait;
+
+    public function testReaderCanBeInstantiated(): void
+    {
+        $this->assertInstanceOf(Reader::class, $this->reader());
+        $this->assertSame($this->provider, $this->reader()->getProvider());
+    }
+
+    public function testCreateQueryThrowsForNonAuditableEntity(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->reader()->createQuery(\stdClass::class);
+    }
+
+    public function testGetEntityTableName(): void
+    {
+        $this->assertSame('authors', $this->reader()->getEntityTableName(Author::class));
+        $this->assertSame('posts', $this->reader()->getEntityTableName(Post::class));
+        $this->assertSame('comments', $this->reader()->getEntityTableName(Comment::class));
+        $this->assertSame('tags', $this->reader()->getEntityTableName(Tag::class));
+    }
+
+    public function testGetEntityAuditTableName(): void
+    {
+        $this->assertSame('authors_audit', $this->reader()->getEntityAuditTableName(Author::class));
+        $this->assertSame('posts_audit', $this->reader()->getEntityAuditTableName(Post::class));
+    }
+
+    public function testAuthorAuditContainsInserts(): void
+    {
+        $entries = $this->reader()->createQuery(Author::class, ['type' => TransactionType::INSERT])->execute();
+        $this->assertCount(3, $entries);
+
+        foreach ($entries as $entry) {
+            $this->assertInstanceOf(Entry::class, $entry);
+            $this->assertSame(TransactionType::INSERT, $entry->type);
+        }
+    }
+
+    public function testAuthorAuditContainsUpdate(): void
+    {
+        $entries = $this->reader()->createQuery(Author::class, ['type' => TransactionType::UPDATE])->execute();
+        $this->assertCount(1, $entries);
+        $this->assertSame(TransactionType::UPDATE, $entries[0]->type);
+    }
+
+    public function testAuthorAuditContainsDelete(): void
+    {
+        $entries = $this->reader()->createQuery(Author::class, ['type' => TransactionType::REMOVE])->execute();
+        $this->assertCount(1, $entries);
+        $this->assertSame(TransactionType::REMOVE, $entries[0]->type);
+    }
+
+    public function testAuthorAuditTotalCount(): void
+    {
+        $count = $this->reader()->createQuery(Author::class, ['page_size' => null])->count();
+        $this->assertSame(5, $count); // 3 inserts + 1 update + 1 delete
+    }
+
+    public function testTagAuditContainsOnlyInserts(): void
+    {
+        $entries = $this->reader()->createQuery(Tag::class, ['page_size' => null])->execute();
+        $this->assertCount(5, $entries);
+
+        foreach ($entries as $entry) {
+            $this->assertSame(TransactionType::INSERT, $entry->type);
+        }
+    }
+
+    public function testPostAuditContainsAssociations(): void
+    {
+        $entries = $this->reader()->createQuery(Post::class, ['type' => TransactionType::ASSOCIATE, 'page_size' => null])->execute();
+        $this->assertCount(8, $entries); // 2 + 3 + 3 associations
+    }
+
+    public function testPostAuditContainsDissociations(): void
+    {
+        $entries = $this->reader()->createQuery(Post::class, ['type' => TransactionType::DISSOCIATE, 'page_size' => null])->execute();
+        $this->assertCount(2, $entries); // post4 detaches tag4 + tag5
+    }
+
+    public function testCommentAuditContainsInsertsAndUpdates(): void
+    {
+        $insertCount = $this->reader()->createQuery(Comment::class, ['type' => TransactionType::INSERT])->count();
+        $updateCount = $this->reader()->createQuery(Comment::class, ['type' => TransactionType::UPDATE])->count();
+        $this->assertSame(3, $insertCount);
+        $this->assertSame(3, $updateCount);
+    }
+
+    public function testFilterByObjectId(): void
+    {
+        $entries = $this->reader()->createQuery(Author::class, ['object_id' => '1', 'page_size' => null])->execute();
+        $this->assertNotEmpty($entries);
+        foreach ($entries as $entry) {
+            $this->assertSame('1', $entry->objectId);
+        }
+    }
+
+    public function testGetAuditsByTransactionHashReturnsGroupedEntries(): void
+    {
+        // Get a known transaction hash from an author insert
+        $insertEntries = $this->reader()->createQuery(Author::class, ['type' => TransactionType::INSERT, 'page_size' => null])->execute();
+        $this->assertNotEmpty($insertEntries);
+
+        $hash = $insertEntries[0]->transactionHash;
+        $results = $this->reader()->getAuditsByTransactionHash($hash);
+
+        // Transaction 1 includes authors, posts, comments, tags — all in the same transaction hash
+        $this->assertNotEmpty($results);
+        // At least one entity class should have entries
+        $this->assertGreaterThan(0, array_sum(array_map(count(...), $results)));
+    }
+
+    public function testBlameInfoIsPopulated(): void
+    {
+        $entries = $this->reader()->createQuery(Author::class, ['type' => TransactionType::INSERT, 'page_size' => null])->execute();
+        $this->assertNotEmpty($entries);
+
+        $entry = $entries[0];
+        $this->assertNotNull($entry->userId);
+        $this->assertNotNull($entry->username);
+        $this->assertNotNull($entry->ip);
+    }
+
+    public function testPaginate(): void
+    {
+        $query = $this->reader()->createQuery(Post::class, ['page_size' => null]);
+        $page = $this->reader()->paginate($query, 1, 5);
+
+        $this->assertArrayHasKey('results', $page);
+        $this->assertArrayHasKey('numResults', $page);
+        $this->assertArrayHasKey('numPages', $page);
+        $this->assertArrayHasKey('currentPage', $page);
+        $this->assertSame(1, $page['currentPage']);
+        $this->assertGreaterThan(0, $page['numResults']);
+    }
+
+    public function testRoleCheckerDeniesAccess(): void
+    {
+        $this->provider->getAuditor()->getConfiguration()->setRoleChecker(
+            static fn (string $entity, string $scope): bool => false
+        );
+
+        $this->expectException(AccessDeniedException::class);
+        $this->reader()->createQuery(Author::class);
+    }
+
+    private function reader(): Reader
+    {
+        return new Reader($this->provider);
+    }
+}
