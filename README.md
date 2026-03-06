@@ -9,7 +9,7 @@
 [![Total Downloads](https://poser.pugx.org/damienharper/auditor-eloquent-provider/downloads)](https://packagist.org/packages/damienharper/auditor-eloquent-provider)
 [![Monthly Downloads](https://poser.pugx.org/damienharper/auditor-eloquent-provider/d/monthly)](https://packagist.org/packages/damienharper/auditor-eloquent-provider)
 
-The purpose of `auditor-eloquent-provider` is to bring the power of [`auditor`](https://github.com/DamienHarper/auditor) to applications using Eloquent ORM (Laravel or standalone via Illuminate Database).
+The purpose of `auditor-eloquent-provider` is to bring the auditing features of [`auditor`](https://github.com/DamienHarper/auditor) to applications using Eloquent ORM (Laravel or standalone via Illuminate Database).
 
 
 ## Architecture
