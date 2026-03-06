@@ -3,7 +3,6 @@
 [![Latest Stable Version](https://poser.pugx.org/damienharper/auditor-eloquent-provider/v/stable)](https://packagist.org/packages/damienharper/auditor-eloquent-provider)
 [![Latest Unstable Version](https://poser.pugx.org/damienharper/auditor-eloquent-provider/v/unstable)](https://packagist.org/packages/damienharper/auditor-eloquent-provider)
 [![auditor-eloquent-provider CI](https://github.com/DamienHarper/auditor-eloquent-provider/actions/workflows/ci-1.x.yml/badge.svg)](https://github.com/DamienHarper/auditor-eloquent-provider/actions/workflows/ci-1.x.yml)
-[![Scrutinizer Code Quality](https://scrutinizer-ci.com/g/DamienHarper/auditor-eloquent-provider/badges/quality-score.png?b=main)](https://scrutinizer-ci.com/g/DamienHarper/auditor-eloquent-provider/?branch=main)
 [![codecov](https://codecov.io/gh/DamienHarper/auditor-eloquent-provider/branch/main/graph/badge.svg)](https://app.codecov.io/gh/DamienHarper/auditor-eloquent-provider/branch/main)
 [![License](https://poser.pugx.org/damienharper/auditor-eloquent-provider/license)](https://packagist.org/packages/damienharper/auditor-eloquent-provider)
 [![Total Downloads](https://poser.pugx.org/damienharper/auditor-eloquent-provider/downloads)](https://packagist.org/packages/damienharper/auditor-eloquent-provider)
