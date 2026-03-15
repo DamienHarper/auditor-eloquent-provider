@@ -16,7 +16,8 @@
     "illuminate/database": "^11.0 || ^12.0",
     "illuminate/events": "^11.0 || ^12.0",
     "illuminate/container": "^11.0 || ^12.0",
-    "symfony/event-dispatcher": "^7.0 || ^8.0"
+    "symfony/event-dispatcher": "^7.0 || ^8.0",
+    "symfony/service-contracts": "^3.0"
   },
   "require-dev": {
     "ext-pdo": "*",
