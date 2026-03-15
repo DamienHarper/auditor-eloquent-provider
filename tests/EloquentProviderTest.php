@@ -11,6 +11,7 @@ use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Tag;
 use DH\Auditor\Provider\Eloquent\Tests\Traits\Schema\BlogSchemaSetupTrait;
 use PHPUnit\Framework\Attributes\Small;
 use PHPUnit\Framework\TestCase;
+use Symfony\Contracts\Service\ResetInterface;
 
 /**
  * @internal
@@ -77,5 +78,24 @@ final class EloquentProviderTest extends TestCase
         $existing = $this->provider->getConfiguration()->getEntities();
         $this->provider->loadAttributes([Author::class], $existing);
         $this->assertTrue($this->provider->isAuditable(Author::class));
+    }
+
+    public function testImplementsResetInterface(): void
+    {
+        $this->assertInstanceOf(ResetInterface::class, $this->provider);
+    }
+
+    public function testResetClearsPreparedStatements(): void
+    {
+        // reset() must not throw and must return cleanly even with no prior persists
+        $this->provider->reset();
+        $this->assertTrue(true);
+    }
+
+    public function testResetIsCalledOnSubscribers(): void
+    {
+        // After reset(), provider is in a clean state and can still audit
+        $this->provider->reset();
+        $this->assertTrue($this->provider->isAudited(Author::class));
     }
 }

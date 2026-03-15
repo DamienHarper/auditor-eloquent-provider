@@ -3,6 +3,7 @@ name: auditor-eloquent-provider CI
 on:
   schedule:
     - cron: 0 0 * * *
+  workflow_dispatch:
   pull_request:
     branches:
       - main
@@ -10,6 +11,7 @@ on:
     branches:
       - main
       - "feature/**"
+
 
 jobs:
 
@@ -19,19 +21,13 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Setup PHP
         uses: shivammathur/setup-php@v2
         with:
           php-version: '8.4'
           extensions: composer:v2
-
-      - name: Configure auditor VCS repository
-        run: |
-          composer config minimum-stability dev
-          composer config prefer-stable true
-          composer config repositories.auditor-vcs vcs https://github.com/DamienHarper/auditor.git
 
       - name: Install PHP-CS-Fixer
         run: composer install --no-progress --ansi --working-dir=tools/php-cs-fixer
@@ -95,6 +91,7 @@ jobs:
           - '8.5'
         illuminate:
           - '11.*'
+          - '12.*'
         db:
           - sqlite
           - mysql
@@ -121,7 +118,7 @@ jobs:
         run: sudo service mysql stop # Shutdown the Default MySQL, "sudo" is necessary, please do not remove it
 
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Setup PHP
         uses: shivammathur/setup-php@v2
@@ -129,12 +126,6 @@ jobs:
           php-version: ${{ matrix.php }}
           extensions: composer:v2, pdo_mysql, pdo_pgsql, pcov
           coverage: pcov
-
-      - name: Configure auditor VCS repository
-        run: |
-          composer config minimum-stability dev
-          composer config prefer-stable true
-          composer config repositories.auditor-vcs vcs https://github.com/DamienHarper/auditor.git
 
       - name: Get Composer Cache Directory
         id: composer-cache

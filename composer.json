@@ -12,10 +12,10 @@
   ],
   "require": {
     "php": ">=8.4",
-    "damienharper/auditor": "dev-master",
-    "illuminate/database": "^11.0",
-    "illuminate/events": "^11.0",
-    "illuminate/container": "^11.0",
+    "damienharper/auditor": "^4.2",
+    "illuminate/database": "^11.0 || ^12.0",
+    "illuminate/events": "^11.0 || ^12.0",
+    "illuminate/container": "^11.0 || ^12.0",
     "symfony/event-dispatcher": "^7.0 || ^8.0"
   },
   "require-dev": {

@@ -145,6 +145,48 @@ $connection = $storageService->getConnection();
 
 ---
 
+## ♻️ Long-Running Processes (Laravel Queue Workers)
+
+When running auditor inside **Laravel Queue workers**, the database connection may be reset between jobs. Without proper handling, only the first job is audited correctly — subsequent jobs silently fail because:
+
+- The `EloquentSubscriber` holds stale transaction state from the previous job.
+- The `EloquentProvider` reuses cached `PDOStatement` objects bound to a closed connection.
+
+`EloquentProvider` implements `Symfony\Contracts\Service\ResetInterface`. Its `reset()` method clears the prepared statement cache and resets all subscriber transaction caches, ensuring clean state between jobs.
+
+### Wiring `kernel.reset` in Laravel
+
+For Laravel to call `reset()` automatically between jobs, you can call it explicitly in your job's `handle()` method, or wire it into the container lifecycle:
+
+**Manual call in worker middleware**
+
+```php
+// app/Queue/Middleware/ResetAuditor.php
+use DH\Auditor\Provider\Eloquent\EloquentProvider;
+
+class ResetAuditor
+{
+    public function __construct(private readonly EloquentProvider $provider) {}
+
+    public function handle(mixed $job, \Closure $next): void
+    {
+        $this->provider->reset();
+        $next($job);
+    }
+}
+```
+
+**Via Laravel's service container termination callback**
+
+```php
+// AppServiceProvider::register()
+$this->app->terminating(function () {
+    $this->app->make(EloquentProvider::class)->reset();
+});
+```
+
+---
+
 ## Next Steps
 
 - 🗄️ [Multi-Database Setup](multi-database.md)

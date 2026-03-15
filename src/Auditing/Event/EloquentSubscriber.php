@@ -13,6 +13,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\Pivot;
 use Illuminate\Database\Events\TransactionCommitted;
 use Illuminate\Database\Events\TransactionRolledBack;
+use Symfony\Contracts\Service\ResetInterface;
 
 /**
  * Listens to Eloquent model events and DB transaction events, buffers changes into
@@ -22,7 +23,7 @@ use Illuminate\Database\Events\TransactionRolledBack;
  * via `->using(SomePivot::class)`. Standard `attach()`/`detach()` without a custom pivot
  * class performs raw SQL and does not fire Eloquent model events.
  */
-final class EloquentSubscriber
+final class EloquentSubscriber implements ResetInterface
 {
     /** @var array<string, Transaction> Active transactions keyed by connection name */
     private array $transactions = [];
@@ -41,6 +42,21 @@ final class EloquentSubscriber
 
     public function __construct(private readonly EloquentProvider $provider)
     {
+        $this->pendingInserts = new \WeakMap();
+        $this->pendingUpdates = new \WeakMap();
+        $this->pendingDeletes = new \WeakMap();
+        $this->pendingSoftDeletes = new \WeakMap();
+    }
+
+    /**
+     * Resets the subscriber state for long-running processes (e.g. Laravel Queue workers).
+     *
+     * Clears all buffered transaction data and pending change state so the next
+     * message/job starts with a clean slate.
+     */
+    public function reset(): void
+    {
+        $this->transactions = [];
         $this->pendingInserts = new \WeakMap();
         $this->pendingUpdates = new \WeakMap();
         $this->pendingDeletes = new \WeakMap();

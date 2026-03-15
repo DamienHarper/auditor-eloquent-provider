@@ -16,8 +16,9 @@ use DH\Auditor\Provider\Eloquent\Service\StorageService;
 use DH\Auditor\Provider\ProviderInterface;
 use DH\Auditor\Provider\Service\AuditingServiceInterface;
 use Illuminate\Database\Eloquent\Model;
+use Symfony\Contracts\Service\ResetInterface;
 
-final class EloquentProvider extends AbstractProvider
+final class EloquentProvider extends AbstractProvider implements ResetInterface
 {
     private const array FIELDS = [
         'type' => '?',
@@ -39,6 +40,9 @@ final class EloquentProvider extends AbstractProvider
     /** @var array<string, \PDOStatement> Prepared statement cache keyed by "spl_object_id(pdo).table" */
     private array $preparedStatements = [];
 
+    /** @var EloquentSubscriber[] */
+    private array $subscribers = [];
+
     public function __construct(ConfigurationInterface $configuration)
     {
         $this->configuration = $configuration;
@@ -51,6 +55,21 @@ final class EloquentProvider extends AbstractProvider
     public function getTransactionManager(): TransactionManager
     {
         return $this->transactionManager;
+    }
+
+    /**
+     * Resets the provider state for long-running processes (e.g. Laravel Queue workers).
+     *
+     * Clears cached prepared statements that may reference stale database connections
+     * after a connection reset, and resets all subscriber transaction caches.
+     */
+    public function reset(): void
+    {
+        $this->preparedStatements = [];
+
+        foreach ($this->subscribers as $subscriber) {
+            $subscriber->reset();
+        }
     }
 
     #[\Override]
@@ -67,6 +86,8 @@ final class EloquentProvider extends AbstractProvider
 
         $subscriber = new EloquentSubscriber($this);
         $subscriber->register($dispatcher);
+
+        $this->subscribers[] = $subscriber;
 
         return $this;
     }
