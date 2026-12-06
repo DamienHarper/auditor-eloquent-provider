@@ -198,7 +198,7 @@ $entries = $query->execute();
 
 ## 🌳 RootFilter
 
-Keeps the entries indexed under an audit root (see [`#[AuditRoot]`](../providers/eloquent/attributes.md#auditroot)),
+Keeps the entries indexed under an audit root (see [`#[AuditRoot]`](../providers/eloquent/attributes.md#-auditroot)),
 optionally through some paths only. The entries it returns carry the path they were indexed under
 (`$entry->rootPath`).
 

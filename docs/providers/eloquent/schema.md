@@ -66,7 +66,7 @@ CREATE TABLE posts_audit (
 - A removal has empty `changes`.
 - Associations and dissociations (pivot models) carry `source`, `target`, `is_owning_side` and `join_table` instead of `changes`.
 - `source.label` is the string representation of the model when its class defines `__toString()`, `Class#id` otherwise.
-- The values of a `#[Mask]` field are replaced (see [Attributes](attributes.md#mask)).
+- The values of a `#[Mask]` field are replaced (see [Attributes](attributes.md#-mask)).
 
 ### The `blame` column
 

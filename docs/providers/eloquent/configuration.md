@@ -124,8 +124,8 @@ $configuration = new Configuration([
 | `enabled`         | `bool`     | `true`  | Whether auditing is enabled for this model   |
 | `ignored_columns` | `array`    | `[]`    | Columns to ignore for this model             |
 | `roles`           | `array`    | `null`  | View permissions (`['view' => ['ROLE_X']]`)  |
-| `masks`           | `array`    | `[]`    | Masked fields, `field => 'hidden'\|'keyed_hash'` (see [`#[Mask]`](attributes.md#mask)) |
-| `roots`           | `array`    | `[]`    | Audit root paths, such as `['post', 'post.author']` (see [`#[AuditRoot]`](attributes.md#auditroot)) |
+| `masks`           | `array`    | `[]`    | Masked fields, `field => 'hidden'\|'keyed_hash'` (see [`#[Mask]`](attributes.md#-mask)) |
+| `roots`           | `array`    | `[]`    | Audit root paths, such as `['post', 'post.author']` (see [`#[AuditRoot]`](attributes.md#-auditroot)) |
 
 ## 👁️ Viewer Configuration
 
