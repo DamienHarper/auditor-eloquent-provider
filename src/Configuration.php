@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace DH\Auditor\Provider\Eloquent;
 
-use DH\Auditor\Attribute\AuditRoot;
 use DH\Auditor\Masking\MaskStrategy;
 use DH\Auditor\Provider\ConfigurationInterface;
 use Illuminate\Database\Eloquent\Model;
@@ -183,14 +182,8 @@ final class Configuration implements ConfigurationInterface
             return [];
         }
 
-        $paths = [];
-        foreach ($roots as $path) {
-            if (\is_string($path)) {
-                $paths[] = new AuditRoot($path)->path; // validates the path
-            }
-        }
-
-        return array_values(array_unique($paths));
+        // the paths are validated when they are followed (see RootResolver)
+        return array_values(array_unique(array_filter($roots, \is_string(...))));
     }
 
     /**

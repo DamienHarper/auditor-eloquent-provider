@@ -119,7 +119,11 @@ final class RootIndexTest extends TestCase
         $comment->post_id = 3;
         $comment->save();
 
-        $this->assertSame('3', $this->commentEntries(Post::class, 3)[0]['post']);
+        $joined = array_filter(
+            $this->reader()->getAuditsByRoot(Post::class, 3, ['post']),
+            static fn (Entry $entry): bool => '1' === $entry->objectId
+        );
+        $this->assertCount(1, $joined);
         $this->assertSame('3', $this->commentEntries(Post::class, 1)[0]['post']);
     }
 
