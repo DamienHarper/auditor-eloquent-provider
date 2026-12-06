@@ -9,6 +9,7 @@ use DH\Auditor\Provider\Eloquent\EloquentProvider;
 use DH\Auditor\Provider\Eloquent\Service\StorageService;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Database\Schema\ColumnDefinition;
 
 final readonly class SchemaManager
 {
@@ -93,9 +94,12 @@ final readonly class SchemaManager
     /**
      * Adds the missing columns to an existing audit table.
      *
-     * The entries of a table that has no schema_version column yet were written in the legacy format: they are
-     * marked as schema version 1 once the column is added. The legacy columns (transaction_hash, blame_user,
-     * blame_user_fqdn, blame_user_firewall, ip) are kept: Entry::fromArray() reads them for those entries.
+     * A table that has no schema_version column yet holds entries written in the legacy format. The column is added
+     * with a default of 1, so that the existing entries are marked as legacy by the same statement (DDL is not
+     * transactional on MySQL), then its default becomes 2 (persist() writes the version explicitly anyway). The
+     * legacy table also gets created_at to the microsecond and the 11 characters of type. The legacy columns
+     * (transaction_hash, blame_user, blame_user_fqdn, blame_user_firewall, ip) are kept: Entry::fromArray() reads
+     * them for those entries.
      */
     public function updateAuditTable(string $auditTableName, StorageService $storageService): void
     {
@@ -108,14 +112,25 @@ final readonly class SchemaManager
             return;
         }
 
-        $schema->table($auditTableName, function (Blueprint $table) use ($missing): void {
+        $legacy = isset($missing['schema_version']);
+
+        $schema->table($auditTableName, function (Blueprint $table) use ($missing, $legacy): void {
             foreach ($missing as $column => $definition) {
+                if ($legacy && 'schema_version' === $column) {
+                    // the existing entries get 1 with the column itself
+                    $definition['default'] = 1;
+                }
+
                 $this->addColumn($table, $column, $definition);
             }
         });
 
-        if (isset($missing['schema_version'])) {
-            $connection->table($auditTableName)->update(['schema_version' => 1]);
+        if ($legacy) {
+            $schema->table($auditTableName, function (Blueprint $table): void {
+                $this->addColumn($table, 'schema_version', self::COLUMNS['schema_version'])->change();
+                $this->addColumn($table, 'type', self::COLUMNS['type'])->change();
+                $this->addColumn($table, 'created_at', self::COLUMNS['created_at'])->change();
+            });
         }
 
         if (isset($missing['transaction_id'])) {
@@ -172,7 +187,7 @@ final readonly class SchemaManager
     /**
      * @param array{type: string, length?: int, nullable?: bool, default?: int, precision?: int} $definition
      */
-    private function addColumn(Blueprint $table, string $column, array $definition): void
+    private function addColumn(Blueprint $table, string $column, array $definition): ColumnDefinition
     {
         $col = match ($definition['type']) {
             'bigIncrements' => $table->bigIncrements($column),
@@ -190,5 +205,7 @@ final readonly class SchemaManager
         if (\array_key_exists('default', $definition)) {
             $col->default($definition['default']);
         }
+
+        return $col;
     }
 }

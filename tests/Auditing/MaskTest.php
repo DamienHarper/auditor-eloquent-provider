@@ -10,6 +10,7 @@ use DH\Auditor\Model\Entry;
 use DH\Auditor\Provider\Eloquent\Configuration;
 use DH\Auditor\Provider\Eloquent\Persistence\Reader\Reader;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Account;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\UnmarkedAccount;
 use DH\Auditor\Provider\Eloquent\Tests\Traits\Schema\SchemaSetupTrait;
 use Illuminate\Database\Capsule\Manager;
 use Illuminate\Database\Schema\Blueprint;
@@ -80,9 +81,58 @@ final class MaskTest extends TestCase
         $this->assertInstanceOf(Configuration::class, $configuration);
         $configuration->setMaskSecret(null);
 
+        try {
+            $this->createAccount();
+            $this->fail('A keyed hash without the mask secret must be refused.');
+        } catch (InvalidArgumentException $invalidArgumentException) {
+            $this->assertStringContainsString('mask_secret', $invalidArgumentException->getMessage());
+        }
+
+        // refused before the account is written, not when its audit entry is
+        $this->assertSame(0, Manager::table('accounts')->count());
+    }
+
+    public function testUnknownStrategyIsRefusedBeforeTheWrite(): void
+    {
+        $this->provider->getConfiguration()->setEntities([Account::class => ['masks' => ['username' => 'redacted']]]);
+
+        try {
+            $this->createAccount();
+            $this->fail('An unknown mask strategy must be refused.');
+        } catch (InvalidArgumentException $invalidArgumentException) {
+            $this->assertStringContainsString('"username" is not a strategy', $invalidArgumentException->getMessage());
+        }
+
+        $this->assertSame(0, Manager::table('accounts')->count());
+    }
+
+    public function testMasksOptionMustBeAnArray(): void
+    {
+        $this->provider->getConfiguration()->setEntities([Account::class => ['masks' => 'hidden']]);
+
         $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('must be an array');
 
         $this->createAccount();
+    }
+
+    public function testAttributesApplyToAConfiguredModelWithoutAuditable(): void
+    {
+        $this->provider->getConfiguration()->setEntities([UnmarkedAccount::class => []]);
+
+        $account = new UnmarkedAccount();
+        $account->username = 'leia';
+        $account->email = 'leia@example.com';
+        $account->password = 'alderaan';
+        $account->remember_token = 'token';
+        $account->save();
+
+        $entries = new Reader($this->provider)->createQuery(UnmarkedAccount::class, ['object_id' => (string) $account->getKey(), 'page_size' => null])->execute();
+        $diffs = $entries[0]->getDiffs();
+
+        $this->assertSame(['new' => Masker::HIDDEN_VALUE, 'old' => null], $diffs['password']);
+        $this->assertSame(['new' => 'leia@example.com', 'old' => null], $diffs['email']);
+        $this->assertArrayNotHasKey('remember_token', $diffs);
     }
 
     public function testMasksOptionIsMergedWithTheAttributes(): void

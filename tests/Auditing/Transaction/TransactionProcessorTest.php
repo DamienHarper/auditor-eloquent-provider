@@ -147,7 +147,11 @@ final class TransactionProcessorTest extends TestCase
         $this->assertSame('1', $entry->userId);
         $this->assertSame('dark.vador', $entry->username);
         $this->assertSame('App\Models\User', $entry->userFqdn);
-        $this->assertSame(['id' => '9', 'username' => 'admin', 'fqdn' => 'App\Models\Admin'], $entry->impersonator);
+        // native JSON columns (MySQL) do not keep the order of the keys
+        $impersonator = $entry->impersonator;
+        $this->assertIsArray($impersonator);
+        ksort($impersonator);
+        $this->assertSame(['fqdn' => 'App\Models\Admin', 'id' => '9', 'username' => 'admin'], $impersonator);
     }
 
     public function testBlameContextIsWrittenInVia(): void
@@ -159,7 +163,10 @@ final class TransactionProcessorTest extends TestCase
             fn (): Entry => $this->createAuthorAndReadItsEntry('Leia Organa')
         );
 
-        $this->assertSame(['type' => 'import', 'label' => 'Batch #42', 'data' => ['file' => 'authors.csv']], $entry->via);
+        $via = $entry->via;
+        $this->assertIsArray($via);
+        ksort($via);
+        $this->assertSame(['data' => ['file' => 'authors.csv'], 'label' => 'Batch #42', 'type' => 'import'], $via);
         // the user of the blame context wins over the user provider
         $this->assertSame('7', $entry->userId);
         $this->assertSame('importer', $entry->username);

@@ -155,7 +155,7 @@ final class EloquentSubscriber implements ResetInterface
         $dirty = $model->getDirty();
         $originals = [];
         foreach (array_keys($dirty) as $field) {
-            $originals[$field] = $model->getOriginal($field);
+            $originals[$field] = $model->getRawOriginal($field);
         }
 
         $this->pendingUpdates[$model] = ['dirty' => $dirty, 'originals' => $originals];
@@ -260,7 +260,7 @@ final class EloquentSubscriber implements ResetInterface
         $deletedAtColumn = method_exists($model, 'getDeletedAtColumn') ? $model->getDeletedAtColumn() : 'deleted_at';
         $this->pendingUpdates[$model] = [
             'dirty' => [$deletedAtColumn => null],
-            'originals' => [$deletedAtColumn => $model->getAttribute($deletedAtColumn)],
+            'originals' => [$deletedAtColumn => $model->getRawOriginal($deletedAtColumn)],
         ];
     }
 

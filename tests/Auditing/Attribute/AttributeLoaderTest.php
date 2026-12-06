@@ -12,6 +12,7 @@ use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Author;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\ClassIgnoreWithoutField;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\ClassMaskWithoutField;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\RootedComment;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\UnmarkedAccount;
 use PHPUnit\Framework\Attributes\Small;
 use PHPUnit\Framework\TestCase;
 
@@ -126,6 +127,23 @@ final class AttributeLoaderTest extends TestCase
 
         $this->assertArrayNotHasKey('masks', $result[AuditableModel::class]);
         $this->assertArrayNotHasKey('roots', $result[AuditableModel::class]);
+    }
+
+    public function testAttributesOfAConfiguredClassApplyWithoutAuditable(): void
+    {
+        $result = new AttributeLoader()->load([UnmarkedAccount::class], [UnmarkedAccount::class => []]);
+        $config = $result[UnmarkedAccount::class];
+
+        $this->assertSame(['password' => 'hidden'], $config['masks']);
+        $this->assertContains('remember_token', $config['ignored_columns']);
+        $this->assertSame(['view' => ['ROLE_ADMIN']], $config['roles']);
+        // enabled is left to the explicit configuration
+        $this->assertArrayNotHasKey('enabled', $config);
+    }
+
+    public function testAClassWithoutAuditableIsNotAddedByItsOtherAttributes(): void
+    {
+        $this->assertSame([], new AttributeLoader()->load([UnmarkedAccount::class]));
     }
 
     public function testCachePreventsDuplicateReflection(): void

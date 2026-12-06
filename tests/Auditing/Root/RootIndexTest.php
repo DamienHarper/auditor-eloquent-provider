@@ -16,6 +16,7 @@ use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Post;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Tag;
 use DH\Auditor\Provider\Eloquent\Tests\Traits\Schema\BlogSchemaSetupTrait;
 use Illuminate\Database\Capsule\Manager;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use PHPUnit\Framework\Attributes\Small;
 use PHPUnit\Framework\TestCase;
@@ -26,13 +27,15 @@ use PHPUnit\Framework\TestCase;
 #[Small]
 final class RootIndexTest extends TestCase
 {
-    use BlogSchemaSetupTrait;
+    use BlogSchemaSetupTrait {
+        tearDown as private dropTables;
+    }
 
     protected function tearDown(): void
     {
         Model::preventLazyLoading(false);
 
-        parent::tearDown();
+        $this->dropTables();
     }
 
     public function testRootIndexTableIsCreated(): void
@@ -113,6 +116,7 @@ final class RootIndexTest extends TestCase
     public function testAStaleLoadedRelationIsNotFollowed(): void
     {
         $comment = Comment::with('post')->find(1);
+        $this->assertInstanceOf(Comment::class, $comment);
         $this->assertTrue($comment->relationLoaded('post'));
 
         // the loaded post (#1) is not the one the new foreign key designates
@@ -192,6 +196,21 @@ final class RootIndexTest extends TestCase
 
         $this->assertFalse($comment->relationLoaded('post'));
         $this->assertSame('Lazy loading is prevented', $this->reader()->getAuditsByRoot(Author::class, 1, ['post.author'])[0]->getDiffs()['body']['new']);
+    }
+
+    public function testGlobalScopesDoNotHideTheRoot(): void
+    {
+        Post::addGlobalScope('hide_all', static fn (Builder $query): Builder => $query->whereRaw('1 = 0'));
+
+        try {
+            $comment = Comment::findOrFail(1);
+            $comment->body = 'The post is out of scope';
+            $comment->save();
+        } finally {
+            Model::clearBootedModels();
+        }
+
+        $this->assertSame('The post is out of scope', $this->reader()->getAuditsByRoot(Post::class, 1, ['post'])[0]->getDiffs()['body']['new']);
     }
 
     public function testRootFilterOnAQuery(): void

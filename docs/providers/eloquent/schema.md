@@ -107,7 +107,9 @@ A root is indexed once per model and transaction, however many entries the model
 ### Upgrading a legacy audit table
 
 `updateAuditSchema()` upgrades an audit table created before schema v2 in place: it adds the `schema_version`,
-`transaction_id` and `blame` columns and marks the existing entries as `schema_version` 1. The legacy columns
+`transaction_id` and `blame` columns, widens `type` to 11 characters and `created_at` to the microsecond. The
+`schema_version` column is added with a default of `1`, so the existing entries are marked as legacy by the statement
+that adds it, then its default becomes `2`. The legacy columns
 (`transaction_hash`, `blame_user`, `blame_user_fqdn`, `blame_user_firewall`, `ip`) are kept and still read:
 `Entry::fromArray()` uses `transaction_hash` as the transaction id of a legacy entry and builds its blame from the
 legacy columns, and `Reader::getAuditsByTransactionId()` finds legacy entries by their `transaction_hash`. Drop the

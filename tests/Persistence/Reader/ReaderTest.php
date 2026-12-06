@@ -121,6 +121,27 @@ final class ReaderTest extends TestCase
         }
     }
 
+    public function testLegacyColumnIsLookedUpOncePerTable(): void
+    {
+        $reader = $this->reader();
+        $connection = $this->getDefaultConnection();
+        $count = static function (callable $read) use ($connection): int {
+            $connection->flushQueryLog();
+            $connection->enableQueryLog();
+            $read();
+            $connection->disableQueryLog();
+
+            return \count($connection->getQueryLog());
+        };
+
+        $first = $count(static fn (): array => $reader->getAuditsByTransactionId('01JHZ5V9Q4G6Y6W2M3N4P5Q6R7'));
+        $second = $count(static fn (): array => $reader->getAuditsByTransactionId('01JHZ5V9Q4G6Y6W2M3N4P5Q6R7'));
+
+        // one select per audit table, and no more schema lookups
+        $this->assertCount($second, $this->provider->getConfiguration()->getEntities());
+        $this->assertGreaterThan($second, $first);
+    }
+
     public function testGetAuditsByTransactionIdReturnsGroupedEntries(): void
     {
         // Get a known transaction id from an author insert

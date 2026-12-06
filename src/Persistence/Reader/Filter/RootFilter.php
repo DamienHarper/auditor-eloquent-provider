@@ -6,12 +6,9 @@ namespace DH\Auditor\Provider\Eloquent\Persistence\Reader\Filter;
 
 use DH\Auditor\Exception\InvalidArgumentException;
 use DH\Auditor\Provider\Eloquent\Persistence\Reader\Query;
-use DH\Auditor\Provider\Eloquent\Tests\Auditing\Root\RootIndexTest;
 
 /**
  * Keeps the audit entries indexed under an audit root (see #[AuditRoot]), optionally through some paths only.
- *
- * @see RootIndexTest
  */
 final readonly class RootFilter implements FilterInterface
 {

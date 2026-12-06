@@ -9,7 +9,6 @@ use DH\Auditor\Exception\InvalidArgumentException;
 use DH\Auditor\Provider\Eloquent\Configuration;
 use DH\Auditor\Provider\Eloquent\EloquentProvider;
 use DH\Auditor\Provider\Eloquent\Model\RootReference;
-use DH\Auditor\Provider\Eloquent\Tests\Auditing\Root\RootIndexTest;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasOne;
@@ -28,9 +27,8 @@ use Illuminate\Database\Eloquent\Relations\Relation;
  *   new value are followed: the entry belongs to the history of the root it leaves and of the root it joins.
  * - A relation that is not loaded is queried without being set on the model, so that the lazy loading prevention of
  *   Eloquent (Model::preventLazyLoading()) does not apply and the model is left as it was.
+ * - The queries ignore the global scopes of the models (soft deletes, tenancy…): they do not change the roots.
  * - A path whose value is null is skipped.
- *
- * @see RootIndexTest
  *
  * @internal
  */
@@ -125,7 +123,8 @@ final class RootResolver
             return null;
         }
 
-        $result = $relation->getResults();
+        // the root of an entry does not depend on the global scopes of the application (soft deletes, tenancy…)
+        $result = $relation->withoutGlobalScopes()->getResults();
 
         return $result instanceof Model ? $result : null;
     }

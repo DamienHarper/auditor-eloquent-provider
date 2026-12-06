@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace DH\Auditor\Provider\Eloquent;
 
+use DH\Auditor\Exception\InvalidArgumentException;
 use DH\Auditor\Masking\MaskStrategy;
 use DH\Auditor\Provider\ConfigurationInterface;
 use Illuminate\Database\Eloquent\Model;
@@ -20,7 +21,7 @@ final class Configuration implements ConfigurationInterface
     /**
      * @var array<string>
      */
-    private array $ignoredColumns = [];
+    private readonly array $ignoredColumns;
 
     private ?array $entities = null;
 
@@ -136,11 +137,12 @@ final class Configuration implements ConfigurationInterface
 
         if (null !== $this->entities && $this->provider instanceof EloquentProvider) {
             // Load PHP attributes for entities not yet loaded
-            foreach (array_keys($this->entities) as $entity) {
-                if (!isset($this->attributeLoaded[$entity]) || !$this->attributeLoaded[$entity]) {
-                    $this->provider->loadAttributes([$entity], $this->entities);
-                    $this->attributeLoaded[$entity] = true;
-                }
+            $pending = array_values(array_diff(array_keys($this->entities), array_keys($this->attributeLoaded)));
+            if ([] !== $pending) {
+                // loadAttributes() calls setEntities(), which resets $attributeLoaded
+                $loaded = $this->attributeLoaded;
+                $this->provider->loadAttributes($pending, $this->entities);
+                $this->attributeLoaded = $loaded + array_fill_keys($pending, true);
             }
 
             // Compute table names for each entity
@@ -157,13 +159,13 @@ final class Configuration implements ConfigurationInterface
                     continue;
                 }
 
-                /** @var Model $model */
                 $model = new $entity();
                 $tableName = $model->getTable();
                 $this->entities[$entity]['table_name'] = $tableName;
                 $this->entities[$entity]['computed_audit_table_name'] = $this->computeAuditTableName($tableName);
             }
 
+            $this->validateMasks();
             $this->initialized = true;
         }
 
@@ -237,6 +239,8 @@ final class Configuration implements ConfigurationInterface
     public function setMaskSecret(?string $maskSecret): self
     {
         $this->maskSecret = $maskSecret;
+        // the masks are validated again with the new secret
+        $this->initialized = false;
 
         return $this;
     }
@@ -318,5 +322,32 @@ final class Configuration implements ConfigurationInterface
             ->setAllowedTypes('storage_mapper', ['null', 'string', 'callable'])
             ->setAllowedTypes('mask_secret', ['null', 'string'])
         ;
+    }
+
+    /**
+     * The masks would only fail when the first change of the entity is recorded, after the change is written: they
+     * fail when the entities are loaded (at the first event of an audited model) instead.
+     *
+     * @throws InvalidArgumentException when a strategy is unknown, or a "keyed_hash" mask has no mask secret
+     */
+    private function validateMasks(): void
+    {
+        foreach ($this->entities ?? [] as $entity => $options) {
+            $masks = \is_array($options) ? $options['masks'] ?? [] : [];
+            if (!\is_array($masks)) {
+                throw new InvalidArgumentException(\sprintf('The "masks" option of "%s" must be an array of strategies indexed by field.', $entity));
+            }
+
+            foreach ($masks as $field => $strategy) {
+                $strategy = \is_string($strategy) ? MaskStrategy::tryFrom($strategy) : $strategy;
+                if (!\is_string($field) || !$strategy instanceof MaskStrategy) {
+                    throw new InvalidArgumentException(\sprintf('The "masks" option of "%s" is invalid: the mask of "%s" is not a strategy ("%s").', $entity, $field, implode('", "', array_column(MaskStrategy::cases(), 'value'))));
+                }
+
+                if (MaskStrategy::KeyedHash === $strategy && (null === $this->maskSecret || '' === $this->maskSecret)) {
+                    throw new InvalidArgumentException(\sprintf('"%s" has a #[Mask] field with the "keyed_hash" strategy, which needs the "mask_secret" option of the provider.', $entity));
+                }
+            }
+        }
     }
 }

@@ -192,8 +192,9 @@ class User extends Model {}
 - `null` stays `null`, and the values are compared before being masked: a change from one hidden value to another is
   still recorded.
 - `MaskStrategy::KeyedHash` is keyed with the `mask_secret` option of the provider [configuration](configuration.md):
-  equal values give equal hashes, so the entries of one value can be found without storing it. Without a secret,
-  writing such an entry throws an `InvalidArgumentException`.
+  equal values give equal hashes, so the entries of one value can be found without storing it.
+- The masks are checked when the configuration is loaded, at the first event of an audited model and before anything
+  is written: an unknown strategy, or a `keyed_hash` mask without a secret, throws an `InvalidArgumentException`.
 - Only the values in the diffs are masked: a value written elsewhere, such as in the label of the model (its own
   `__toString()`), is not.
 - The `masks` model option sets masks without attributes (`'masks' => ['email' => 'keyed_hash']`); it is merged
@@ -232,7 +233,8 @@ class Comment extends Model
   changes the foreign key of the first relation of a path, the entry belongs to the root it leaves and to the root it
   joins.
 - A relation that is not loaded is queried without being set on the model, so `Model::preventLazyLoading()` does not
-  get in the way.
+  get in the way. The query ignores the global scopes of the related model (soft deletes, tenancy…): a root that is
+  out of scope is still a root.
 - The `roots` model option sets roots without attributes (`'roots' => ['post']`); its paths are added to those of the
   attributes.
 - `updateAuditSchema()` creates the `audit_root` index table (see [Schema Management](schema.md#the-audit-root-index)),
@@ -357,6 +359,10 @@ class User extends Model
 
 > [!TIP]
 > Attributes can be combined with or overridden by programmatic configuration.
+
+A model listed in the `entities` option is audited without `#[Auditable]`, and its other attributes (`#[Ignore]`,
+`#[Mask]`, `#[Security]`, `#[AuditRoot]`) still apply. `#[Auditable]` only adds a model that the configuration does not
+list.
 
 ```php
 use DH\Auditor\Provider\Eloquent\Configuration;

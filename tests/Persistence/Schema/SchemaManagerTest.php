@@ -101,6 +101,21 @@ final class SchemaManagerTest extends TestCase
             $this->assertContains($column, $columns);
         }
 
+        // the columns of the legacy table now take what the current format writes
+        Manager::table('authors_audit')->insert([
+            'type' => str_repeat('x', 11),
+            'object_id' => '2',
+            'transaction_id' => '01JHZ5V9Q4G6Y6W2M3N4P5Q6R7',
+            'diffs' => '{}',
+            'created_at' => '2024-01-17 22:17:34.123456',
+        ]);
+        $row = Manager::table('authors_audit')->where('object_id', '2')->first();
+        $this->assertIsObject($row);
+        $this->assertSame(str_repeat('x', 11), $row->type);
+        $this->assertSame(2, (int) $row->schema_version, 'schema_version defaults to 2 once the legacy rows are marked');
+        $this->assertStringStartsWith('2024-01-17 22:17:34.123456', (string) $row->created_at);
+        Manager::table('authors_audit')->where('object_id', '2')->delete();
+
         $author = new Author();
         $author->fullname = 'Han Solo';
         $author->email = 'han.solo@example.com';
@@ -115,7 +130,11 @@ final class SchemaManagerTest extends TestCase
         $this->assertSame('a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2', $legacy->transactionId);
         $this->assertSame('dark.vador', $legacy->username);
         $this->assertSame('1.2.3.4', $legacy->ip);
-        $this->assertSame(['fullname' => ['old' => 'John', 'new' => 'John Doe']], $legacy->getDiffs());
+        // native JSON columns (MySQL) do not keep the order of the keys
+        $diffs = $legacy->getDiffs();
+        $this->assertIsArray($diffs['fullname'] ?? null);
+        ksort($diffs['fullname']);
+        $this->assertSame(['fullname' => ['new' => 'John Doe', 'old' => 'John']], $diffs);
 
         [$current] = $reader->createQuery(Author::class, ['object_id' => (string) $author->getKey(), 'page_size' => null])->execute();
         $this->assertSame(2, $current->schemaVersion);

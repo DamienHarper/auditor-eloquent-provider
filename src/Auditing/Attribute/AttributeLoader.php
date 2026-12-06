@@ -20,11 +20,14 @@ use DH\Auditor\Exception\InvalidArgumentException;
  */
 final class AttributeLoader
 {
-    /** @var array<string, array<string, mixed>|false> Static cache: class => config or false if not auditable */
+    /** @var array<string, array<string, mixed>|false> Static cache: class => config or false if the class does not exist */
     private static array $cache = [];
 
     /**
      * Load attribute-driven configuration for the given model classes.
+     *
+     * A class that is not configured yet is added when it declares #[Auditable]. The attributes of a configured
+     * class (#[Ignore], #[Mask], #[Security], #[AuditRoot]) are read even without #[Auditable].
      *
      * @param array<string>        $modelClasses
      * @param array<string, mixed> $existing     Already-configured entities to merge with
@@ -37,7 +40,7 @@ final class AttributeLoader
 
         foreach ($modelClasses as $class) {
             $config = $this->getModelConfiguration($class);
-            if (null === $config) {
+            if (null === $config || (!\array_key_exists($class, $configuration) && !\array_key_exists('enabled', $config))) {
                 continue;
             }
 
@@ -83,6 +86,8 @@ final class AttributeLoader
     }
 
     /**
+     * The configuration read from the attributes of a class: its "enabled" option only when it declares #[Auditable].
+     *
      * @return null|array<string, mixed>
      */
     private function getModelConfiguration(string $class): ?array
@@ -99,17 +104,6 @@ final class AttributeLoader
 
         $reflection = new \ReflectionClass($class);
 
-        // #[Auditable] — matches both core and legacy Doctrine namespace (via IS_INSTANCEOF)
-        $auditableAttribs = $reflection->getAttributes(Auditable::class, \ReflectionAttribute::IS_INSTANCEOF);
-        if ([] === $auditableAttribs) {
-            self::$cache[$class] = false;
-
-            return null;
-        }
-
-        /** @var Auditable $auditable */
-        $auditable = $auditableAttribs[0]->newInstance();
-
         // #[Security]
         $securityAttribs = $reflection->getAttributes(Security::class, \ReflectionAttribute::IS_INSTANCEOF);
         $roles = null;
@@ -119,8 +113,15 @@ final class AttributeLoader
             $roles = [Security::VIEW_SCOPE => $security->view];
         }
 
-        $config = [
-            'enabled' => $auditable->enabled,
+        $config = [];
+
+        // #[Auditable] — matches both core and legacy Doctrine namespace (via IS_INSTANCEOF)
+        $auditableAttribs = $reflection->getAttributes(Auditable::class, \ReflectionAttribute::IS_INSTANCEOF);
+        if ([] !== $auditableAttribs) {
+            $config['enabled'] = $auditableAttribs[0]->newInstance()->enabled;
+        }
+
+        $config += [
             'roles' => $roles,
             // #[Ignore] on the properties and on the class
             'ignored_columns' => $this->collectIgnoredColumns($reflection),

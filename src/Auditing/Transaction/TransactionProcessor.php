@@ -14,15 +14,12 @@ use DH\Auditor\Provider\Eloquent\EloquentProvider;
 use DH\Auditor\Provider\Eloquent\Model\PivotTarget;
 use DH\Auditor\Provider\Eloquent\Model\RootReference;
 use DH\Auditor\Provider\Eloquent\Model\Transaction;
-use DH\Auditor\Provider\Eloquent\Tests\Auditing\Transaction\TransactionProcessorTest;
 use DH\Auditor\Transaction\TransactionProcessorInterface;
 use Illuminate\Database\Eloquent\Model;
 
 /**
  * Turns the changes buffered in a Transaction into audit entries (schema v2) and dispatches a LifecycleEvent for
  * each of them.
- *
- * @see TransactionProcessorTest
  */
 final class TransactionProcessor implements TransactionProcessorInterface
 {

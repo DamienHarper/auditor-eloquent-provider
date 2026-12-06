@@ -13,16 +13,21 @@ use DH\Auditor\Provider\Eloquent\EloquentProvider;
 use DH\Auditor\Provider\Eloquent\Persistence\Reader\Filter\NullFilter;
 use DH\Auditor\Provider\Eloquent\Persistence\Reader\Filter\RootFilter;
 use DH\Auditor\Provider\Eloquent\Persistence\Reader\Filter\SimpleFilter;
-use DH\Auditor\Provider\Eloquent\Service\StorageService;
-use Illuminate\Database\Schema\Builder as SchemaBuilder;
 use Symfony\Component\OptionsResolver\Options;
 use Symfony\Component\OptionsResolver\OptionsResolver;
 
-final readonly class Reader
+final class Reader
 {
     public const int PAGE_SIZE = 50;
 
-    public function __construct(private EloquentProvider $provider) {}
+    /**
+     * Whether the audit tables still have the legacy transaction_hash column, by connection and table.
+     *
+     * @var array<string, bool>
+     */
+    private array $legacyTransactionHash = [];
+
+    public function __construct(private readonly EloquentProvider $provider) {}
 
     public function getProvider(): EloquentProvider
     {
@@ -43,7 +48,6 @@ final readonly class Reader
         $this->configureOptions($resolver);
         $config = $resolver->resolve($options);
 
-        /** @var StorageService $storageService */
         $storageService = $this->provider->getStorageServiceForEntity($entity);
         $connection = $storageService->getConnection();
         $timezone = $this->provider->getAuditor()->getConfiguration()->timezone;
@@ -251,16 +255,16 @@ final readonly class Reader
     }
 
     /**
-     * Tells whether the audit table of an entity still has the legacy transaction_hash column.
+     * Tells whether the audit table of an entity still has the legacy transaction_hash column (read once per table:
+     * an audit table keeps it once upgraded).
      */
     private function hasLegacyTransactionHash(string $entity): bool
     {
-        /** @var StorageService $storageService */
         $storageService = $this->provider->getStorageServiceForEntity($entity);
-        $schema = $storageService->getConnection()->getSchemaBuilder();
-        \assert($schema instanceof SchemaBuilder);
+        $connection = $storageService->getConnection();
+        $table = $this->getEntityAuditTableName($entity);
 
-        return $schema->hasColumn($this->getEntityAuditTableName($entity), Query::LEGACY_TRANSACTION_HASH);
+        return $this->legacyTransactionHash[$connection->getName().'.'.$table] ??= $connection->getSchemaBuilder()->hasColumn($table, Query::LEGACY_TRANSACTION_HASH);
     }
 
     private function checkAuditable(string $entity): void
