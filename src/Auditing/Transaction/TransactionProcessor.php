@@ -181,10 +181,30 @@ final class TransactionProcessor implements TransactionProcessorInterface
                 'id' => $id,
                 'transaction_id' => $transaction->getTransactionId(),
                 'entity_object' => $model,
-                // a per-model extra_data override (e.g. the soft_delete flag)
-                'extra_data_override' => $transaction->getRemoveExtraData($model),
-            ]);
+            ] + $this->removeExtraData($transaction, $model));
         }
+    }
+
+    /**
+     * The extra data of a removal flagged by the subscriber (the soft_delete flag): added to the extra data of the
+     * provider when it is an array, in its place otherwise.
+     *
+     * @return array{extra_data_override?: string}
+     */
+    private function removeExtraData(Transaction $transaction, Model $model): array
+    {
+        $flags = $transaction->getRemoveExtraData($model);
+        if (null === $flags) {
+            return [];
+        }
+
+        $extraData = null === $this->extraData ? [] : json_decode($this->extraData, true, 512, JSON_THROW_ON_ERROR);
+        $decodedFlags = json_decode($flags, true, 512, JSON_THROW_ON_ERROR);
+        if (!\is_array($extraData) || !\is_array($decodedFlags)) {
+            return ['extra_data_override' => $flags];
+        }
+
+        return ['extra_data_override' => json_encode([...$extraData, ...$decodedFlags], JSON_THROW_ON_ERROR)];
     }
 
     private function processAssociations(Transaction $transaction): void
