@@ -4,13 +4,16 @@ declare(strict_types=1);
 
 namespace DH\Auditor\Provider\Eloquent\Tests\Auditing\Event;
 
+use DH\Auditor\Model\Entry;
 use DH\Auditor\Model\TransactionType;
 use DH\Auditor\Provider\Eloquent\Persistence\Reader\Reader;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Author;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Post;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Tag;
 use DH\Auditor\Provider\Eloquent\Tests\Traits\Schema\BlogSchemaSetupTrait;
+use Illuminate\Contracts\Events\Dispatcher;
 use PHPUnit\Framework\Attributes\Small;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -247,6 +250,147 @@ final class EloquentSubscriberTest extends TestCase
         ])->count();
 
         $this->assertSame($countBefore + 1, $countAfter);
+    }
+
+    public function testNestedCommitWritesNothingBeforeTheOuterCommit(): void
+    {
+        $connection = $this->getDefaultConnection();
+        $countBefore = $this->authorInsertions();
+        $countInside = null;
+
+        $connection->transaction(function () use ($connection, &$countInside): void {
+            $this->createAuthor('Outer');
+            $connection->transaction(fn (): Author => $this->createAuthor('Inner'));
+            $countInside = $this->authorInsertions();
+        });
+
+        $this->assertSame($countBefore, $countInside);
+        $this->assertSame($countBefore + 2, $this->authorInsertions());
+    }
+
+    public function testRolledBackNestedTransactionIsForgotten(): void
+    {
+        $connection = $this->getDefaultConnection();
+        $removals = $this->countEntries(Author::class, TransactionType::REMOVE);
+        $associations = $this->countEntries(Post::class, TransactionType::ASSOCIATE);
+
+        $connection->transaction(function () use ($connection): void {
+            $outer = $this->createAuthor('Kept before');
+            $outer->fullname = 'Kept before, updated';
+            $outer->save();
+
+            try {
+                $connection->transaction(function (): never {
+                    $inner = $this->createAuthor('Rolled back');
+                    $inner->fullname = 'Rolled back, updated';
+                    $inner->save();
+                    $inner->delete();
+                    Post::findOrFail(1)->tags()->attach(Tag::firstOrFail()->id);
+
+                    throw new \RuntimeException('rollback');
+                });
+            } catch (\RuntimeException) {
+            }
+
+            $this->createAuthor('Kept after');
+        });
+
+        $names = $this->authorNames();
+        $this->assertContains('Kept before', $names);
+        $this->assertContains('Kept before, updated', $names);
+        $this->assertContains('Kept after', $names);
+        $this->assertNotContains('Rolled back', $names);
+        $this->assertNotContains('Rolled back, updated', $names);
+        $this->assertSame($removals, $this->countEntries(Author::class, TransactionType::REMOVE));
+        $this->assertSame($associations, $this->countEntries(Post::class, TransactionType::ASSOCIATE));
+    }
+
+    public function testNestedTransactionRolledBackBeforeAnyOtherChange(): void
+    {
+        $connection = $this->getDefaultConnection();
+
+        $connection->transaction(function () use ($connection): void {
+            try {
+                $connection->transaction(function (): never {
+                    $this->createAuthor('Rolled back');
+
+                    throw new \RuntimeException('rollback');
+                });
+            } catch (\RuntimeException) {
+            }
+
+            $this->createAuthor('Kept after');
+        });
+
+        $names = $this->authorNames();
+        $this->assertContains('Kept after', $names);
+        $this->assertNotContains('Rolled back', $names);
+    }
+
+    /**
+     * A savepoint created while the subscriber did not listen is unknown: rather than losing the changes of the outer
+     * transaction, the changes are kept.
+     */
+    #[TestWith([true])]
+    #[TestWith([false])]
+    public function testRollbackToAnUnknownSavepointKeepsTheChanges(bool $release): void
+    {
+        $connection = $this->getDefaultConnection();
+        $dispatcher = $connection->getEventDispatcher();
+        $this->assertInstanceOf(Dispatcher::class, $dispatcher);
+
+        $connection->transaction(function () use ($connection, $dispatcher, $release): void {
+            $this->createAuthor('Before');
+            // a savepoint the subscriber sees, released or rolled back: it is forgotten either way
+            $connection->beginTransaction();
+            $this->createAuthor('Seen savepoint');
+            $release ? $connection->commit() : $connection->rollBack();
+
+            $connection->unsetEventDispatcher();
+            $connection->beginTransaction();
+            $connection->setEventDispatcher($dispatcher);
+
+            $this->createAuthor('Unknown savepoint');
+            $connection->rollBack();
+        });
+
+        $names = $this->authorNames();
+        $this->assertContains('Before', $names);
+        $this->assertSame($release, \in_array('Seen savepoint', $names, true));
+        $this->assertContains('Unknown savepoint', $names);
+    }
+
+    private function createAuthor(string $fullname): Author
+    {
+        $author = new Author();
+        $author->fullname = $fullname;
+        $author->email = mb_strtolower(str_replace([' ', ','], '', $fullname)).'@example.com';
+        $author->save();
+
+        return $author;
+    }
+
+    private function authorInsertions(): int
+    {
+        return $this->countEntries(Author::class, TransactionType::INSERT);
+    }
+
+    /**
+     * New values of the fullname in the audit entries of the authors.
+     *
+     * @return list<mixed>
+     */
+    private function authorNames(): array
+    {
+        return array_map(
+            static fn (Entry $entry): mixed => $entry->getDiffs()['fullname']['new'] ?? null,
+            $this->reader()->createQuery(Author::class, ['page_size' => null])->execute()
+        );
+    }
+
+    private function countEntries(string $entity, string $type): int
+    {
+        return $this->reader()->createQuery($entity, ['type' => $type, 'page_size' => null])->count();
     }
 
     private function reader(): Reader

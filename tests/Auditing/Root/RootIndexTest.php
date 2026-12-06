@@ -213,6 +213,32 @@ final class RootIndexTest extends TestCase
         $this->assertSame('The post is out of scope', $this->reader()->getAuditsByRoot(Post::class, 1, ['post'])[0]->getDiffs()['body']['new']);
     }
 
+    public function testRootsOfARolledBackNestedTransactionAreForgotten(): void
+    {
+        $connection = Manager::connection();
+
+        $connection->transaction(static function () use ($connection): void {
+            $comment = Comment::findOrFail(1);
+            $comment->body = 'Kept';
+            $comment->save();
+
+            try {
+                $connection->transaction(static function () use ($comment): never {
+                    // the comment joins post #3, in a transaction that is rolled back
+                    $comment->post_id = 3;
+                    $comment->save();
+
+                    throw new \RuntimeException('rollback');
+                });
+            } catch (\RuntimeException) {
+            }
+        });
+
+        $kept = $this->reader()->getAuditsByRoot(Post::class, 1, ['post'])[0];
+        $this->assertSame('Kept', $kept->getDiffs()['body']['new']);
+        $this->assertSame([], Manager::table('audit_root')->where('root_id', '3')->where('transaction_id', $kept->transactionId)->get()->all());
+    }
+
     public function testRootFilterOnAQuery(): void
     {
         $entries = $this->reader()->createQuery(Comment::class, ['root' => [Post::class, 3], 'page_size' => null])->execute();
