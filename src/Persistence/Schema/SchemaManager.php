@@ -12,21 +12,26 @@ use Illuminate\Database\Schema\Blueprint;
 
 final readonly class SchemaManager
 {
-    /** Audit table columns definition */
+    /**
+     * Version of the audit format written in the schema_version column of new entries.
+     */
+    public const int SCHEMA_VERSION = 2;
+
+    /**
+     * Columns of the audit tables (schema v2).
+     */
     private const array COLUMNS = [
         'id' => ['type' => 'bigIncrements'],
-        'type' => ['type' => 'string', 'length' => 10, 'nullable' => false],
-        'object_id' => ['type' => 'string', 'length' => 255, 'nullable' => false],
+        'schema_version' => ['type' => 'unsignedSmallInteger', 'default' => self::SCHEMA_VERSION],
+        'type' => ['type' => 'string', 'length' => 11],
+        'object_id' => ['type' => 'string', 'length' => 255],
         'discriminator' => ['type' => 'string', 'length' => 255, 'nullable' => true],
-        'transaction_hash' => ['type' => 'string', 'length' => 40, 'nullable' => true],
+        'transaction_id' => ['type' => 'char', 'length' => 26, 'nullable' => true],
         'diffs' => ['type' => 'json', 'nullable' => true],
         'extra_data' => ['type' => 'json', 'nullable' => true],
         'blame_id' => ['type' => 'string', 'length' => 255, 'nullable' => true],
-        'blame_user' => ['type' => 'string', 'length' => 255, 'nullable' => true],
-        'blame_user_fqdn' => ['type' => 'string', 'length' => 255, 'nullable' => true],
-        'blame_user_firewall' => ['type' => 'string', 'length' => 100, 'nullable' => true],
-        'ip' => ['type' => 'string', 'length' => 45, 'nullable' => true],
-        'created_at' => ['type' => 'dateTime', 'nullable' => false],
+        'blame' => ['type' => 'json', 'nullable' => true],
+        'created_at' => ['type' => 'dateTime', 'precision' => 6],
     ];
 
     public function __construct(private EloquentProvider $provider) {}
@@ -55,6 +60,12 @@ final readonly class SchemaManager
                     $this->createAuditTable($auditTableName, $storageService);
                 }
             }
+
+            /** @var Configuration $configuration */
+            $configuration = $this->provider->getConfiguration();
+            if ($configuration->hasRoots() && !$schema->hasTable($configuration->getRootIndexTableName())) {
+                $this->createRootIndexTable($storageService);
+            }
         }
     }
 
@@ -65,48 +76,80 @@ final readonly class SchemaManager
     {
         $schema = $storageService->getConnection()->getSchemaBuilder();
 
-        $schema->create($auditTableName, static function (Blueprint $table) use ($auditTableName): void {
-            $table->bigIncrements('id');
-            $table->string('type', 10);
-            $table->string('object_id', 255);
-            $table->string('discriminator', 255)->nullable();
-            $table->string('transaction_hash', 40)->nullable();
-            $table->json('diffs')->nullable();
-            $table->json('extra_data')->nullable();
-            $table->string('blame_id', 255)->nullable();
-            $table->string('blame_user', 255)->nullable();
-            $table->string('blame_user_fqdn', 255)->nullable();
-            $table->string('blame_user_firewall', 100)->nullable();
-            $table->string('ip', 45)->nullable();
-            $table->dateTime('created_at');
+        $schema->create($auditTableName, function (Blueprint $table) use ($auditTableName): void {
+            foreach (self::COLUMNS as $column => $definition) {
+                $this->addColumn($table, $column, $definition);
+            }
 
             $suffix = md5($auditTableName);
             $table->index('type', 'type_'.$suffix.'_idx');
-            $table->index('object_id', 'object_id_'.$suffix.'_idx');
-            $table->index('discriminator', 'discriminator_'.$suffix.'_idx');
-            $table->index('transaction_hash', 'transaction_hash_'.$suffix.'_idx');
-            $table->index('blame_id', 'blame_id_'.$suffix.'_idx');
+            $table->index('transaction_id', 'transaction_id_'.$suffix.'_idx');
             $table->index('created_at', 'created_at_'.$suffix.'_idx');
+            $table->index(['object_id', 'type'], 'object_id_type_'.$suffix.'_idx');
+            $table->index(['blame_id', 'created_at'], 'blame_id_created_at_'.$suffix.'_idx');
         });
     }
 
     /**
-     * Ensures an existing audit table has all required columns (adds missing ones).
+     * Adds the missing columns to an existing audit table.
+     *
+     * The entries of a table that has no schema_version column yet were written in the legacy format: they are
+     * marked as schema version 1 once the column is added. The legacy columns (transaction_hash, blame_user,
+     * blame_user_fqdn, blame_user_firewall, ip) are kept: Entry::fromArray() reads them for those entries.
      */
     public function updateAuditTable(string $auditTableName, StorageService $storageService): void
     {
-        $schema = $storageService->getConnection()->getSchemaBuilder();
+        $connection = $storageService->getConnection();
+        $schema = $connection->getSchemaBuilder();
+        $existing = array_flip($schema->getColumnListing($auditTableName));
 
-        $schema->table($auditTableName, function (Blueprint $table) use ($auditTableName, $schema): void {
-            foreach (self::COLUMNS as $column => $definition) {
-                if ('id' === $column) {
-                    continue; // never alter the primary key
-                }
+        $missing = array_diff_key(self::COLUMNS, $existing, ['id' => true]);
+        if ([] === $missing) {
+            return;
+        }
 
-                if (!$schema->hasColumn($auditTableName, $column)) {
-                    $this->addColumn($table, $column, $definition);
-                }
+        $schema->table($auditTableName, function (Blueprint $table) use ($missing): void {
+            foreach ($missing as $column => $definition) {
+                $this->addColumn($table, $column, $definition);
             }
+        });
+
+        if (isset($missing['schema_version'])) {
+            $connection->table($auditTableName)->update(['schema_version' => 1]);
+        }
+
+        if (isset($missing['transaction_id'])) {
+            $schema->table($auditTableName, static function (Blueprint $table) use ($auditTableName): void {
+                $table->index('transaction_id', 'transaction_id_'.md5($auditTableName).'_idx');
+            });
+        }
+    }
+
+    /**
+     * Creates the table that indexes the audit entries under their roots (see #[AuditRoot]).
+     *
+     * root_class, root_id and audit_table are 191 characters long and object_id 255, so that the composite indexes
+     * fit in the 3072 bytes InnoDB allows with utf8mb4.
+     */
+    public function createRootIndexTable(StorageService $storageService): void
+    {
+        /** @var Configuration $configuration */
+        $configuration = $this->provider->getConfiguration();
+        $tableName = $configuration->getRootIndexTableName();
+
+        $storageService->getConnection()->getSchemaBuilder()->create($tableName, static function (Blueprint $table) use ($tableName): void {
+            $table->bigIncrements('id');
+            $table->string('root_class', 191);
+            $table->string('root_id', 191);
+            $table->string('root_path', 255);
+            $table->string('audit_table', 191);
+            $table->string('object_id', 255);
+            $table->char('transaction_id', 26);
+            $table->dateTime('created_at', 6);
+
+            $suffix = md5($tableName);
+            $table->index(['root_class', 'root_id', 'audit_table', 'transaction_id'], 'root_'.$suffix.'_idx');
+            $table->index(['audit_table', 'object_id', 'transaction_id'], 'entry_'.$suffix.'_idx');
         });
     }
 
@@ -127,19 +170,25 @@ final readonly class SchemaManager
     }
 
     /**
-     * @param array<string, mixed> $definition
+     * @param array{type: string, length?: int, nullable?: bool, default?: int, precision?: int} $definition
      */
     private function addColumn(Blueprint $table, string $column, array $definition): void
     {
         $col = match ($definition['type']) {
             'bigIncrements' => $table->bigIncrements($column),
+            'unsignedSmallInteger' => $table->unsignedSmallInteger($column),
             'json' => $table->json($column),
-            'dateTime' => $table->dateTime($column),
+            'dateTime' => $table->dateTime($column, $definition['precision'] ?? 0),
+            'char' => $table->char($column, $definition['length'] ?? 255),
             default => $table->string($column, $definition['length'] ?? 255),
         };
 
         if ($definition['nullable'] ?? false) {
             $col->nullable();
+        }
+
+        if (\array_key_exists('default', $definition)) {
+            $col->default($definition['default']);
         }
     }
 }

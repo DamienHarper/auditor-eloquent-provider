@@ -54,7 +54,7 @@ Eloquent model events and are therefore **not tracked**.
 ## Version Information
 | Version | Status                      | Requirements                                           |
 |:--------|:----------------------------|:-------------------------------------------------------|
-| 1.x     | Active development :rocket: | PHP >= 8.4, Illuminate Database >= 11.0, auditor >= 4.0 |
+| 1.x     | Active development :rocket: | PHP >= 8.4, Illuminate Database >= 11.0, auditor >= 5.0 |
 
 Changelog is available in [CHANGELOG.md](CHANGELOG.md).
 

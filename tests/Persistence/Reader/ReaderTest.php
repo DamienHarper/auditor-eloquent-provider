@@ -121,19 +121,35 @@ final class ReaderTest extends TestCase
         }
     }
 
-    public function testGetAuditsByTransactionHashReturnsGroupedEntries(): void
+    public function testGetAuditsByTransactionIdReturnsGroupedEntries(): void
     {
-        // Get a known transaction hash from an author insert
+        // Get a known transaction id from an author insert
         $insertEntries = $this->reader()->createQuery(Author::class, ['type' => TransactionType::INSERT, 'page_size' => null])->execute();
         $this->assertNotEmpty($insertEntries);
 
-        $hash = $insertEntries[0]->transactionHash;
-        $results = $this->reader()->getAuditsByTransactionHash($hash);
+        $transactionId = $insertEntries[0]->transactionId;
+        $this->assertIsString($transactionId);
+        $results = $this->reader()->getAuditsByTransactionId($transactionId);
 
-        // Transaction 1 includes authors, posts, comments, tags — all in the same transaction hash
+        // Transaction 1 includes authors, posts, comments, tags — all in the same transaction
         $this->assertNotEmpty($results);
-        // At least one entity class should have entries
-        $this->assertGreaterThan(0, array_sum(array_map(count(...), $results)));
+        $this->assertArrayHasKey(Author::class, $results);
+        $this->assertArrayHasKey(Post::class, $results);
+        foreach ($results as $entity => $entries) {
+            foreach ($entries as $entry) {
+                $this->assertSame($transactionId, $entry->transactionId);
+                $this->assertSame($entity, $entry->entity);
+            }
+        }
+    }
+
+    public function testCreateQueryFiltersByTransactionId(): void
+    {
+        $insertEntries = $this->reader()->createQuery(Author::class, ['type' => TransactionType::INSERT, 'page_size' => null])->execute();
+        $transactionId = $insertEntries[0]->transactionId;
+
+        $entries = $this->reader()->createQuery(Author::class, ['transaction_id' => $transactionId, 'page_size' => null])->execute();
+        $this->assertCount(3, $entries);
     }
 
     public function testBlameInfoIsPopulated(): void

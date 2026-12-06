@@ -18,6 +18,7 @@ $configuration = new Configuration([
     'entities'        => [],
     'viewer'          => true,
     'storage_mapper'  => null,
+    'mask_secret'     => null,
 ]);
 ```
 
@@ -31,6 +32,7 @@ $configuration = new Configuration([
 | `entities`       | `array`           | `[]`       | Model-specific configuration                     |
 | `viewer`         | `bool\|array`     | `true`     | Enable/configure the audit viewer                |
 | `storage_mapper` | `callable\|null`  | `null`     | Callback to route audits to storage services     |
+| `mask_secret`    | `string\|null`    | `null`     | Key of the `#[Mask(strategy: MaskStrategy::KeyedHash)]` hashes (`setMaskSecret()` at runtime) |
 
 ## 📛 Table Naming
 
@@ -122,6 +124,8 @@ $configuration = new Configuration([
 | `enabled`         | `bool`     | `true`  | Whether auditing is enabled for this model   |
 | `ignored_columns` | `array`    | `[]`    | Columns to ignore for this model             |
 | `roles`           | `array`    | `null`  | View permissions (`['view' => ['ROLE_X']]`)  |
+| `masks`           | `array`    | `[]`    | Masked fields, `field => 'hidden'\|'keyed_hash'` (see [`#[Mask]`](attributes.md#mask)) |
+| `roots`           | `array`    | `[]`    | Audit root paths, such as `['post', 'post.author']` (see [`#[AuditRoot]`](attributes.md#auditroot)) |
 
 ## 👁️ Viewer Configuration
 
@@ -226,8 +230,9 @@ $provider->isAuditedField(App\Model\Post::class, 'password'); // false (if ignor
 > Configuration from PHP attributes and programmatic config are merged intelligently.
 
 1. PHP attributes on models are loaded first (via `AttributeLoader`)
-2. Programmatic configuration (the `entities` array) takes precedence over attributes
-3. Global `ignored_columns` are combined with model-specific ones
+2. Programmatic configuration (the `entities` array) takes precedence over attributes, option by option
+3. The `ignored_columns` and `roots` of both are kept, the `masks` are merged field by field
+4. Global `ignored_columns` are combined with model-specific ones
 
 ```php
 // Given this model with attributes:

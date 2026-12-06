@@ -4,8 +4,11 @@ declare(strict_types=1);
 
 namespace DH\Auditor\Provider\Eloquent\Auditing\Event;
 
+use DH\Auditor\Provider\Eloquent\Auditing\Root\RootResolver;
+use DH\Auditor\Provider\Eloquent\Configuration;
 use DH\Auditor\Provider\Eloquent\EloquentProvider;
 use DH\Auditor\Provider\Eloquent\Model\PivotTarget;
+use DH\Auditor\Provider\Eloquent\Model\RootReference;
 use DH\Auditor\Provider\Eloquent\Model\Transaction;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Database\Connection;
@@ -40,12 +43,18 @@ final class EloquentSubscriber implements ResetInterface
     /** @var \WeakMap<Model, bool> Tracks whether a delete is a soft-delete */
     private \WeakMap $pendingSoftDeletes;
 
+    /** @var \WeakMap<Model, list<RootReference>> Audit roots captured in 'deleting' (before the row is gone) */
+    private \WeakMap $pendingRoots;
+
+    private ?RootResolver $rootResolver = null;
+
     public function __construct(private readonly EloquentProvider $provider)
     {
         $this->pendingInserts = new \WeakMap();
         $this->pendingUpdates = new \WeakMap();
         $this->pendingDeletes = new \WeakMap();
         $this->pendingSoftDeletes = new \WeakMap();
+        $this->pendingRoots = new \WeakMap();
     }
 
     /**
@@ -61,6 +70,7 @@ final class EloquentSubscriber implements ResetInterface
         $this->pendingUpdates = new \WeakMap();
         $this->pendingDeletes = new \WeakMap();
         $this->pendingSoftDeletes = new \WeakMap();
+        $this->pendingRoots = new \WeakMap();
     }
 
     /**
@@ -123,6 +133,7 @@ final class EloquentSubscriber implements ResetInterface
 
         $transaction = $this->getOrCreateTransaction($model->getConnection()->getName());
         $transaction->insert($model, $attributes);
+        $this->collectRoots($transaction, $model);
         $this->maybeFlush($model->getConnection());
     }
 
@@ -170,6 +181,7 @@ final class EloquentSubscriber implements ResetInterface
 
         $transaction = $this->getOrCreateTransaction($model->getConnection()->getName());
         $transaction->update($model, $changeset);
+        $this->collectRoots($transaction, $model, $changeset['originals']);
         $this->maybeFlush($model->getConnection());
     }
 
@@ -189,6 +201,11 @@ final class EloquentSubscriber implements ResetInterface
         }
 
         $this->pendingDeletes[$model] = $model->getKey();
+
+        // the roots are resolved while the row (and the rows its relations point to) still exist
+        if ($this->hasRoots($model)) {
+            $this->pendingRoots[$model] = $this->rootResolver()->resolve($model);
+        }
 
         // Detect soft-delete: model uses SoftDeletes trait and is not force-deleting
         if (method_exists($model, 'isForceDeleting') && !$model->isForceDeleting()) {
@@ -216,12 +233,16 @@ final class EloquentSubscriber implements ResetInterface
 
         $id = $this->pendingDeletes[$model] ?? $model->getKey();
         $isSoftDelete = $this->pendingSoftDeletes[$model] ?? false;
-        unset($this->pendingDeletes[$model], $this->pendingSoftDeletes[$model]);
+        $roots = $this->pendingRoots[$model] ?? null;
+        unset($this->pendingDeletes[$model], $this->pendingSoftDeletes[$model], $this->pendingRoots[$model]);
 
         $extraData = $isSoftDelete ? json_encode(['soft_delete' => true], JSON_THROW_ON_ERROR) : null;
 
         $transaction = $this->getOrCreateTransaction($model->getConnection()->getName());
         $transaction->removeWithExtraData($model, $id, $extraData);
+        if (null !== $roots) {
+            $transaction->addRoots($model, $roots);
+        }
         $this->maybeFlush($model->getConnection());
     }
 
@@ -259,6 +280,7 @@ final class EloquentSubscriber implements ResetInterface
 
         $transaction = $this->getOrCreateTransaction($model->getConnection()->getName());
         $transaction->update($model, $changeset);
+        $this->collectRoots($transaction, $model, $changeset['originals']);
         $this->maybeFlush($model->getConnection());
     }
 
@@ -286,7 +308,39 @@ final class EloquentSubscriber implements ResetInterface
 
     private function getOrCreateTransaction(string $connectionName): Transaction
     {
-        return $this->transactions[$connectionName] ??= new Transaction($connectionName);
+        if (!isset($this->transactions[$connectionName])) {
+            $transaction = new Transaction($connectionName);
+            // the blame context in force when the first change is made applies to the whole transaction
+            $transaction->setBlameContext($this->provider->getAuditor()->getConfiguration()->getBlameContextStack()->current());
+            $this->transactions[$connectionName] = $transaction;
+        }
+
+        return $this->transactions[$connectionName];
+    }
+
+    /**
+     * Resolves the audit roots of a model now, while its relations designate the roots the change belongs to.
+     *
+     * @param array<string, mixed> $originals original values of the attributes an update changes
+     */
+    private function collectRoots(Transaction $transaction, Model $model, array $originals = []): void
+    {
+        if ($this->hasRoots($model)) {
+            $transaction->addRoots($model, $this->rootResolver()->resolve($model, $originals));
+        }
+    }
+
+    private function hasRoots(Model $model): bool
+    {
+        $configuration = $this->provider->getConfiguration();
+        \assert($configuration instanceof Configuration);
+
+        return $configuration->hasRoots($model::class);
+    }
+
+    private function rootResolver(): RootResolver
+    {
+        return $this->rootResolver ??= new RootResolver($this->provider);
     }
 
     private function maybeFlush(Connection $connection): void
@@ -326,6 +380,7 @@ final class EloquentSubscriber implements ResetInterface
 
         $transaction = $this->getOrCreateTransaction($model->getConnection()->getName());
         $transaction->associate($parent, $target, $mapping);
+        $this->collectRoots($transaction, $parent);
         $this->maybeFlush($model->getConnection());
     }
 
@@ -354,6 +409,7 @@ final class EloquentSubscriber implements ResetInterface
 
         $transaction = $this->getOrCreateTransaction($model->getConnection()->getName());
         $transaction->dissociate($parent, $target, $mapping);
+        $this->collectRoots($transaction, $parent);
         $this->maybeFlush($model->getConnection());
     }
 }

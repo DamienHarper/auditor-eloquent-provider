@@ -56,7 +56,8 @@ $query = $reader->createQuery(App\Model\Post::class, [
 | `type`             | `string\|array`         | `null`  | Filter by action type(s)                  |
 | `blame_id`         | `int\|string\|array`    | `null`  | Filter by user ID(s) who made changes     |
 | `user_id`          | `int\|string\|array`    | `null`  | Alias for `blame_id`                      |
-| `transaction_hash` | `string\|array`         | `null`  | Filter by transaction hash(es)            |
+| `transaction_id`   | `string\|array`         | `null`  | Filter by transaction id(s) (ULID)        |
+| `root`             | `array\|null`           | `null`  | `[rootClass, rootId, paths?]`: only the entries indexed under an audit root |
 | `page`             | `int\|null`             | `1`     | Page number (1-based)                     |
 | `page_size`        | `int\|null`             | `50`    | Number of entries per page                |
 
@@ -91,31 +92,53 @@ $result = $reader->paginate($query, page: 2, pageSize: 25);
 // 'pageSize'        → int
 
 foreach ($result['results'] as $entry) {
-    echo $entry->getType() . ': ' . $entry->getDiffs();
+    echo $entry->type . ': ' . json_encode($entry->getDiffs());
 }
 ```
 
-## 🔎 Querying by Transaction Hash
+## 🔎 Querying by Transaction
 
-Retrieve all audit entries related to the same "flush" batch across all configured models:
+Every entry written in the same database transaction (or by the same auto-committed save) carries the same
+`transaction_id`, a ULID. Retrieve all of them across all configured models:
 
 ```php
 <?php
 
-// Get all entries that belong to the same transaction
-$byEntity = $reader->getAuditsByTransactionHash('abc123def456...');
+$byEntity = $reader->getAuditsByTransactionId($entry->transactionId);
 
 // Returns: ['App\Model\Post' => [Entry, ...], 'App\Model\Comment' => [Entry, ...]]
 foreach ($byEntity as $entityClass => $entries) {
     echo "Model: $entityClass\n";
     foreach ($entries as $entry) {
-        echo '  ' . $entry->getType() . ' #' . $entry->getObjectId() . "\n";
+        echo '  ' . $entry->type . ' #' . $entry->objectId . "\n";
     }
 }
 ```
 
 > [!NOTE]
-> `getAuditsByTransactionHash()` silently skips models for which the current user does not have the `view` role.
+> `getAuditsByTransactionId()` silently skips models for which the current user does not have the `view` role. It
+> also finds the legacy entries of an upgraded audit table by their `transaction_hash`. `getAuditsByTransactionHash()`
+> is a deprecated alias.
+
+## 🌳 History of an Audit Root
+
+When models declare audit roots (see [`#[AuditRoot]`](../providers/eloquent/attributes.md#auditroot)), the history of
+a root holds its own entries and those of every model indexed under it, most recent first:
+
+```php
+$history = $reader->getAuditsByRoot(App\Model\Post::class, 42);
+
+foreach ($history as $entry) {
+    $entry->entity;   // FQCN of the model of the entry
+    $entry->rootPath; // path it was indexed under, such as "post" (null for the entries of the post itself)
+}
+
+// Only the entries indexed through some paths (the entries of the root itself are left out), at most 20
+$comments = $reader->getAuditsByRoot(App\Model\Post::class, 42, ['post'], limit: 20);
+
+// The same filter on the query of one model
+$query = $reader->createQuery(App\Model\Comment::class, ['root' => [App\Model\Post::class, 42]]);
+```
 
 ## 🔍 Filtering Examples
 
@@ -148,7 +171,7 @@ $query = $reader->createQuery(Post::class, ['blame_id' => 'user-123']);
 ### Filter by Transaction Hash
 
 ```php
-$query = $reader->createQuery(Post::class, ['transaction_hash' => 'abc123...']);
+$query = $reader->createQuery(Post::class, ['transaction_id' => '01JD8X3Y5Z6A7B8C9D0E1F2G3H']);
 ```
 
 ### Advanced Filtering
@@ -179,18 +202,23 @@ See [Filters Reference](filters.md) for all available filters.
 
 ```php
 foreach ($entries as $entry) {
-    $entry->getId();              // int - audit entry ID
-    $entry->getType();            // string - 'insert', 'update', 'remove', 'associate', 'dissociate'
-    $entry->getObjectId();        // string - model primary key
-    $entry->getTransactionHash(); // string
-    $entry->getDiffs();           // string|null - raw JSON
-    $entry->getExtraData();       // string|null - raw JSON
-    $entry->getUserId();          // string|null - blame_id
-    $entry->getUsername();        // string|null - blame_user
-    $entry->getUserFqdn();        // string|null - blame_user_fqdn
-    $entry->getUserFirewall();    // string|null - blame_user_firewall
-    $entry->getIp();              // string|null
-    $entry->getCreatedAt();       // \DateTimeImmutable
+    $entry->id;             // int - audit entry ID
+    $entry->schemaVersion;  // int - 2 (1 for legacy entries)
+    $entry->type;           // string - 'insert', 'update', 'remove', 'associate', 'dissociate'
+    $entry->objectId;       // string - model primary key
+    $entry->transactionId;  // ?string - ULID of the transaction
+    $entry->getDiffs();     // array - field => ['old' => ..., 'new' => ...]
+    $entry->getDiffSource(); // ?array - id, class, label, table of the model
+    $entry->extraData;      // ?array - already decoded
+    $entry->userId;         // blame_id
+    $entry->blame;          // ?array - decoded blame JSON
+    $entry->username;       // ?string
+    $entry->userFqdn;       // ?string - class of the user
+    $entry->userFirewall;   // ?string
+    $entry->ip;             // ?string
+    $entry->impersonator;   // ?array - id, username, fqdn
+    $entry->via;            // ?array - blame context: type, label, data
+    $entry->createdAt;      // ?\DateTimeImmutable
 }
 ```
 

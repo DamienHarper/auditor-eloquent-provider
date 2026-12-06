@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace DH\Auditor\Provider\Eloquent;
 
+use DH\Auditor\Attribute\AuditRoot;
+use DH\Auditor\Masking\MaskStrategy;
 use DH\Auditor\Provider\ConfigurationInterface;
 use Illuminate\Database\Eloquent\Model;
 use Symfony\Component\OptionsResolver\OptionsResolver;
@@ -36,6 +38,11 @@ final class Configuration implements ConfigurationInterface
 
     private array $attributeLoaded = [];
 
+    /**
+     * Key of the MaskStrategy::KeyedHash hashes of the #[Mask] fields.
+     */
+    private ?string $maskSecret;
+
     public function __construct(array $options)
     {
         $resolver = new OptionsResolver();
@@ -57,6 +64,7 @@ final class Configuration implements ConfigurationInterface
             ? (int) abs($config['viewer']['page_size'])
             : 50;
         $this->storageMapper = $config['storage_mapper'];
+        $this->maskSecret = $config['mask_secret'];
     }
 
     /**
@@ -66,6 +74,8 @@ final class Configuration implements ConfigurationInterface
     {
         $this->entities = $entities;
         $this->initialized = false;
+        // the attributes are merged again with the new configuration
+        $this->attributeLoaded = [];
 
         return $this;
     }
@@ -161,6 +171,91 @@ final class Configuration implements ConfigurationInterface
         return $this->entities ?? [];
     }
 
+    /**
+     * Audit root paths of an entity (#[AuditRoot] and the "roots" entity option), such as ["post", "comment.post"].
+     *
+     * @return list<string>
+     */
+    public function getRoots(string $entity): array
+    {
+        $roots = $this->getEntities()[$entity]['roots'] ?? [];
+        if (!\is_array($roots)) {
+            return [];
+        }
+
+        $paths = [];
+        foreach ($roots as $path) {
+            if (\is_string($path)) {
+                $paths[] = new AuditRoot($path)->path; // validates the path
+            }
+        }
+
+        return array_values(array_unique($paths));
+    }
+
+    /**
+     * Tells whether an entity declares audit roots, or whether any entity does when $entity is null.
+     */
+    public function hasRoots(?string $entity = null): bool
+    {
+        if (null !== $entity) {
+            return [] !== $this->getRoots($entity);
+        }
+
+        return array_any(array_keys($this->getEntities()), fn (int|string $class): bool => [] !== $this->getRoots((string) $class));
+    }
+
+    /**
+     * Name of the table that indexes the audit entries under their roots (one per storage).
+     */
+    public function getRootIndexTableName(): string
+    {
+        return $this->tablePrefix.'audit_root';
+    }
+
+    /**
+     * #[Mask] fields of an entity and their strategy (the "masks" entity option, field => strategy).
+     *
+     * @return array<string, MaskStrategy>
+     */
+    public function getMasks(string $entity): array
+    {
+        $masks = $this->getEntities()[$entity]['masks'] ?? [];
+        if (!\is_array($masks)) {
+            return [];
+        }
+
+        $strategies = [];
+        foreach ($masks as $field => $strategy) {
+            if (!\is_string($field)) {
+                continue;
+            }
+
+            if ($strategy instanceof MaskStrategy) {
+                $strategies[$field] = $strategy;
+            } elseif (\is_string($strategy)) {
+                $strategies[$field] = MaskStrategy::from($strategy);
+            }
+        }
+
+        return $strategies;
+    }
+
+    public function setMaskSecret(?string $maskSecret): self
+    {
+        $this->maskSecret = $maskSecret;
+
+        return $this;
+    }
+
+    /**
+     * Key of the MaskStrategy::KeyedHash hashes of the #[Mask] fields.
+     */
+    public function getMaskSecret(): ?string
+    {
+        return $this->maskSecret;
+    }
+
     public function computeAuditTableName(string $tableName): string
     {
         return $this->tablePrefix.$tableName.$this->tableSuffix;
@@ -220,6 +315,7 @@ final class Configuration implements ConfigurationInterface
                 'entities' => [],
                 'viewer' => true,
                 'storage_mapper' => null,
+                'mask_secret' => null,
             ])
             ->setAllowedTypes('table_prefix', 'string')
             ->setAllowedTypes('table_suffix', 'string')
@@ -227,6 +323,7 @@ final class Configuration implements ConfigurationInterface
             ->setAllowedTypes('entities', 'array')
             ->setAllowedTypes('viewer', ['bool', 'array'])
             ->setAllowedTypes('storage_mapper', ['null', 'string', 'callable'])
+            ->setAllowedTypes('mask_secret', ['null', 'string'])
         ;
     }
 }

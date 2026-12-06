@@ -8,8 +8,10 @@ The security provider captures additional contextual information about each audi
 
 When an audit entry is created, the security provider can supply:
 
-- **ip** - The client's IP address
-- **blame_user_firewall** - A context/firewall name (e.g., `'main'`, `'api'`, `'cli'`)
+- **ip** - The client's IP address (`blame.ip`)
+- **user_firewall** - A context/firewall name, e.g. `'main'`, `'api'`, `'cli'` (`blame.user_firewall`)
+
+Both are written in the `blame` JSON column of the audit entry.
 
 > [!IMPORTANT]
 > For the EloquentProvider, the security provider must return a **positional array** with exactly two elements: `[ip, context]`. This differs from the DoctrineProvider which uses an associative array.

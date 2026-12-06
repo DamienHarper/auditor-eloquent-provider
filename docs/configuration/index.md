@@ -84,8 +84,10 @@ namespace DH\Auditor\User;
 
 interface UserInterface
 {
-    public function getIdentifier(): ?string;
-    public function getUsername(): ?string;
+    public ?string $identifier { get; }
+    public ?string $username { get; }
+    public ?string $fqdn { get; }                   // class of the user, written in blame.user_fqdn
+    public ?UserInterface $impersonator { get; }    // written in blame.impersonator
 }
 ```
 

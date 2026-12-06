@@ -39,7 +39,13 @@ This library is an **Eloquent ORM provider** for [`damienharper/auditor`](https:
 `EloquentSubscriber` listens to Eloquent's `created`, `updated`, `deleted`, `pivotAttached`, `pivotDetached` events → feeds `TransactionManager` → `TransactionProcessor` builds diffs using `AuditTrait` → dispatches a `LifecycleEvent` → `EloquentProvider::persist()` writes via raw PDO (prepared statement cache keyed by `spl_object_id(pdo).table`).
 
 ### Attributes
-`#[Auditable]`, `#[Ignore]`, `#[Security]` come from `damienharper/auditor` core (`DH\Auditor\Attribute\*`). `AttributeLoader` reads them via reflection with a static cache; programmatic config in `Configuration::$entities` takes precedence over attributes.
+`#[Auditable]`, `#[Ignore]`, `#[Security]`, `#[Mask]` and `#[AuditRoot]` come from `damienharper/auditor` core (`DH\Auditor\Attribute\*`). `AttributeLoader` reads them via reflection with a static cache (`#[Ignore]` and `#[Mask]` also on the class, with `field:`); programmatic config in `Configuration::$entities` wins option by option, `ignored_columns` and `roots` are merged, `masks` merged field by field. `#[Mask]` values are replaced through the core `Masker` (keyed with the `mask_secret` option).
+
+### Audit format (schema v2)
+Audit tables: `schema_version`, `transaction_id` (ULID), `blame` (JSON: `username`, `user_fqdn`, `user_firewall`, `ip`, plus `impersonator` and `via`), `diffs` as `source` + `changes` (both `old` and `new` always present). `SchemaManager::updateAuditTable()` upgrades a legacy table in place (adds the v2 columns, marks old rows `schema_version` 1, keeps the legacy columns that `Entry::fromArray()` still reads). The blame context in force at the first change of a DB transaction applies to the whole transaction.
+
+### Audit roots
+`RootResolver` follows the root paths (single-valued relations) when the change is recorded (`deleting` for removals), old and new values when an update changes the foreign key; relations not loaded are queried without `getRelationValue()` so lazy-loading prevention does not apply. `EloquentProvider::persist()` writes `{table_prefix}audit_root` rows (once per root, entity and transaction); `Reader::getAuditsByRoot()` and `RootFilter` read them.
 
 ### Reader / Query
 `Reader` (`src/Persistence/Reader/Reader.php`) creates `Query` objects backed by Illuminate's Query Builder. Filters (`SimpleFilter`, `DateRangeFilter`, `RangeFilter`, `JsonFilter`, `NullFilter`) are applied via `whereRaw` with named→positional placeholder conversion.

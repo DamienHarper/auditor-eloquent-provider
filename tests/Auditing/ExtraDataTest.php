@@ -110,8 +110,9 @@ final class ExtraDataTest extends TestCase
         $this->assertInstanceOf(Entry::class, $restoreEntry, 'No restore entry found in audit');
         $diffs = $restoreEntry->getDiffs();
         $this->assertArrayHasKey('deleted_at', $diffs);
-        // Restore sets deleted_at → null: 'new' key is absent (null values are not stored), 'old' has the timestamp
-        $this->assertArrayNotHasKey('new', $diffs['deleted_at']);
+        // Restore sets deleted_at → null: 'new' is null, 'old' has the timestamp
+        $this->assertArrayHasKey('new', $diffs['deleted_at']);
+        $this->assertNull($diffs['deleted_at']['new']);
         $this->assertNotNull($diffs['deleted_at']['old']);
     }
 

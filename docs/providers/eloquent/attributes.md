@@ -100,9 +100,23 @@ class User extends Model
 }
 ```
 
+### On the class
+
+Eloquent models seldom declare a property per column: put `#[Ignore]` on the class and name the field. The attribute
+is repeatable:
+
+```php
+#[Auditable]
+#[Ignore(field: 'password')]
+#[Ignore(field: 'remember_token')]
+class User extends Model {}
+```
+
 ### Parameters
 
-The `#[Ignore]` attribute has no parameters.
+| Parameter | Type      | Default | Description                                               |
+|-----------|-----------|---------|-----------------------------------------------------------|
+| `field`   | `?string` | `null`  | Field to ignore; required on the class, left out on a property |
 
 ### Common Use Cases
 
@@ -146,6 +160,83 @@ class Post extends BaseModel
     // internal_cache is also ignored here
 }
 ```
+
+## 🙈 #[Mask]
+
+Records the change of a field without its values: the entry tells that the field changed, its old and new values are
+replaced.
+
+### Namespace
+
+```php
+use DH\Auditor\Attribute\Mask;
+use DH\Auditor\Masking\MaskStrategy;
+```
+
+### Usage
+
+```php
+#[Auditable]
+#[Mask(field: 'password')]                                        // stored as "***"
+#[Mask(field: 'email', strategy: MaskStrategy::KeyedHash)]         // stored as an HMAC-SHA256
+class User extends Model {}
+```
+
+### Parameters
+
+| Parameter  | Type           | Default               | Description                                              |
+|------------|----------------|-----------------------|----------------------------------------------------------|
+| `strategy` | `MaskStrategy` | `MaskStrategy::Hidden`| `Hidden` stores `"***"`, `KeyedHash` an HMAC-SHA256 of the value |
+| `field`    | `?string`      | `null`                | Field to mask; required on the class, left out on a property |
+
+- `null` stays `null`, and the values are compared before being masked: a change from one hidden value to another is
+  still recorded.
+- `MaskStrategy::KeyedHash` is keyed with the `mask_secret` option of the provider [configuration](configuration.md):
+  equal values give equal hashes, so the entries of one value can be found without storing it. Without a secret,
+  writing such an entry throws an `InvalidArgumentException`.
+- Only the values in the diffs are masked: a value written elsewhere, such as in the label of the model (its own
+  `__toString()`), is not.
+- The `masks` model option sets masks without attributes (`'masks' => ['email' => 'keyed_hash']`); it is merged
+  field by field with the attributes.
+
+## 🌳 #[AuditRoot]
+
+Indexes the entries of the model under a root model, so that the history of the root also shows the changes made to
+its satellites (the comments of a post, the lines of an order…).
+
+### Namespace
+
+```php
+use DH\Auditor\Attribute\AuditRoot;
+```
+
+### Usage
+
+```php
+#[Auditable]
+#[AuditRoot('post')]          // the post of the comment
+#[AuditRoot('post.author')]   // and the author of that post
+class Comment extends Model
+{
+    public function post(): BelongsTo
+    {
+        return $this->belongsTo(Post::class);
+    }
+}
+```
+
+- The path is a chain of single-valued relation methods: `belongsTo`, `hasOne`, `morphOne`, `morphTo` and
+  `hasOneThrough`. A collection relation (`hasMany`, `belongsToMany`…) throws an `InvalidArgumentException`.
+- The attribute is repeatable. A path whose value is null is skipped.
+- The roots are resolved when the change is recorded (before the row is deleted, for a removal). When an update
+  changes the foreign key of the first relation of a path, the entry belongs to the root it leaves and to the root it
+  joins.
+- A relation that is not loaded is queried without being set on the model, so `Model::preventLazyLoading()` does not
+  get in the way.
+- The `roots` model option sets roots without attributes (`'roots' => ['post']`); its paths are added to those of the
+  attributes.
+- `updateAuditSchema()` creates the `audit_root` index table (see [Schema Management](schema.md#the-audit-root-index)),
+  and `Reader::getAuditsByRoot()` reads the history of a root (see [Querying](../../querying/index.md)).
 
 ## 🔐 #[Security]
 
