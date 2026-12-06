@@ -152,6 +152,45 @@ final class ExtraDataTest extends TestCase
         $this->assertSame('abc123', $found->extraData['request_id']);
     }
 
+    public function testRemovalsKeepTheExtraDataOfTheProvider(): void
+    {
+        $this->provider->getAuditor()->getConfiguration()->setExtraDataProvider(
+            static fn (): array => ['request_id' => 'abc123']
+        );
+
+        $softDeleted = Post::findOrFail(1);
+        $softDeleted->delete();
+
+        $forceDeleted = Post::findOrFail(2);
+        $forceDeleted->forceDelete();
+
+        $extraData = function (Post $post): mixed {
+            $entries = $this->reader()->createQuery(Post::class, ['type' => TransactionType::REMOVE, 'object_id' => (string) $post->getKey(), 'page_size' => null])->execute();
+            $this->assertCount(1, $entries);
+
+            $data = $entries[0]->extraData;
+            if (\is_array($data)) {
+                ksort($data);
+            }
+
+            return $data;
+        };
+
+        $this->assertSame(['request_id' => 'abc123', 'soft_delete' => true], $extraData($softDeleted));
+        $this->assertSame(['request_id' => 'abc123'], $extraData($forceDeleted));
+    }
+
+    public function testSoftDeleteFlagReplacesAScalarExtraData(): void
+    {
+        $this->provider->getAuditor()->getConfiguration()->setExtraDataProvider(static fn (): string => 'batch-42');
+
+        $post = Post::findOrFail(1);
+        $post->delete();
+
+        $entries = $this->reader()->createQuery(Post::class, ['type' => TransactionType::REMOVE, 'object_id' => '1', 'page_size' => null])->execute();
+        $this->assertSame(['soft_delete' => true], $entries[0]->extraData);
+    }
+
     private function reader(): Reader
     {
         return new Reader($this->provider);
