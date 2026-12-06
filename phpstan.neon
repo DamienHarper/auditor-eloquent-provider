@@ -24,4 +24,3 @@ parameters:
         - identifier: binaryOp.invalid
         - identifier: cast.string
         - identifier: function.alreadyNarrowedType
-        - identifier: catch.neverThrown
