@@ -122,7 +122,7 @@ foreach ($byEntity as $entityClass => $entries) {
 
 ## 🌳 History of an Audit Root
 
-When models declare audit roots (see [`#[AuditRoot]`](../providers/eloquent/attributes.md#auditroot)), the history of
+When models declare audit roots (see [`#[AuditRoot]`](../providers/eloquent/attributes.md#-auditroot)), the history of
 a root holds its own entries and those of every model indexed under it, most recent first:
 
 ```php
