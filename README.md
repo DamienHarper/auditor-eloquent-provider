@@ -23,10 +23,14 @@ Both services are provided by the `EloquentProvider`.
 `EloquentProvider` offers both auditing and storage services for **Eloquent ORM** models.
 It creates audit logs for all Eloquent model lifecycle changes:
 
-- inserts and updates including their diffs and field-level changes.
+- inserts, updates and removals, including their diffs and field-level changes.
 - many-to-many pivot changes, association and dissociation actions (requires a custom `Pivot` model).
-- if available, the user responsible for these changes and their IP address are recorded.
-- audit entries are inserted within the same database transaction as the originating change.
+- if available, the user responsible for these changes (and the user impersonating them), their IP address and the
+  blame context (an import, a scheduled job…) are recorded.
+- sensitive fields can be masked (`#[Mask]`): the change is recorded without its values.
+- the entries of related models can be gathered in the history of a root model (`#[AuditRoot]`).
+- audit entries are inserted within the same database transaction as the originating change, when the outermost
+  transaction is committed.
 
 `EloquentProvider` supports the following RDBMS:
 * MySQL
@@ -54,9 +58,7 @@ Eloquent model events and are therefore **not tracked**.
 ## Version Information
 | Version | Status                      | Requirements                                           |
 |:--------|:----------------------------|:-------------------------------------------------------|
-| 1.x     | Active development :rocket: | PHP >= 8.4, Illuminate Database >= 11.0, auditor >= 5.0 |
-
-Changelog is available in [CHANGELOG.md](CHANGELOG.md).
+| 1.x     | Active development :rocket: | PHP >= 8.4, Illuminate Database 11 or 12, auditor >= 5.0|
 
 
 ## Contributing
