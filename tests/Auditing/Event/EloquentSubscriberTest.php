@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace DH\Auditor\Provider\Eloquent\Tests\Auditing\Event;
 
+use DH\Auditor\Event\LifecycleEvent;
 use DH\Auditor\Model\Entry;
 use DH\Auditor\Model\TransactionType;
 use DH\Auditor\Provider\Eloquent\Persistence\Reader\Reader;
@@ -12,6 +13,7 @@ use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Post;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Tag;
 use DH\Auditor\Provider\Eloquent\Tests\Traits\Schema\BlogSchemaSetupTrait;
 use Illuminate\Contracts\Events\Dispatcher;
+use Illuminate\Database\Events\TransactionCommitting;
 use PHPUnit\Framework\Attributes\Small;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
@@ -358,6 +360,57 @@ final class EloquentSubscriberTest extends TestCase
         $this->assertContains('Before', $names);
         $this->assertSame($release, \in_array('Seen savepoint', $names, true));
         $this->assertContains('Unknown savepoint', $names);
+    }
+
+    public function testAuditEntriesAreWrittenBeforeTheCommit(): void
+    {
+        $connection = $this->getDefaultConnection();
+        $dispatcher = $connection->getEventDispatcher();
+        $this->assertInstanceOf(Dispatcher::class, $dispatcher);
+        $countBefore = $this->authorInsertions();
+        $countAtCommit = null;
+
+        // a listener registered after the subscriber, run just before the COMMIT
+        $dispatcher->listen(TransactionCommitting::class, function () use (&$countAtCommit): void {
+            $countAtCommit = $this->authorInsertions();
+        });
+
+        $connection->transaction(fn (): Author => $this->createAuthor('In the transaction'));
+
+        $this->assertSame($countBefore + 1, $countAtCommit);
+    }
+
+    #[TestWith([true])]
+    #[TestWith([false])]
+    public function testAFailedAuditRollsTheChangesBack(bool $closure): void
+    {
+        $connection = $this->getDefaultConnection();
+        $authors = Author::query()->count();
+        $failure = new \RuntimeException('audit storage down');
+        $this->provider->getAuditor()->getEventDispatcher()->addListener(
+            LifecycleEvent::class,
+            static function () use ($failure): never {
+                throw $failure;
+            },
+            1
+        );
+
+        try {
+            if ($closure) {
+                $connection->transaction(fn (): Author => $this->createAuthor('Not committed'));
+            } else {
+                $connection->beginTransaction();
+                $this->createAuthor('Not committed');
+                $connection->commit();
+            }
+
+            $this->fail('The failure of the audit must be thrown.');
+        } catch (\RuntimeException $runtimeException) {
+            $this->assertSame($failure, $runtimeException);
+        }
+
+        $this->assertSame(0, $connection->transactionLevel());
+        $this->assertSame($authors, Author::query()->count());
     }
 
     private function createAuthor(string $fullname): Author

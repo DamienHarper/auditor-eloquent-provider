@@ -16,6 +16,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\Pivot;
 use Illuminate\Database\Events\TransactionBeginning;
 use Illuminate\Database\Events\TransactionCommitted;
+use Illuminate\Database\Events\TransactionCommitting;
 use Illuminate\Database\Events\TransactionRolledBack;
 use Symfony\Contracts\Service\ResetInterface;
 
@@ -97,6 +98,7 @@ final class EloquentSubscriber implements ResetInterface
         $dispatcher->listen('eloquent.restoring: *', $this->onRestoring(...));
         $dispatcher->listen('eloquent.restored: *', $this->onRestored(...));
         $dispatcher->listen(TransactionBeginning::class, $this->onTransactionBeginning(...));
+        $dispatcher->listen(TransactionCommitting::class, $this->onTransactionCommitting(...));
         $dispatcher->listen(TransactionCommitted::class, $this->onTransactionCommitted(...));
         $dispatcher->listen(TransactionRolledBack::class, $this->onTransactionRolledBack(...));
     }
@@ -312,19 +314,42 @@ final class EloquentSubscriber implements ResetInterface
     }
 
     /**
-     * The changes are processed when the outermost transaction is committed: the commit of a nested transaction
-     * (a savepoint release) writes nothing yet.
+     * The changes are processed just before the outermost transaction is committed, so that the audit entries are
+     * written in the same database transaction as the changes. When writing them fails, the transaction is rolled
+     * back and the exception is thrown again: neither the changes nor their audit entries are committed.
+     */
+    public function onTransactionCommitting(TransactionCommitting $event): void
+    {
+        $connection = $event->connection;
+        $connectionName = $event->connectionName;
+        // Illuminate fires it before committing the outermost transaction only, never on a savepoint release
+        if (!isset($this->transactions[$connectionName])) {
+            return;
+        }
+
+        $transaction = $this->transactions[$connectionName];
+        unset($this->transactions[$connectionName]);
+
+        try {
+            $this->provider->getTransactionManager()->process($transaction);
+        } catch (\Throwable $throwable) {
+            // Connection::transaction() does not roll back when the commit fails: it only lowers its level
+            try {
+                $connection->rollBack();
+            } catch (\Throwable) {
+                // the exception of the audit is the one to report
+            }
+
+            throw $throwable;
+        }
+    }
+
+    /**
+     * The commit of a nested transaction (a savepoint release) writes nothing: its savepoint is forgotten.
      */
     public function onTransactionCommitted(TransactionCommitted $event): void
     {
-        $connectionName = $event->connectionName;
-        $level = $event->connection->transactionLevel();
-        $this->forgetSavepointsAbove($connectionName, $level);
-
-        if (0 === $level && isset($this->transactions[$connectionName])) {
-            $this->provider->getTransactionManager()->process($this->transactions[$connectionName]);
-            unset($this->transactions[$connectionName]);
-        }
+        $this->forgetSavepointsAbove($event->connectionName, $event->connection->transactionLevel());
     }
 
     /**
