@@ -94,10 +94,7 @@ final class SchemaManagerTest extends TestCase
             'created_at' => '2020-01-17 22:17:34',
         ]);
 
-        $schemaManager = new SchemaManager($this->provider);
-        $schemaManager->updateAuditSchema();
-        // idempotent
-        $schemaManager->updateAuditTable('authors_audit', $this->storageService());
+        new SchemaManager($this->provider)->updateAuditSchema();
 
         $columns = $schema->getColumnListing('authors_audit');
         foreach (['schema_version', 'transaction_id', 'blame'] as $column) {
@@ -108,6 +105,9 @@ final class SchemaManagerTest extends TestCase
         $author->fullname = 'Han Solo';
         $author->email = 'han.solo@example.com';
         $author->save();
+
+        // idempotent: the entries written since the upgrade are not marked as legacy
+        new SchemaManager($this->provider)->updateAuditTable('authors_audit', $this->storageService());
 
         $reader = new Reader($this->provider);
         [$legacy] = $reader->createQuery(Author::class, ['type' => TransactionType::UPDATE, 'page_size' => null])->execute();

@@ -4,10 +4,13 @@ declare(strict_types=1);
 
 namespace DH\Auditor\Provider\Eloquent\Tests\Auditing\Attribute;
 
+use DH\Auditor\Exception\InvalidArgumentException;
 use DH\Auditor\Provider\Eloquent\Auditing\Attribute\AttributeLoader;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Account;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\AuditableModel;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Author;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\ClassIgnoreWithoutField;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\ClassMaskWithoutField;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\RootedComment;
 use PHPUnit\Framework\Attributes\Small;
 use PHPUnit\Framework\TestCase;
@@ -92,6 +95,22 @@ final class AttributeLoaderTest extends TestCase
 
         $this->assertSame(['remember_token'], $result[Account::class]['ignored_columns']);
         $this->assertSame(['password' => 'hidden', 'email' => 'keyed_hash'], $result[Account::class]['masks']);
+    }
+
+    public function testIgnoreOnTheClassMustNameItsField(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('must name its field');
+
+        new AttributeLoader()->load([ClassIgnoreWithoutField::class]);
+    }
+
+    public function testMaskOnTheClassMustNameItsField(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('must name its field');
+
+        new AttributeLoader()->load([ClassMaskWithoutField::class]);
     }
 
     public function testLoadReadsAuditRoots(): void

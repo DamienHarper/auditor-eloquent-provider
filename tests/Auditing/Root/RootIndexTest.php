@@ -65,6 +65,17 @@ final class RootIndexTest extends TestCase
         $this->assertSame($sorted, $keys);
     }
 
+    public function testModelsTheUserMayNotViewAreLeftOut(): void
+    {
+        $this->provider->getAuditor()->getConfiguration()->setRoleChecker(
+            static fn (string $entity): bool => Comment::class !== $entity
+        );
+
+        $entities = array_unique(array_map(static fn (Entry $entry): ?string => $entry->entity, $this->reader()->getAuditsByRoot(Post::class, 1)));
+
+        $this->assertSame([Post::class], array_values($entities));
+    }
+
     public function testPathThroughSeveralRelations(): void
     {
         $comments = $this->reader()->getAuditsByRoot(Author::class, 1, ['post.author']);
@@ -97,6 +108,42 @@ final class RootIndexTest extends TestCase
         $this->assertSame(['update', 'update'], array_column($left, 'type'));
         $this->assertSame(['3', '1'], array_column($left, 'post'));
         $this->assertSame('3', $joined[0]['post']);
+    }
+
+    public function testAStaleLoadedRelationIsNotFollowed(): void
+    {
+        $comment = Comment::with('post')->find(1);
+        $this->assertTrue($comment->relationLoaded('post'));
+
+        // the loaded post (#1) is not the one the new foreign key designates
+        $comment->post_id = 3;
+        $comment->save();
+
+        $this->assertSame('3', $this->commentEntries(Post::class, 3)[0]['post']);
+        $this->assertSame('3', $this->commentEntries(Post::class, 1)[0]['post']);
+    }
+
+    public function testAnInvalidRootPathIsRejected(): void
+    {
+        $this->setRoots(Comment::class, ['post..author']);
+
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('Invalid audit root path');
+
+        $comment = Comment::find(1);
+        $comment->body = 'changed';
+        $comment->save();
+    }
+
+    public function testANullForeignKeyIsSkipped(): void
+    {
+        $comment = new Comment();
+        $comment->body = 'No post yet';
+        $comment->author = 'Yoda';
+        $comment->created_at = new \DateTimeImmutable();
+        $comment->save();
+
+        $this->assertSame(0, Manager::table('audit_root')->where('audit_table', 'comments_audit')->where('object_id', (string) $comment->getKey())->count());
     }
 
     public function testARemovalIsIndexedUnderItsRoots(): void
