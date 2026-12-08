@@ -43,14 +43,15 @@ $query->addFilter(new SimpleFilter(Query::OBJECT_ID, '100'));
 
 ### Supported Columns
 
-| Constant                  | Column             |
-|---------------------------|--------------------|
-| `Query::ID`               | `id`               |
-| `Query::TYPE`             | `type`             |
-| `Query::OBJECT_ID`        | `object_id`        |
-| `Query::DISCRIMINATOR`    | `discriminator`    |
-| `Query::TRANSACTION_HASH` | `transaction_hash` |
-| `Query::USER_ID`          | `blame_id`         |
+| Constant                         | Column                               |
+|----------------------------------|--------------------------------------|
+| `Query::ID`                      | `id`                                 |
+| `Query::TYPE`                    | `type`                               |
+| `Query::OBJECT_ID`               | `object_id`                          |
+| `Query::DISCRIMINATOR`           | `discriminator`                      |
+| `Query::TRANSACTION_ID`          | `transaction_id`                     |
+| `Query::LEGACY_TRANSACTION_HASH` | `transaction_hash` (legacy entries)  |
+| `Query::USER_ID`                 | `blame_id`                           |
 
 ## 📅 DateRangeFilter
 
@@ -194,3 +195,20 @@ $entries = $query->execute();
 
 - 🔍 [Querying Audits](index.md)
 - 📦 [Entry Reference](entry.md)
+
+## 🌳 RootFilter
+
+Keeps the entries indexed under an audit root (see [`#[AuditRoot]`](../providers/eloquent/attributes.md#-auditroot)),
+optionally through some paths only. The entries it returns carry the path they were indexed under
+(`$entry->rootPath`).
+
+```php
+use DH\Auditor\Provider\Eloquent\Persistence\Reader\Filter\RootFilter;
+
+$query = $reader->createQuery(Comment::class);
+$query->addFilter(new RootFilter(Post::class, 42));             // every path
+$query->addFilter(new RootFilter(Author::class, 7, ['post.author'])); // one path
+```
+
+`createQuery()` sets the name of the root index table on the query; the `root` option of `createQuery()` adds the
+same filter.

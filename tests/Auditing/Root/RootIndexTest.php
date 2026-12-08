@@ -1,0 +1,307 @@
+<?php
+
+declare(strict_types=1);
+
+namespace DH\Auditor\Provider\Eloquent\Tests\Auditing\Root;
+
+use DH\Auditor\Event\LifecycleEvent;
+use DH\Auditor\Exception\InvalidArgumentException;
+use DH\Auditor\Model\Entry;
+use DH\Auditor\Model\TransactionType;
+use DH\Auditor\Provider\Eloquent\Configuration;
+use DH\Auditor\Provider\Eloquent\Persistence\Reader\Reader;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Author;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Comment;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Post;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Tag;
+use DH\Auditor\Provider\Eloquent\Tests\Traits\Schema\BlogSchemaSetupTrait;
+use Illuminate\Database\Capsule\Manager;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Model;
+use PHPUnit\Framework\Attributes\Small;
+use PHPUnit\Framework\TestCase;
+
+/**
+ * @internal
+ */
+#[Small]
+final class RootIndexTest extends TestCase
+{
+    use BlogSchemaSetupTrait {
+        tearDown as private dropTables;
+    }
+
+    protected function tearDown(): void
+    {
+        Model::preventLazyLoading(false);
+
+        $this->dropTables();
+    }
+
+    public function testRootIndexTableIsCreated(): void
+    {
+        $this->assertTrue(Manager::schema()->hasTable('audit_root'));
+    }
+
+    public function testHistoryOfARootHoldsItsOwnEntriesAndThoseOfItsSatellites(): void
+    {
+        $history = $this->reader()->getAuditsByRoot(Post::class, 1);
+
+        $byEntity = [];
+        foreach ($history as $entry) {
+            $byEntity[$entry->entity][] = $entry->type.($entry->rootPath ? ' via '.$entry->rootPath : '');
+        }
+
+        // post #1: insert, author assigned, two tags attached
+        $this->assertSame(['associate', 'associate', 'update', 'insert'], $byEntity[Post::class]);
+        // comment #1 was attached to post #1 in transaction #3
+        $this->assertSame(['update via post'], $byEntity[Comment::class]);
+    }
+
+    public function testHistoryIsSortedMostRecentFirst(): void
+    {
+        $history = $this->reader()->getAuditsByRoot(Author::class, 1);
+        $keys = array_map(static fn (Entry $entry): string => $entry->getSortKey(), $history);
+
+        $sorted = $keys;
+        rsort($sorted);
+        $this->assertSame($sorted, $keys);
+    }
+
+    public function testModelsTheUserMayNotViewAreLeftOut(): void
+    {
+        $this->provider->getAuditor()->getConfiguration()->setRoleChecker(
+            static fn (string $entity): bool => Comment::class !== $entity
+        );
+
+        $entities = array_unique(array_map(static fn (Entry $entry): ?string => $entry->entity, $this->reader()->getAuditsByRoot(Post::class, 1)));
+
+        $this->assertSame([Post::class], array_values($entities));
+    }
+
+    public function testPathThroughSeveralRelations(): void
+    {
+        $comments = $this->reader()->getAuditsByRoot(Author::class, 1, ['post.author']);
+
+        $this->assertCount(1, $comments);
+        $this->assertSame(Comment::class, $comments[0]->entity);
+        $this->assertSame('post.author', $comments[0]->rootPath);
+        $this->assertSame('1', $comments[0]->objectId);
+    }
+
+    public function testPivotChangesAreIndexedUnderTheRootsOfTheParent(): void
+    {
+        $history = $this->reader()->getAuditsByRoot(Author::class, 1, ['author']);
+        $types = array_map(static fn (Entry $entry): string => $entry->entity.' '.$entry->type, $history);
+
+        // post #1 and post #2 were assigned to author #1, then post #1 got two tags
+        $this->assertCount(2, array_keys($types, Post::class.' update', true));
+        $this->assertCount(2, array_keys($types, Post::class.' associate', true));
+    }
+
+    public function testAnUpdateBelongsToTheRootItLeavesAndToTheRootItJoins(): void
+    {
+        $comment = Comment::find(1);
+        $comment->post_id = 3;
+        $comment->save();
+
+        $left = $this->commentEntries(Post::class, 1);
+        $joined = $this->commentEntries(Post::class, 3);
+
+        $this->assertSame(['update', 'update'], array_column($left, 'type'));
+        $this->assertSame(['3', '1'], array_column($left, 'post'));
+        $this->assertSame('3', $joined[0]['post']);
+    }
+
+    public function testAStaleLoadedRelationIsNotFollowed(): void
+    {
+        $comment = Comment::with('post')->find(1);
+        $this->assertInstanceOf(Comment::class, $comment);
+        $this->assertTrue($comment->relationLoaded('post'));
+
+        // the loaded post (#1) is not the one the new foreign key designates
+        $comment->post_id = 3;
+        $comment->save();
+
+        $joined = array_filter(
+            $this->reader()->getAuditsByRoot(Post::class, 3, ['post']),
+            static fn (Entry $entry): bool => '1' === $entry->objectId
+        );
+        $this->assertCount(1, $joined);
+        $this->assertSame('3', $this->commentEntries(Post::class, 1)[0]['post']);
+    }
+
+    public function testAnInvalidRootPathIsRejected(): void
+    {
+        $this->setRoots(Comment::class, ['post..author']);
+
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('Invalid audit root path');
+
+        $comment = Comment::find(1);
+        $comment->body = 'changed';
+        $comment->save();
+    }
+
+    public function testANullForeignKeyIsSkipped(): void
+    {
+        $comment = new Comment();
+        $comment->body = 'No post yet';
+        $comment->author = 'Yoda';
+        $comment->created_at = new \DateTimeImmutable();
+        $comment->save();
+
+        $this->assertSame(0, Manager::table('audit_root')->where('audit_table', 'comments_audit')->where('object_id', (string) $comment->getKey())->count());
+    }
+
+    public function testARemovalIsIndexedUnderItsRoots(): void
+    {
+        Comment::find(2)->delete();
+
+        $entries = $this->reader()->getAuditsByRoot(Post::class, 3, ['post']);
+        $this->assertSame(TransactionType::REMOVE, $entries[0]->type);
+        $this->assertSame('2', $entries[0]->objectId);
+    }
+
+    public function testARootIsIndexedOncePerTransaction(): void
+    {
+        $this->getDefaultConnection()->transaction(static function (): void {
+            $comment = Comment::find(3);
+            $comment->body = 'first change';
+            $comment->save();
+            $comment->body = 'second change';
+            $comment->save();
+        });
+
+        $rows = Manager::table('audit_root')
+            ->where('audit_table', 'comments_audit')
+            ->where('object_id', '3')
+            ->where('root_path', 'post')
+            ->get()
+        ;
+
+        // one row for transaction #3 and one for this transaction, however many entries it has
+        $this->assertCount(2, $rows);
+        // comments #2 and #3 attached in transaction #3, then the two updates of comment #3
+        $this->assertCount(4, $this->reader()->getAuditsByRoot(Post::class, 3, ['post']));
+    }
+
+    public function testRootsDoNotTriggerTheLazyLoadingPrevention(): void
+    {
+        Model::preventLazyLoading();
+
+        $comment = Comment::find(1);
+        $comment->body = 'Lazy loading is prevented';
+        $comment->save();
+
+        $this->assertFalse($comment->relationLoaded('post'));
+        $this->assertSame('Lazy loading is prevented', $this->reader()->getAuditsByRoot(Author::class, 1, ['post.author'])[0]->getDiffs()['body']['new']);
+    }
+
+    public function testGlobalScopesDoNotHideTheRoot(): void
+    {
+        Post::addGlobalScope('hide_all', static fn (Builder $query): Builder => $query->whereRaw('1 = 0'));
+
+        try {
+            $comment = Comment::findOrFail(1);
+            $comment->body = 'The post is out of scope';
+            $comment->save();
+        } finally {
+            Model::clearBootedModels();
+        }
+
+        $this->assertSame('The post is out of scope', $this->reader()->getAuditsByRoot(Post::class, 1, ['post'])[0]->getDiffs()['body']['new']);
+    }
+
+    public function testRootFilterOnAQuery(): void
+    {
+        $entries = $this->reader()->createQuery(Comment::class, ['root' => [Post::class, 3], 'page_size' => null])->execute();
+
+        $this->assertSame(['3', '2'], array_map(static fn (Entry $entry): string => $entry->objectId, $entries));
+        $this->assertSame(['post', 'post'], array_map(static fn (Entry $entry): ?string => $entry->rootPath, $entries));
+        $this->assertSame(2, $this->reader()->createQuery(Comment::class, ['root' => [Post::class, 3], 'page_size' => null])->count());
+    }
+
+    public function testPayloadCarriesTheRoots(): void
+    {
+        $roots = null;
+        $this->provider->getAuditor()->getEventDispatcher()->addListener(
+            LifecycleEvent::class,
+            static function (LifecycleEvent $event) use (&$roots): void {
+                $roots = $event->getPayload()['roots'] ?? null;
+            },
+            1_000,
+        );
+
+        $comment = Comment::find(1);
+        $comment->body = 'changed';
+        $comment->save();
+
+        $this->assertSame([
+            ['root_class' => Post::class, 'root_id' => '1', 'root_path' => 'post'],
+            ['root_class' => Author::class, 'root_id' => '1', 'root_path' => 'post.author'],
+        ], $roots);
+    }
+
+    public function testAPathMustFollowSingleValuedRelations(): void
+    {
+        $this->setRoots(Tag::class, ['nope']);
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('is not a relation');
+
+        $tag = Tag::find(1);
+        $tag->title = 'changed';
+        $tag->save();
+    }
+
+    public function testAPathCannotFollowACollection(): void
+    {
+        $this->setRoots(Post::class, ['comments']);
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('not a single-valued relation');
+
+        $post = Post::find(1);
+        $post->title = 'changed';
+        $post->save();
+    }
+
+    /**
+     * @return list<array{type: string, post: string}>
+     */
+    private function commentEntries(string $rootClass, int $rootId): array
+    {
+        return array_map(
+            static fn (Entry $entry): array => ['type' => $entry->type, 'post' => (string) ($entry->getDiffs()['post_id']['new'] ?? '')],
+            $this->reader()->getAuditsByRoot($rootClass, $rootId, ['post'])
+        );
+    }
+
+    /**
+     * @param list<string> $roots
+     */
+    private function setRoots(string $entity, array $roots): void
+    {
+        $configuration = $this->provider->getConfiguration();
+        $this->assertInstanceOf(Configuration::class, $configuration);
+        $entities = $configuration->getEntities();
+        $entities[$entity]['roots'] = $roots;
+        $configuration->setEntities($entities);
+    }
+
+    private function reader(): Reader
+    {
+        return new Reader($this->provider);
+    }
+
+    private function configureEntities(): void
+    {
+        $this->provider->getConfiguration()->setEntities([
+            Author::class => ['enabled' => true],
+            Post::class => ['enabled' => true, 'roots' => ['author']],
+            Comment::class => ['enabled' => true, 'roots' => ['post', 'post.author']],
+            Tag::class => ['enabled' => true],
+        ]);
+    }
+}

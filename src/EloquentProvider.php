@@ -20,19 +20,33 @@ use Symfony\Contracts\Service\ResetInterface;
 
 final class EloquentProvider extends AbstractProvider implements ResetInterface
 {
-    private const array FIELDS = [
-        'type' => '?',
-        'object_id' => '?',
-        'discriminator' => '?',
-        'transaction_hash' => '?',
-        'diffs' => '?',
-        'extra_data' => '?',
-        'blame_id' => '?',
-        'blame_user' => '?',
-        'blame_user_fqdn' => '?',
-        'blame_user_firewall' => '?',
-        'ip' => '?',
-        'created_at' => '?',
+    /**
+     * Columns of the audit tables (schema v2) written by persist(), in the order of the values.
+     */
+    public const array COLUMNS = [
+        'schema_version',
+        'type',
+        'object_id',
+        'discriminator',
+        'transaction_id',
+        'diffs',
+        'extra_data',
+        'blame_id',
+        'blame',
+        'created_at',
+    ];
+
+    /**
+     * Columns of the audit root index table, in the order of the values.
+     */
+    public const array ROOT_COLUMNS = [
+        'root_class',
+        'root_id',
+        'root_path',
+        'audit_table',
+        'object_id',
+        'transaction_id',
+        'created_at',
     ];
 
     private readonly TransactionManager $transactionManager;
@@ -42,6 +56,11 @@ final class EloquentProvider extends AbstractProvider implements ResetInterface
 
     /** @var EloquentSubscriber[] */
     private array $subscribers = [];
+
+    /** @var array<string, true> root index rows written for the current transaction id, to write each one once */
+    private array $writtenRootRows = [];
+
+    private ?string $writtenRootRowsTransaction = null;
 
     public function __construct(ConfigurationInterface $configuration)
     {
@@ -66,6 +85,8 @@ final class EloquentProvider extends AbstractProvider implements ResetInterface
     public function reset(): void
     {
         $this->preparedStatements = [];
+        $this->writtenRootRows = [];
+        $this->writtenRootRowsTransaction = null;
 
         foreach ($this->subscribers as $subscriber) {
             $subscriber->reset();
@@ -123,32 +144,34 @@ final class EloquentProvider extends AbstractProvider implements ResetInterface
         $payload = $event->getPayload();
         $auditTable = $payload['table'];
         $entity = $payload['entity'];
-        unset($payload['table'], $payload['entity']);
+        $roots = \is_array($payload['roots'] ?? null) ? $payload['roots'] : [];
+        unset($payload['table'], $payload['entity'], $payload['roots']);
 
         /** @var StorageService $storageService */
         $storageService = $this->getStorageServiceForEntity($entity);
         $pdo = $storageService->getConnection()->getPdo();
 
-        $keys = array_keys(self::FIELDS);
-        $query = \sprintf(
-            'INSERT INTO %s (%s) VALUES (%s)',
-            $auditTable,
-            implode(', ', $keys),
-            implode(', ', array_fill(0, \count($keys), '?'))
-        );
-
-        $cacheKey = spl_object_id($pdo).'.'.$auditTable;
-        $statement = $this->preparedStatements[$cacheKey] ??= $pdo->prepare($query);
+        $statement = $this->prepare($pdo, $auditTable, self::COLUMNS);
 
         $values = [];
-        foreach ($keys as $key) {
-            $values[] = $payload[$key] ?? null;
+        foreach (self::COLUMNS as $column) {
+            $values[] = $payload[$column] ?? null;
         }
 
         $statement->execute($values);
+        $id = $pdo->lastInsertId();
+
+        $rootRows = $this->rootRows($roots, $auditTable, $payload);
+        if ([] !== $rootRows) {
+            \assert($this->configuration instanceof Configuration);
+            $rootStatement = $this->prepare($pdo, $this->configuration->getRootIndexTableName(), self::ROOT_COLUMNS);
+            foreach ($rootRows as $rootRow) {
+                $rootStatement->execute($rootRow);
+            }
+        }
 
         $payload = $event->getPayload();
-        $payload['id'] = (int) $pdo->lastInsertId();
+        $payload['id'] = is_numeric($id) ? (int) $id : 0;
         $event->setPayload($payload);
     }
 
@@ -237,6 +260,64 @@ final class EloquentProvider extends AbstractProvider implements ResetInterface
     public function isStorageMapperRequired(): bool
     {
         return \count($this->getStorageServices()) > 1;
+    }
+
+    /**
+     * @param list<string> $columns
+     */
+    private function prepare(\PDO $pdo, string $table, array $columns): \PDOStatement
+    {
+        $cacheKey = spl_object_id($pdo).'.'.$table;
+
+        return $this->preparedStatements[$cacheKey] ??= $pdo->prepare(\sprintf(
+            'INSERT INTO %s (%s) VALUES (%s)',
+            $table,
+            implode(', ', $columns),
+            implode(', ', array_fill(0, \count($columns), '?'))
+        ));
+    }
+
+    /**
+     * Rows of the audit root index for an entry, in the order of ROOT_COLUMNS. A root is indexed once per entity and
+     * transaction, however many entries the entity has in the transaction.
+     *
+     * @param array<mixed>         $roots
+     * @param array<string, mixed> $payload
+     *
+     * @return list<list<mixed>>
+     */
+    private function rootRows(array $roots, string $auditTable, array $payload): array
+    {
+        $transactionId = \is_string($payload['transaction_id'] ?? null) ? $payload['transaction_id'] : null;
+        if ($transactionId !== $this->writtenRootRowsTransaction) {
+            $this->writtenRootRows = [];
+            $this->writtenRootRowsTransaction = $transactionId;
+        }
+
+        $rows = [];
+        foreach ($roots as $root) {
+            if (!\is_array($root)) {
+                continue;
+            }
+
+            $key = implode("\0", [$root['root_class'] ?? '', $root['root_id'] ?? '', $root['root_path'] ?? '', $auditTable, $payload['object_id'] ?? '']);
+            if (isset($this->writtenRootRows[$key])) {
+                continue;
+            }
+
+            $this->writtenRootRows[$key] = true;
+            $rows[] = [
+                $root['root_class'] ?? null,
+                $root['root_id'] ?? null,
+                $root['root_path'] ?? null,
+                $auditTable,
+                $payload['object_id'] ?? null,
+                $transactionId,
+                $payload['created_at'] ?? null,
+            ];
+        }
+
+        return $rows;
     }
 
     private function checkStorageMapper(): self

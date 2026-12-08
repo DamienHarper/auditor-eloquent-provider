@@ -4,148 +4,214 @@ declare(strict_types=1);
 
 namespace DH\Auditor\Provider\Eloquent\Auditing\Transaction;
 
+use DH\Auditor\Masking\Masker;
+use DH\Auditor\Masking\MaskStrategy;
+use DH\Auditor\Provider\Eloquent\Configuration;
 use DH\Auditor\User\UserInterface;
 use Illuminate\Database\Eloquent\Model;
 
 trait AuditTrait
 {
     /**
-     * Returns a summary array describing the model (used in audit diffs).
+     * @var array<string, bool> whether a model class has its own __toString() method, by class
+     */
+    private array $ownToString = [];
+
+    /**
+     * Returns a summary of the model, written in the "source" (and "target") block of the diffs.
+     *
+     * The key of the model is written under the name of its key column ("pkName" names it when it is not "id"). The
+     * label is the string representation of the model when its class defines __toString(), Class#key otherwise.
      *
      * @param array<string, mixed> $extra
      *
      * @return array<string, mixed>
      */
-    private function summarize(Model $model, array $extra = []): array
+    private function summarize(Model $model, array $extra = [], mixed $knownId = null): array
     {
-        $key = $model->getKey();
+        $key = $knownId ?? $model->getKey();
+        $keyName = $model->getKeyName();
 
-        if (method_exists($model, '__toString')) {
+        $label = null;
+        if ($this->hasOwnToString($model)) {
             try {
                 $label = (string) $model;
             } catch (\Throwable) {
-                $label = $model::class.'#'.$key;
+                $label = null;
             }
-        } else {
-            $label = $model::class.'#'.$key;
         }
 
-        return array_merge([
-            'id' => $key,
+        $label ??= $model::class.(null === $key ? '' : '#'.(\is_scalar($key) || $key instanceof \Stringable ? (string) $key : ''));
+
+        if ('id' !== $keyName) {
+            $extra['pkName'] = $keyName;
+        }
+
+        return [
+            $keyName => $key,
             'class' => $model::class,
             'label' => $label,
             'table' => $model->getTable(),
-        ], $extra);
+        ] + $extra;
     }
 
     /**
-     * Builds a diff array for an INSERT operation from all model attributes.
-     *
-     * @param array<string, mixed> $attributes
-     *
-     * @return array<string, mixed>
+     * Tells whether the class of the model has its own __toString() method: the one of Model returns the JSON of the
+     * attributes, which would write every value (masked ones included) in the label.
      */
-    private function insertDiff(Model $model, array $attributes): array
+    private function hasOwnToString(Model $model): bool
     {
-        $diff = ['@source' => $this->summarize($model)];
+        return $this->ownToString[$model::class] ??= Model::class !== new \ReflectionMethod($model, '__toString')->getDeclaringClass()->getName();
+    }
+
+    /**
+     * Builds the diff envelope of an insert or an update:
+     * [
+     *   'source'  => ['id' => ..., 'class' => ..., 'label' => ..., 'table' => ...],
+     *   'changes' => [
+     *     'field1' => ['new' => $newValue, 'old' => $oldValue],
+     *     'field2' => ['new' => $newValue, 'old' => null],  // insert: old is always null
+     *   ],
+     * ]
+     *
+     * Both "old" and "new" are always present. Ignored fields, and fields whose old and new values are both null or
+     * identical, are left out. The values of a #[Mask] field are compared before being masked.
+     *
+     * @param array<string, array{0: mixed, 1: mixed}> $changeset field => [old value, new value]
+     *
+     * @return array{source: array<string, mixed>, changes: array<string, array{new: mixed, old: mixed}>}
+     */
+    private function diff(Model $model, array $changeset): array
+    {
+        $config = $this->entityConfig($model::class);
+        $changes = [];
+
+        foreach ($changeset as $field => [$old, $new]) {
+            if (isset($config['ignored_columns'][$field])) {
+                continue;
+            }
+
+            $o = $this->value($model, $old);
+            $n = $this->value($model, $new);
+
+            if (null === $o && null === $n) {
+                continue;
+            }
+
+            if ($o === $n) {
+                continue;
+            }
+
+            $changes[$field] = isset($config['masks'][$field])
+                ? ['new' => $this->mask($config['masks'][$field], $n), 'old' => $this->mask($config['masks'][$field], $o)]
+                : ['new' => $n, 'old' => $o];
+        }
+
+        return [
+            'source' => $this->summarize($model),
+            'changes' => $changes,
+        ];
+    }
+
+    /**
+     * Returns what the audit stores for an attribute value: enums are replaced with their value, dates are formatted
+     * like the model stores them.
+     */
+    private function value(Model $model, mixed $value): mixed
+    {
+        return match (true) {
+            $value instanceof \BackedEnum => $value->value,
+            $value instanceof \UnitEnum => $value->name,
+            $value instanceof \DateTimeInterface => $model->fromDateTime($value),
+            $value instanceof \Stringable => (string) $value,
+            default => $value,
+        };
+    }
+
+    private function mask(MaskStrategy $strategy, mixed $value): ?string
+    {
         $configuration = $this->provider->getConfiguration();
-        $globalIgnored = $configuration->getIgnoredColumns();
-        $entityIgnored = $configuration->getEntities()[$model::class]['ignored_columns'] ?? [];
+        \assert($configuration instanceof Configuration);
 
-        foreach ($attributes as $field => $value) {
-            if (\in_array($field, $globalIgnored, true)) {
-                continue;
-            }
+        return new Masker($configuration->getMaskSecret())->mask($strategy, $value);
+    }
 
-            if (\in_array($field, $entityIgnored, true)) {
-                continue;
-            }
+    /**
+     * Returns the configuration of a model class: its ignored columns (global and per entity, as keys) and the
+     * strategies of its #[Mask] fields. It is read for every entry: the entities can be reconfigured at runtime.
+     *
+     * @return array{ignored_columns: array<string, true>, masks: array<string, MaskStrategy>}
+     */
+    private function entityConfig(string $class): array
+    {
+        $configuration = $this->provider->getConfiguration();
+        \assert($configuration instanceof Configuration);
+        $entity = $configuration->getEntities()[$class] ?? [];
+        $entityIgnored = \is_array($entity) ? $entity['ignored_columns'] ?? [] : [];
 
-            if (null !== $value) {
-                $diff[$field] = ['new' => $value];
+        $ignored = [];
+        foreach ([...$configuration->getIgnoredColumns(), ...(\is_array($entityIgnored) ? $entityIgnored : [])] as $column) {
+            if (\is_string($column)) {
+                $ignored[$column] = true;
             }
         }
 
-        return array_filter($diff, static fn (mixed $v): bool => [] !== $v);
+        return [
+            'ignored_columns' => $ignored,
+            'masks' => $configuration->getMasks($class),
+        ];
     }
 
     /**
-     * Builds a diff array for an UPDATE operation from dirty/original pairs.
+     * Blames an audit operation.
      *
-     * @param array<string, mixed> $dirty     new values (getDirty())
-     * @param array<string, mixed> $originals old values (getOriginal() per dirty key)
+     * @param null|UserInterface $user user to blame instead of the one returned by the user provider
      *
-     * @return array<string, mixed>
+     * @return array{client_ip: null|string, impersonator: null|array{id: null|string, username: null|string, fqdn: null|string}, user_firewall: null|string, user_fqdn: null|string, user_id: null|string, username: null|string}
      */
-    private function updateDiff(Model $model, array $dirty, array $originals): array
-    {
-        $diff = [];
-        $configuration = $this->provider->getConfiguration();
-        $globalIgnored = $configuration->getIgnoredColumns();
-        $entityIgnored = $configuration->getEntities()[$model::class]['ignored_columns'] ?? [];
-
-        foreach ($dirty as $field => $new) {
-            if (\in_array($field, $globalIgnored, true)) {
-                continue;
-            }
-
-            if (\in_array($field, $entityIgnored, true)) {
-                continue;
-            }
-
-            $old = $originals[$field] ?? null;
-
-            if ($old === $new) {
-                continue;
-            }
-
-            $entry = [];
-
-            if (null !== $old) {
-                $entry['old'] = $old;
-            }
-
-            if (null !== $new) {
-                $entry['new'] = $new;
-            }
-
-            if ([] !== $entry) {
-                $diff[$field] = $entry;
-            }
-        }
-
-        return $diff;
-    }
-
-    /**
-     * Returns blame information (user, IP, firewall).
-     *
-     * @return array{client_ip: null|string, user_firewall: null|string, user_fqdn: null|string, user_id: null|int|string, username: null|string}
-     */
-    private function blame(): array
+    private function blame(?UserInterface $user = null): array
     {
         $user_id = null;
         $username = null;
         $client_ip = null;
         $user_fqdn = null;
         $user_firewall = null;
+        $impersonator = null;
 
         $securityProvider = $this->provider->getAuditor()->getConfiguration()->getSecurityProvider();
         if (null !== $securityProvider) {
-            [$client_ip, $user_firewall] = $securityProvider();
+            $security = $securityProvider();
+            if (\is_array($security)) {
+                [$client_ip, $user_firewall] = array_values($security) + [null, null];
+            }
         }
 
-        $userProvider = $this->provider->getAuditor()->getConfiguration()->getUserProvider();
-        $user = null === $userProvider ? null : $userProvider();
+        if (!$user instanceof UserInterface) {
+            $userProvider = $this->provider->getAuditor()->getConfiguration()->getUserProvider();
+            $user = null === $userProvider ? null : $userProvider();
+        }
+
         if ($user instanceof UserInterface) {
             $user_id = $user->identifier;
             $username = $user->username;
-            $user_fqdn = $user::class;
+            $user_fqdn = $user->fqdn;
+
+            $impersonator = [
+                'id' => $user->impersonator?->identifier,
+                'username' => $user->impersonator?->username,
+                'fqdn' => $user->impersonator?->fqdn,
+            ];
+
+            // an impersonator without any value is not written
+            if ([null, null, null] === array_values($impersonator)) {
+                $impersonator = null;
+            }
         }
 
         return [
-            'client_ip' => $client_ip,
-            'user_firewall' => $user_firewall,
+            'client_ip' => \is_string($client_ip) ? $client_ip : null,
+            'impersonator' => $impersonator,
+            'user_firewall' => \is_string($user_firewall) ? $user_firewall : null,
             'user_fqdn' => $user_fqdn,
             'user_id' => $user_id,
             'username' => $username,

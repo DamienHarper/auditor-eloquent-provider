@@ -4,9 +4,15 @@ declare(strict_types=1);
 
 namespace DH\Auditor\Provider\Eloquent\Tests\Auditing\Attribute;
 
+use DH\Auditor\Exception\InvalidArgumentException;
 use DH\Auditor\Provider\Eloquent\Auditing\Attribute\AttributeLoader;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Account;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\AuditableModel;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Author;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\ClassIgnoreWithoutField;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\ClassMaskWithoutField;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\RootedComment;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\UnmarkedAccount;
 use PHPUnit\Framework\Attributes\Small;
 use PHPUnit\Framework\TestCase;
 
@@ -70,6 +76,74 @@ final class AttributeLoaderTest extends TestCase
         $result = new AttributeLoader()->load([AuditableModel::class], $existing);
         // Attribute-loaded config should NOT override explicit config
         $this->assertFalse($result[AuditableModel::class]['enabled']);
+        // ...but fills in the options that are not set explicitly
+        $this->assertSame(['ROLE_ADMIN'], $result[AuditableModel::class]['roles']['view']);
+        $this->assertContains('secret', $result[AuditableModel::class]['ignored_columns']);
+    }
+
+    public function testExplicitListsAreMergedWithTheAttributes(): void
+    {
+        $existing = [Account::class => ['ignored_columns' => ['username'], 'masks' => ['email' => 'hidden']]];
+        $result = new AttributeLoader()->load([Account::class], $existing);
+
+        $this->assertSame(['remember_token', 'username'], $result[Account::class]['ignored_columns']);
+        $this->assertSame(['password' => 'hidden', 'email' => 'hidden'], $result[Account::class]['masks']);
+    }
+
+    public function testLoadReadsIgnoreAndMaskOnTheClass(): void
+    {
+        $result = new AttributeLoader()->load([Account::class]);
+
+        $this->assertSame(['remember_token'], $result[Account::class]['ignored_columns']);
+        $this->assertSame(['password' => 'hidden', 'email' => 'keyed_hash'], $result[Account::class]['masks']);
+    }
+
+    public function testIgnoreOnTheClassMustNameItsField(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('must name its field');
+
+        new AttributeLoader()->load([ClassIgnoreWithoutField::class]);
+    }
+
+    public function testMaskOnTheClassMustNameItsField(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('must name its field');
+
+        new AttributeLoader()->load([ClassMaskWithoutField::class]);
+    }
+
+    public function testLoadReadsAuditRoots(): void
+    {
+        $result = new AttributeLoader()->load([RootedComment::class]);
+
+        $this->assertSame(['post', 'post.author'], $result[RootedComment::class]['roots']);
+    }
+
+    public function testNoMasksNorRootsWithoutAttributes(): void
+    {
+        $result = new AttributeLoader()->load([AuditableModel::class]);
+
+        $this->assertArrayNotHasKey('masks', $result[AuditableModel::class]);
+        $this->assertArrayNotHasKey('roots', $result[AuditableModel::class]);
+    }
+
+    public function testAttributesOfAConfiguredClassApplyWithoutAuditable(): void
+    {
+        $result = new AttributeLoader()->load([UnmarkedAccount::class], [UnmarkedAccount::class => []]);
+        $config = $result[UnmarkedAccount::class];
+
+        $this->assertSame(['password' => 'hidden'], $config['masks']);
+        $this->assertContains('remember_token', $config['ignored_columns']);
+        $this->assertSame(['view' => ['ROLE_ADMIN']], $config['roles']);
+        // enabled is left to the explicit configuration
+        $this->assertArrayNotHasKey('enabled', $config);
+    }
+
+    public function testAClassWithoutAuditableIsNotAddedByItsOtherAttributes(): void
+    {
+        $this->assertSame([], new AttributeLoader()->load([UnmarkedAccount::class]));
     }
 
     public function testCachePreventsDuplicateReflection(): void

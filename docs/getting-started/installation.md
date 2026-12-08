@@ -11,11 +11,11 @@ This guide covers the installation of the auditor-eloquent-provider library.
 | Requirement              | Version  |
 |--------------------------|----------|
 | PHP                      | >= 8.4   |
-| illuminate/database      | >= 11.0  |
+| illuminate/database      | 11 or 12 |
 | illuminate/events        | >= 11.0  |
 | illuminate/container     | >= 11.0  |
-| symfony/event-dispatcher | >= 7.0   |
-| damienharper/auditor     | >= 4.0   |
+| symfony/event-dispatcher | >= 8.1   |
+| damienharper/auditor     | >= 5.0   |
 
 ## 📦 Install via Composer
 
