@@ -116,6 +116,7 @@ final class SkipDisabledEntitiesTest extends TestCase
         ]);
 
         $configuration->disableAuditFor(Author::class);
+
         $provider = $this->createEloquentProvider($configuration);
 
         $this->assertFalse($provider->isAudited(Author::class));
