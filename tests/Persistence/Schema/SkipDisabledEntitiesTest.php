@@ -9,6 +9,7 @@ use DH\Auditor\Provider\Eloquent\Configuration;
 use DH\Auditor\Provider\Eloquent\Persistence\Reader\Reader;
 use DH\Auditor\Provider\Eloquent\Persistence\Schema\SchemaManager;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Author;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\DisabledModel;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Post;
 use DH\Auditor\Provider\Eloquent\Tests\Traits\Schema\SchemaSetupTrait;
 use Illuminate\Database\Capsule\Manager;
@@ -90,6 +91,35 @@ final class SkipDisabledEntitiesTest extends TestCase
         $this->assertFalse($configuration->isAuditTableSkipped(Author::class));
         $this->assertTrue($configuration->isAuditTableSkipped(Post::class));
         $this->assertTrue($provider->hasAuditTable(Author::class));
+    }
+
+    public function testAModelDisabledByItsAttributeIsSkipped(): void
+    {
+        $configuration = new Configuration([
+            'skip_disabled_entities' => true,
+            'entities' => [DisabledModel::class => []],
+        ]);
+
+        // without provider, the attributes are not loaded yet: the answer is not kept
+        $this->assertFalse($configuration->isAuditTableSkipped(DisabledModel::class));
+
+        $this->createEloquentProvider($configuration);
+
+        $this->assertTrue($configuration->isAuditTableSkipped(DisabledModel::class));
+    }
+
+    public function testTheHistoryOfARootSkipsTheSkippedEntities(): void
+    {
+        $this->configuration()->setEntities([
+            Author::class => [],
+            Post::class => ['enabled' => false, 'roots' => ['author']],
+        ]);
+
+        $reader = new Reader($this->provider);
+
+        // neither the skipped root nor the skipped entity indexed under a root is queried
+        $this->assertSame([], $reader->getAuditsByRoot(Post::class, 1));
+        $this->assertSame([], $reader->getAuditsByRoot(Author::class, 1));
     }
 
     public function testNewEntitiesTakeANewSnapshot(): void
