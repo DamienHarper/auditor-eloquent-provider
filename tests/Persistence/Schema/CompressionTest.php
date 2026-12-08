@@ -12,6 +12,7 @@ use DH\Auditor\Provider\Eloquent\Tests\Traits\Schema\BlogSchemaSetupTrait;
 use Illuminate\Database\Capsule\Manager;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\MySqlConnection;
+use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Events\Dispatcher;
 use PHPUnit\Framework\Attributes\Small;
 use PHPUnit\Framework\TestCase;
@@ -67,6 +68,34 @@ final class CompressionTest extends TestCase
 
         $this->assertSame(['diffs', 'extra_data'], $this->compressedColumns('posts_audit'));
         $this->assertSame($before, $this->diffsOf('posts_audit'));
+    }
+
+    public function testAnUpgradedTableIsCompressed(): void
+    {
+        $this->requiresMariaDb();
+        Manager::schema()->table('posts_audit', static function (Blueprint $table): void {
+            $table->dropColumn('extra_data');
+        });
+
+        new SchemaManager($this->provider)->updateAuditSchema();
+
+        // the added column is compressed too
+        $this->assertSame(['diffs', 'extra_data'], $this->compressedColumns('posts_audit'));
+    }
+
+    public function testTheTablePrefixOfTheConnectionIsHonoured(): void
+    {
+        $this->requiresMariaDb();
+        $connection = $this->getDefaultConnection();
+        $connection->setTablePrefix('app_');
+
+        try {
+            new SchemaManager($this->provider)->updateAuditSchema();
+        } finally {
+            $connection->setTablePrefix('');
+        }
+
+        $this->assertSame(['diffs', 'extra_data'], $this->compressedColumns('app_posts_audit'));
     }
 
     public function testTheOptionChangesNothingOnOtherPlatforms(): void
