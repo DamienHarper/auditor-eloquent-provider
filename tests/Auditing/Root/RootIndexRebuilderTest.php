@@ -269,18 +269,20 @@ final class RootIndexRebuilderTest extends TestCase
         $this->createNotes(['notable', 'titledPost', 'titledPost.author']);
 
         $note = Note::create(['body' => 'On a post', 'notable_type' => Post::class, 'notable_id' => 1, 'post_title' => 'Second post']);
+        // only the morph type changes: the note leaves post #1 for author #1
         $note->notable_type = Author::class;
-        $note->notable_id = 2;
         $note->save();
-        $note->notable_id = 1;
+        $note->notable_id = 2;
         $note->save();
 
         $written = $this->indexRows('notes_audit');
-        // insert: post #1 and post #2 (with its author); then author #2 (leaving post #1); then author #1 (leaving #2)
-        $this->assertContains([Post::class, '1', 'notable'], array_map(static fn (array $row): array => [$row[0], $row[1], $row[2]], $written));
-        $this->assertContains([Author::class, '2', 'notable'], array_map(static fn (array $row): array => [$row[0], $row[1], $row[2]], $written));
-        $this->assertContains([Post::class, '2', 'titledPost'], array_map(static fn (array $row): array => [$row[0], $row[1], $row[2]], $written));
-        $this->assertContains([Author::class, '1', 'titledPost.author'], array_map(static fn (array $row): array => [$row[0], $row[1], $row[2]], $written));
+        $roots = array_map(static fn (array $row): string => $row[0].'#'.$row[1].' '.$row[2], $written);
+        // insert: post #1, post #2 (by its title) and its author #1; the type change: author #1 and post #1 it leaves
+        $this->assertCount(2, array_keys($roots, Post::class.'#1 notable', true));
+        $this->assertCount(2, array_keys($roots, Author::class.'#1 notable', true));
+        $this->assertContains(Author::class.'#2 notable', $roots);
+        $this->assertContains(Post::class.'#2 titledPost', $roots);
+        $this->assertContains(Author::class.'#1 titledPost.author', $roots);
 
         Manager::table('audit_root')->where('audit_table', 'notes_audit')->delete();
         $this->rebuilder()->rebuild([Note::class]);

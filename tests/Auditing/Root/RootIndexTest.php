@@ -340,11 +340,21 @@ final class RootIndexTest extends TestCase
     public function testARootOfTheResolverThatIsNeverSavedIsSkipped(): void
     {
         $this->configuration()->setRootResolver(static fn (Model $model): array => $model instanceof Tag ? ['curator' => new Author()] : []);
+        $payload = null;
+        $this->provider->getAuditor()->getEventDispatcher()->addListener(
+            LifecycleEvent::class,
+            static function (LifecycleEvent $event) use (&$payload): void {
+                $payload = $event->getPayload();
+            },
+            1_000,
+        );
 
         $tag = Tag::findOrFail(1);
         $tag->title = 'changed';
         $tag->save();
 
+        $this->assertIsArray($payload);
+        $this->assertArrayNotHasKey('roots', $payload);
         $this->assertSame(0, Manager::table('audit_root')->where('root_path', 'curator')->count());
         $this->assertSame('changed', $this->reader()->createQuery(Tag::class, ['object_id' => 1])->execute()[0]->getDiffs()['title']['new']);
     }
