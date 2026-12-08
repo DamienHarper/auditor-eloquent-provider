@@ -155,8 +155,8 @@ In the array form, the viewer is enabled only when `enabled` is the boolean `tru
 `enabled` (such as the string `'1'` read from an environment variable) disables it, as in the Doctrine provider.
 Cast environment values before passing them (`(bool) env('AUDITOR_VIEWER_ENABLED', false)` in a Laravel config file).
 
-`page_size` must be an integer: another type falls back to the default (50), a negative value counts as its
-absolute value, and `0` throws an `InvalidArgumentException` (`DH\Auditor\Exception`), like `setViewerPageSize(0)`.
+`page_size` must be an integer: another type falls back to the default (50), and a value below 1 throws an
+`InvalidArgumentException` (`DH\Auditor\Exception`), as does `setViewerPageSize()` or `Reader::paginate()` with one.
 
 ## 🗄️ Storage Mapper
 

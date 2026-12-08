@@ -198,6 +198,27 @@ final class ReaderTest extends TestCase
         $this->assertGreaterThan(0, $page['numResults']);
     }
 
+    public function testPaginateReadsTheRequestedPage(): void
+    {
+        $all = $this->reader()->createQuery(Post::class, ['page_size' => null])->execute();
+        $this->assertGreaterThan(2, \count($all));
+
+        $page = $this->reader()->paginate($this->reader()->createQuery(Post::class), 2, 2);
+        $this->assertSame(\count($all), $page['numResults']);
+        $this->assertSame(2, $page['currentPage']);
+        $this->assertSame(
+            array_map(static fn (Entry $entry): int => $entry->id, \array_slice($all, 2, 2)),
+            array_map(static fn (Entry $entry): int => $entry->id, iterator_to_array($page['results'], false)),
+        );
+    }
+
+    public function testCountIgnoresThePageOfTheQuery(): void
+    {
+        $total = $this->reader()->createQuery(Post::class, ['page_size' => null])->count();
+
+        $this->assertSame($total, $this->reader()->createQuery(Post::class, ['page' => 2, 'page_size' => 2])->count());
+    }
+
     #[TestWith([0])]
     #[TestWith([-5])]
     public function testPaginateRefusesANonPositivePageSize(int $pageSize): void
@@ -205,7 +226,7 @@ final class ReaderTest extends TestCase
         $query = $this->reader()->createQuery(Post::class);
 
         $this->expectException(InvalidArgumentException::class);
-        $this->expectExceptionMessage(\sprintf('The page size must be a positive integer, %d given.', $pageSize));
+        $this->expectExceptionMessage(\sprintf('The page size must be at least 1, %d given.', $pageSize));
 
         $this->reader()->paginate($query, 1, $pageSize);
     }

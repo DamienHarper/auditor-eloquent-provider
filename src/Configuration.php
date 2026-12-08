@@ -81,7 +81,7 @@ final class Configuration implements ConfigurationInterface
     }
 
     /**
-     * @throws InvalidArgumentException when the page size is 0
+     * @throws InvalidArgumentException when the page size is below 1
      */
     public static function getViewerPageSizeFromConfig(mixed $config): int
     {
@@ -123,7 +123,7 @@ final class Configuration implements ConfigurationInterface
     }
 
     /**
-     * @throws InvalidArgumentException when the page size is 0
+     * @throws InvalidArgumentException when the page size is below 1
      */
     public function setViewerPageSize(int $pageSize): self
     {
@@ -378,16 +378,14 @@ final class Configuration implements ConfigurationInterface
     }
 
     /**
-     * A negative page size counts as its absolute value; 0 would divide by zero when paginating.
-     *
-     * @throws InvalidArgumentException when the page size is 0
+     * @throws InvalidArgumentException when the page size is below 1
      */
     private static function checkViewerPageSize(int $pageSize): int
     {
-        if (0 === $pageSize) {
-            throw new InvalidArgumentException('The viewer page size must not be 0.');
+        if ($pageSize < 1) {
+            throw new InvalidArgumentException(\sprintf('The viewer page size must be at least 1, %d given.', $pageSize));
         }
 
-        return abs($pageSize);
+        return $pageSize;
     }
 }
