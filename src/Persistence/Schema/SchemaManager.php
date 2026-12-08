@@ -38,7 +38,8 @@ final readonly class SchemaManager
     public function __construct(private EloquentProvider $provider) {}
 
     /**
-     * Creates or updates audit schemas for all configured entities.
+     * Creates or updates audit schemas for all configured entities (but the ones disabled by their configuration when
+     * the "skip_disabled_entities" option is on).
      */
     public function updateAuditSchema(): void
     {
@@ -51,7 +52,8 @@ final readonly class SchemaManager
 
             foreach (array_keys($entities) as $entity) {
                 $auditTableName = $entities[$entity]['computed_audit_table_name'] ?? null;
-                if (null === $auditTableName) {
+                // an entity disabled by its configuration has no audit table with "skip_disabled_entities"
+                if (null === $auditTableName || !$this->provider->hasAuditTable((string) $entity)) {
                     continue;
                 }
 
@@ -64,7 +66,9 @@ final readonly class SchemaManager
 
             /** @var Configuration $configuration */
             $configuration = $this->provider->getConfiguration();
-            if ($configuration->hasRoots() && !$schema->hasTable($configuration->getRootIndexTableName())) {
+            // the index is only written for the entities that have an audit table
+            $hasRoots = array_any(array_keys($entities), fn (int|string $entity): bool => $configuration->hasRoots((string) $entity) && $this->provider->hasAuditTable((string) $entity));
+            if ($hasRoots && !$schema->hasTable($configuration->getRootIndexTableName())) {
                 $this->createRootIndexTable($storageService);
             }
         }

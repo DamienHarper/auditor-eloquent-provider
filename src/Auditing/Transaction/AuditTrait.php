@@ -74,8 +74,8 @@ trait AuditTrait
      *   ],
      * ]
      *
-     * Both "old" and "new" are always present. Ignored fields, and fields whose old and new values are both null or
-     * identical, are left out. The values of a #[Mask] field are compared before being masked.
+     * Both "old" and "new" are always present. Fields that are not audited (see columnFilter()), and fields whose old
+     * and new values are both null or identical, are left out. The values of a #[Mask] field are compared before being masked.
      *
      * @param array<string, array{0: mixed, 1: mixed}> $changeset field => [old value, new value]
      *
@@ -84,10 +84,11 @@ trait AuditTrait
     private function diff(Model $model, array $changeset): array
     {
         $config = $this->entityConfig($model::class);
+        [$ignoredColumns, $auditedColumns] = $this->columnFilter($model, $config);
         $changes = [];
 
         foreach ($changeset as $field => [$old, $new]) {
-            if (isset($config['ignored_columns'][$field])) {
+            if (!self::isAuditedColumn($field, $ignoredColumns, $auditedColumns)) {
                 continue;
             }
 
@@ -114,6 +115,72 @@ trait AuditTrait
     }
 
     /**
+     * Builds the diff envelope of a removal when "full_snapshot_on_remove" is on: every audited attribute of the model,
+     * as it was before the removal, with its value as "old" and a null "new" (null values included). The key of the
+     * model is recorded, as in an insert. The values of a #[Mask] field are masked.
+     *
+     * @param array<string, mixed> $attributes the attributes of the model before the removal
+     *
+     * @return array{source: array<string, mixed>, changes: array<string, array{new: null, old: mixed}>}
+     */
+    private function removalSnapshot(Model $model, array $attributes, mixed $id): array
+    {
+        $config = $this->entityConfig($model::class);
+        $masks = $config['masks'];
+        [$ignoredColumns, $auditedColumns] = $this->columnFilter($model, $config);
+        $changes = [];
+
+        foreach ($attributes as $field => $value) {
+            $field = (string) $field;
+            if (!self::isAuditedColumn($field, $ignoredColumns, $auditedColumns)) {
+                continue;
+            }
+
+            $old = $this->value($model, $value);
+            $changes[$field] = ['new' => null, 'old' => isset($masks[$field]) ? $this->mask($masks[$field], $old) : $old];
+        }
+
+        return [
+            'source' => $this->summarize($model, [], $id),
+            'changes' => $changes,
+        ];
+    }
+
+    /**
+     * Returns the attributes of $model that are ignored (as keys), and the allowlist of its audited attributes (as
+     * keys, null when every attribute not ignored is audited).
+     *
+     * An attribute is audited when it is not ignored (globally, for its entity class, by #[Ignore] or by the
+     * "ignored_columns_resolver") and, when "audited_columns" is set for its entity class, is listed there: an ignored
+     * attribute is never audited, even when it is allowlisted.
+     *
+     * @param array{ignored_columns: array<string, true>, audited_columns: null|array<string, true>, masks: array<string, MaskStrategy>} $entityConfig the entityConfig() of the class of $model
+     *
+     * @return array{array<string, true>, null|array<string, true>}
+     */
+    private function columnFilter(Model $model, array $entityConfig): array
+    {
+        $ignoredColumns = $entityConfig['ignored_columns'];
+
+        $configuration = $this->provider->getConfiguration();
+        \assert($configuration instanceof Configuration);
+        foreach ($configuration->resolveIgnoredColumns($model) as $column) {
+            $ignoredColumns[$column] = true;
+        }
+
+        return [$ignoredColumns, $entityConfig['audited_columns']];
+    }
+
+    /**
+     * @param array<string, true>      $ignoredColumns
+     * @param null|array<string, true> $auditedColumns
+     */
+    private static function isAuditedColumn(string $field, array $ignoredColumns, ?array $auditedColumns): bool
+    {
+        return !isset($ignoredColumns[$field]) && (null === $auditedColumns || isset($auditedColumns[$field]));
+    }
+
+    /**
      * Returns what the audit stores for an attribute value: enums are replaced with their value, dates are formatted
      * like the model stores them.
      */
@@ -137,10 +204,11 @@ trait AuditTrait
     }
 
     /**
-     * Returns the configuration of a model class: its ignored columns (global and per entity, as keys) and the
-     * strategies of its #[Mask] fields. It is read for every entry: the entities can be reconfigured at runtime.
+     * Returns the configuration of a model class: its ignored columns (global and per entity, as keys), its allowlist
+     * of audited columns (as keys, null when not set) and the strategies of its #[Mask] fields. It is read for every
+     * entry: the entities can be reconfigured at runtime.
      *
-     * @return array{ignored_columns: array<string, true>, masks: array<string, MaskStrategy>}
+     * @return array{ignored_columns: array<string, true>, audited_columns: null|array<string, true>, masks: array<string, MaskStrategy>}
      */
     private function entityConfig(string $class): array
     {
@@ -148,18 +216,32 @@ trait AuditTrait
         \assert($configuration instanceof Configuration);
         $entity = $configuration->getEntities()[$class] ?? [];
         $entityIgnored = \is_array($entity) ? $entity['ignored_columns'] ?? [] : [];
+        $audited = \is_array($entity) ? $entity['audited_columns'] ?? null : null;
 
-        $ignored = [];
-        foreach ([...$configuration->getIgnoredColumns(), ...(\is_array($entityIgnored) ? $entityIgnored : [])] as $column) {
+        return [
+            'ignored_columns' => self::columnSet([...$configuration->getIgnoredColumns(), ...(\is_array($entityIgnored) ? $entityIgnored : [])]),
+            'audited_columns' => \is_array($audited) ? self::columnSet($audited) : null,
+            'masks' => $configuration->getMasks($class),
+        ];
+    }
+
+    /**
+     * Turns a list of column names into a set (column names as keys); non-string values are dropped.
+     *
+     * @param array<mixed> $columns
+     *
+     * @return array<string, true>
+     */
+    private static function columnSet(array $columns): array
+    {
+        $set = [];
+        foreach ($columns as $column) {
             if (\is_string($column)) {
-                $ignored[$column] = true;
+                $set[$column] = true;
             }
         }
 
-        return [
-            'ignored_columns' => $ignored,
-            'masks' => $configuration->getMasks($class),
-        ];
+        return $set;
     }
 
     /**

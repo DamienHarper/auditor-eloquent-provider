@@ -195,6 +195,9 @@ final class EloquentSubscriberTest extends TestCase
         $extra = $entries[0]->extraData;
         $this->assertNotNull($extra);
         $this->assertTrue($extra['soft_delete']);
+        // without "full_snapshot_on_remove", a removal records the summary of the model only
+        $this->assertSame([], $entries[0]->getDiffs());
+        $this->assertSame((int) $postId, $entries[0]->getDiffSource()['id']);
     }
 
     /**
