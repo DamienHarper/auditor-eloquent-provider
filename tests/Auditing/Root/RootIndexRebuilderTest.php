@@ -369,6 +369,10 @@ final class RootIndexRebuilderTest extends TestCase
     public function testTheForeignKeysOfLegacyEntriesAreRead(): void
     {
         // comment #2 and post #3 were attached before the upgrade to schema v2: only legacy entries hold their keys
+        // (another model writes to the audit table of the comments: the class is read from the legacy "@source")
+        $entities = $this->configuration()->getEntities();
+        $entities[SharedComment::class] = ['enabled' => true];
+        $this->configuration()->setEntities($entities);
         Manager::table('comments_audit')->where('object_id', '2')->delete();
         Manager::table('posts_audit')->where('object_id', '3')->delete();
         $this->insertEntry('comments_audit', '2', ['@source' => ['class' => Comment::class, 'id' => 2], 'post_id' => ['new' => 3]], null, '2000-01-01 00:00:00', 1);
@@ -408,11 +412,14 @@ final class RootIndexRebuilderTest extends TestCase
         $entities[SharedComment::class] = ['enabled' => true];
         $this->configuration()->setEntities($entities);
         $this->insertEntry('comments_audit', '2', ['changes' => ['body' => ['old' => 'a', 'new' => 'b']]], '01JNOSOURCE000000000000000', '2099-01-01 00:00:00');
+        $this->insertEntry('comments_audit', '2', ['@source' => ['class' => SharedComment::class, 'id' => 2], 'body' => ['new' => 'b']], null, '2000-01-01 00:00:00', 1);
         Manager::table('audit_root')->delete();
 
-        $this->rebuilder()->rebuild([Comment::class]);
+        $results = $this->rebuilder()->rebuild([Comment::class]);
 
         $this->assertSame([], $this->rootsOf('01JNOSOURCE000000000000000'));
+        // a legacy entry of a model that is not rebuilt is still counted
+        $this->assertSame(1, $results['comments_audit']['legacy']);
     }
 
     public function testRowsAreWrittenByChunks(): void
