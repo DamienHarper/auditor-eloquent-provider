@@ -8,10 +8,12 @@ The user provider is responsible for identifying who made changes to audited Elo
 
 When an audit entry is created, auditor can record:
 
-- **blame_id** - The unique identifier of the user
-- **blame_user** - The username or display name
+- **blame_id** - The unique identifier of the user (its own column)
+- **username** - The username or display name (in the `blame` JSON column)
+- **user_fqdn** - The class of the user in the application (in the `blame` JSON column)
+- **impersonator** - The user who impersonates this one, if any (in the `blame` JSON column)
 
-This information comes from the user provider callback.
+This information comes from the user provider callback, which returns a `DH\Auditor\User\UserInterface`.
 
 ## 🚀 Setting Up a User Provider
 
@@ -34,7 +36,8 @@ $configuration->setUserProvider(function (): ?User {
 
     return new User(
         (string) $currentUser->getId(),    // User ID (stored as blame_id)
-        $currentUser->getUsername()         // Username (stored as blame_user)
+        $currentUser->getUsername(),       // Username (blame.username)
+        $currentUser::class,               // Class of the user (blame.user_fqdn)
     );
 });
 ```
@@ -56,7 +59,8 @@ $configuration->setUserProvider(function (): ?User {
 
     return new User(
         (string) $user->getAuthIdentifier(),
-        $user->name ?? $user->email
+        $user->name ?? $user->email,
+        $user::class,
     );
 });
 ```
@@ -66,32 +70,19 @@ $configuration->setUserProvider(function (): ?User {
 The built-in `User` class is a simple value object:
 
 ```php
-<?php
+use DH\Auditor\User\User;
 
-namespace DH\Auditor\User;
-
-class User implements UserInterface
-{
-    public function __construct(
-        private ?string $identifier,
-        private ?string $username
-    ) {}
-
-    public function getIdentifier(): ?string
-    {
-        return $this->identifier;
-    }
-
-    public function getUsername(): ?string
-    {
-        return $this->username;
-    }
-}
+new User(
+    id: '42',                          // blame_id
+    username: 'jane',                  // blame.username
+    fqdn: App\Models\User::class,      // blame.user_fqdn
+    impersonator: new User('1', 'admin', App\Models\Admin::class), // blame.impersonator
+);
 ```
 
 ## 🧩 Custom User Implementation
 
-You can create your own user class by implementing `UserInterface`:
+You can create your own user class by implementing `UserInterface`, whose members are properties:
 
 ```php
 <?php
@@ -100,23 +91,29 @@ namespace App\Audit;
 
 use DH\Auditor\User\UserInterface;
 
-class AppUser implements UserInterface
+final class AppUser implements UserInterface
 {
+    public ?string $identifier {
+        get => $this->id;
+    }
+
+    public ?string $username {
+        get => sprintf('%s <%s>', $this->name, $this->email);
+    }
+
+    public ?string $fqdn {
+        get => \App\Models\User::class;
+    }
+
+    public ?UserInterface $impersonator {
+        get => null;
+    }
+
     public function __construct(
-        private string $id,
-        private string $username,
-        private string $email
+        private readonly string $id,
+        private readonly string $name,
+        private readonly string $email,
     ) {}
-
-    public function getIdentifier(): ?string
-    {
-        return $this->id;
-    }
-
-    public function getUsername(): ?string
-    {
-        return sprintf('%s <%s>', $this->username, $this->email);
-    }
 }
 ```
 
@@ -163,11 +160,33 @@ $reader = new Reader($provider);
 $audits = $reader->createQuery(Post::class, ['object_id' => 42])->execute();
 
 foreach ($audits as $entry) {
-    echo 'User ID:   ' . $entry->getUserId();     // blame_id
-    echo 'Username:  ' . $entry->getUsername();   // blame_user
-    echo 'User FQDN: ' . $entry->getUserFqdn();  // blame_user_fqdn
+    echo 'User ID:   ' . $entry->userId;      // blame_id
+    echo 'Username:  ' . $entry->username;    // blame.username
+    echo 'User FQDN: ' . $entry->userFqdn;    // blame.user_fqdn
+    $entry->impersonator;                     // blame.impersonator: id, username, fqdn
 }
 ```
+
+## 🧭 Blame Context
+
+A blame context tells how a change was made (an import, a console command, a queued job…). Push it on the stack
+of the auditor configuration: it is written in the `via` key of the `blame` JSON of every entry, and its user, when
+set, is blamed instead of the one returned by the user provider:
+
+```php
+use DH\Auditor\Blame\BlameContext;
+use DH\Auditor\User\User;
+
+$auditor->getConfiguration()->getBlameContextStack()->run(
+    new BlameContext('import', 'Batch #42', ['file' => 'posts.csv'], new User('42', 'importer')),
+    fn () => $importer->import(),
+);
+
+$entry->via; // ['type' => 'import', 'label' => 'Batch #42', 'data' => ['file' => 'posts.csv']]
+```
+
+The context in force when the first change of a database transaction is recorded applies to every entry of that
+transaction. Long-running processes (queue workers) must call `reset()` on the stack between two jobs.
 
 ## ✅ Best Practices
 

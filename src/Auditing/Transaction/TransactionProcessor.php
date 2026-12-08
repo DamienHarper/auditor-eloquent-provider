@@ -4,20 +4,43 @@ declare(strict_types=1);
 
 namespace DH\Auditor\Provider\Eloquent\Auditing\Transaction;
 
+use DH\Auditor\Blame\BlameContext;
 use DH\Auditor\Event\LifecycleEvent;
 use DH\Auditor\Model\TransactionInterface;
 use DH\Auditor\Model\TransactionType;
+use DH\Auditor\Provider\Eloquent\Auditing\Root\RootResolver;
+use DH\Auditor\Provider\Eloquent\Configuration;
 use DH\Auditor\Provider\Eloquent\EloquentProvider;
 use DH\Auditor\Provider\Eloquent\Model\PivotTarget;
+use DH\Auditor\Provider\Eloquent\Model\RootReference;
 use DH\Auditor\Provider\Eloquent\Model\Transaction;
 use DH\Auditor\Transaction\TransactionProcessorInterface;
 use Illuminate\Database\Eloquent\Model;
 
+/**
+ * Turns the changes buffered in a Transaction into audit entries (schema v2) and dispatches a LifecycleEvent for
+ * each of them.
+ */
 final class TransactionProcessor implements TransactionProcessorInterface
 {
     use AuditTrait;
 
+    public const int SCHEMA_VERSION = 2;
+
     private ?\DateTimeZone $dateTimeZone = null;
+
+    // Per-transaction context — computed once in process(), consumed in audit()
+    private ?string $createdAt = null;
+
+    private ?string $blameId = null;
+
+    private ?string $blameJson = null;
+
+    private ?string $extraData = null;
+
+    private ?Transaction $currentTransaction = null;
+
+    private ?RootResolver $rootResolver = null;
 
     public function __construct(private readonly EloquentProvider $provider) {}
 
@@ -26,154 +49,249 @@ final class TransactionProcessor implements TransactionProcessorInterface
      */
     public function process(TransactionInterface $transaction): void
     {
-        $blame = $this->blame();
+        \assert($transaction instanceof Transaction);
 
-        $this->processInsertions($transaction, $blame);
-        $this->processUpdates($transaction, $blame);
-        $this->processAssociations($transaction, $blame);
-        $this->processDissociations($transaction, $blame);
-        $this->processDeletions($transaction, $blame);
+        $blameContext = $transaction->getBlameContext();
+        $this->preComputeContext($this->blame($blameContext?->user), $blameContext);
+        $this->currentTransaction = $transaction;
+
+        try {
+            $this->processInsertions($transaction);
+            $this->processUpdates($transaction);
+            $this->processAssociations($transaction);
+            $this->processDissociations($transaction);
+            $this->processDeletions($transaction);
+        } finally {
+            $this->currentTransaction = null;
+        }
     }
 
     /**
-     * @param array<string, mixed> $blame
+     * Computes the blame JSON, the extra data and the date once for the whole transaction. The impersonator of the
+     * user, if any, is written in the `impersonator` key of the blame JSON, and the blame context in the `via` key.
+     *
+     * @param array{client_ip: ?string, impersonator: null|array{id: ?string, username: ?string, fqdn: ?string}, user_firewall: ?string, user_fqdn: ?string, user_id: ?string, username: ?string} $blame
      */
-    private function processInsertions(Transaction $transaction, array $blame): void
+    private function preComputeContext(array $blame, ?BlameContext $blameContext): void
+    {
+        $tz = $this->dateTimeZone ??= new \DateTimeZone($this->provider->getAuditor()->getConfiguration()->timezone);
+        $this->extraData = $this->extraData();
+        $this->createdAt = new \DateTimeImmutable('now', $tz)->format('Y-m-d H:i:s.u');
+        $this->blameId = $blame['user_id'];
+
+        $hasBlame = null !== $blame['user_id']
+            || null !== $blame['username']
+            || null !== $blame['user_fqdn']
+            || null !== $blame['user_firewall']
+            || null !== $blame['client_ip']
+            || null !== $blame['impersonator'];
+
+        if (!$hasBlame && !$blameContext instanceof BlameContext) {
+            $this->blameJson = null;
+
+            return;
+        }
+
+        $blameData = [
+            'username' => $blame['username'],
+            'user_fqdn' => $blame['user_fqdn'],
+            'user_firewall' => $blame['user_firewall'],
+            'ip' => $blame['client_ip'],
+        ];
+
+        if (null !== $blame['impersonator']) {
+            $blameData['impersonator'] = $blame['impersonator'];
+        }
+
+        if ($blameContext instanceof BlameContext) {
+            $blameData['via'] = $blameContext->toArray();
+        }
+
+        $this->blameJson = json_encode($blameData, JSON_THROW_ON_ERROR);
+    }
+
+    private function processInsertions(Transaction $transaction): void
     {
         foreach ($transaction->getInserted() as $dto) {
             $model = $dto->source;
             \assert($model instanceof Model);
 
-            $diff = $this->insertDiff($model, $dto->getChangeset());
+            $changeset = [];
+            foreach ($dto->getChangeset() as $field => $value) {
+                $changeset[(string) $field] = [null, $value];
+            }
 
             $this->audit([
                 'action' => TransactionType::Insert,
-                'blame' => $blame,
-                'diff' => $diff,
+                'diff' => $this->diff($model, $changeset),
                 'entity' => $model::class,
                 'id' => $model->getKey(),
-                'transaction_hash' => $transaction->getTransactionHash(),
+                'transaction_id' => $transaction->getTransactionId(),
                 'entity_object' => $model,
             ]);
         }
     }
 
-    /**
-     * @param array<string, mixed> $blame
-     */
-    private function processUpdates(Transaction $transaction, array $blame): void
+    private function processUpdates(Transaction $transaction): void
     {
         foreach ($transaction->getUpdated() as $dto) {
             $model = $dto->source;
             \assert($model instanceof Model);
 
             $changeset = $dto->getChangeset();
-            $dirty = $changeset['dirty'] ?? [];
-            $originals = $changeset['originals'] ?? [];
-            $diff = $this->updateDiff($model, $dirty, $originals);
+            $dirty = \is_array($changeset['dirty'] ?? null) ? $changeset['dirty'] : [];
+            $originals = \is_array($changeset['originals'] ?? null) ? $changeset['originals'] : [];
 
-            if ([] === $diff) {
-                continue;
+            $fields = [];
+            foreach ($dirty as $field => $new) {
+                $fields[(string) $field] = [$originals[$field] ?? null, $new];
+            }
+
+            $diff = $this->diff($model, $fields);
+            if ([] === $diff['changes']) {
+                continue; // nothing audited changed
             }
 
             $this->audit([
                 'action' => TransactionType::Update,
-                'blame' => $blame,
                 'diff' => $diff,
                 'entity' => $model::class,
                 'id' => $model->getKey(),
-                'transaction_hash' => $transaction->getTransactionHash(),
+                'transaction_id' => $transaction->getTransactionId(),
                 'entity_object' => $model,
             ]);
         }
     }
 
-    /**
-     * @param array<string, mixed> $blame
-     */
-    private function processDeletions(Transaction $transaction, array $blame): void
+    private function processDeletions(Transaction $transaction): void
     {
         foreach ($transaction->getRemoved() as $dto) {
             $model = $dto->source;
             \assert($model instanceof Model);
 
             $id = $dto->getId();
-            $diff = $this->summarize($model, ['id' => $id]);
-
-            // Check for a per-model extra_data override (e.g., soft_delete flag)
-            $extraDataOverride = $transaction->getRemoveExtraData($model);
 
             $this->audit([
                 'action' => TransactionType::Remove,
-                'blame' => $blame,
-                'diff' => $diff,
+                'diff' => [
+                    'source' => $this->summarize($model, [], $id),
+                    'changes' => [],
+                ],
                 'entity' => $model::class,
                 'id' => $id,
-                'transaction_hash' => $transaction->getTransactionHash(),
+                'transaction_id' => $transaction->getTransactionId(),
                 'entity_object' => $model,
-                'extra_data_override' => $extraDataOverride,
-            ]);
+            ] + $this->removeExtraData($transaction, $model));
         }
     }
 
     /**
-     * @param array<string, mixed> $blame
+     * The extra data of a removal flagged by the subscriber (the soft_delete flag): added to the extra data of the
+     * provider when it is an array, in its place otherwise.
+     *
+     * @return array{extra_data_override?: string}
      */
-    private function processAssociations(Transaction $transaction, array $blame): void
+    private function removeExtraData(Transaction $transaction, Model $model): array
+    {
+        $flags = $transaction->getRemoveExtraData($model);
+        if (null === $flags) {
+            return [];
+        }
+
+        $extraData = null === $this->extraData ? [] : json_decode($this->extraData, true, 512, JSON_THROW_ON_ERROR);
+        $decodedFlags = json_decode($flags, true, 512, JSON_THROW_ON_ERROR);
+        if (!\is_array($extraData) || !\is_array($decodedFlags)) {
+            return ['extra_data_override' => $flags];
+        }
+
+        return ['extra_data_override' => json_encode([...$extraData, ...$decodedFlags], JSON_THROW_ON_ERROR)];
+    }
+
+    private function processAssociations(Transaction $transaction): void
     {
         foreach ($transaction->getAssociated() as $dto) {
             $source = $dto->source;
             \assert($source instanceof Model);
-            $target = $dto->getTarget();
-            $mapping = $dto->getMapping();
 
-            $this->auditPivot(TransactionType::Associate, $source, $target, $mapping, $transaction->getTransactionHash(), $blame);
+            $this->auditPivot(TransactionType::Associate, $source, $dto->getTarget(), $dto->getMapping(), $transaction->getTransactionId());
         }
     }
 
-    /**
-     * @param array<string, mixed> $blame
-     */
-    private function processDissociations(Transaction $transaction, array $blame): void
+    private function processDissociations(Transaction $transaction): void
     {
         foreach ($transaction->getDissociated() as $dto) {
             $source = $dto->source;
             \assert($source instanceof Model);
-            $target = $dto->getTarget();
-            $mapping = $dto->getMapping();
 
-            $this->auditPivot(TransactionType::Dissociate, $source, $target, $mapping, $transaction->getTransactionHash(), $blame);
+            $this->auditPivot(TransactionType::Dissociate, $source, $dto->getTarget(), $dto->getMapping(), $transaction->getTransactionId());
         }
     }
 
     /**
      * @param array<string, mixed> $mapping
-     * @param array<string, mixed> $blame
      */
-    private function auditPivot(TransactionType $type, Model $source, object $target, array $mapping, string $hash, array $blame): void
+    private function auditPivot(TransactionType $type, Model $source, object $target, array $mapping, string $transactionId): void
     {
-        $targetId = $target instanceof PivotTarget ? $target->id : ($target instanceof Model ? $target->getKey() : null);
-        $targetClass = $mapping['target_class'] ?? ($target instanceof Model ? $target::class : null);
-        $joinTable = $mapping['join_table'] ?? null;
+        $relation = \is_string($mapping['relation'] ?? null) ? $mapping['relation'] : null;
+        $joinTable = \is_string($mapping['join_table'] ?? null) ? $mapping['join_table'] : null;
 
         $diff = [
-            'source' => $this->summarize($source, ['field' => $mapping['relation'] ?? null]),
-            'target' => [
-                'id' => $targetId,
-                'class' => $targetClass,
-                'table' => $joinTable,
-            ],
+            'source' => $this->summarize($source, ['field' => $relation]),
+            'target' => $this->summarizeTarget($target, $mapping),
+            'is_owning_side' => true,
         ];
+
+        if (null !== $joinTable) {
+            $diff['join_table'] = $joinTable;
+        }
 
         $this->audit([
             'action' => $type,
-            'blame' => $blame,
             'diff' => $diff,
             'entity' => $source::class,
             'id' => $source->getKey(),
-            'transaction_hash' => $hash,
+            'transaction_id' => $transactionId,
             'entity_object' => $source,
         ]);
+    }
+
+    /**
+     * Summary of the target of a pivot change: the related model is not loaded, its label is Class#id.
+     *
+     * @param array<string, mixed> $mapping
+     *
+     * @return array<string, mixed>
+     */
+    private function summarizeTarget(object $target, array $mapping): array
+    {
+        if ($target instanceof Model) {
+            return $this->summarize($target, ['field' => null]);
+        }
+
+        $id = $target instanceof PivotTarget ? $target->id : null;
+        $class = \is_string($mapping['target_class'] ?? null) ? $mapping['target_class'] : null;
+        $keyName = 'id';
+        $table = null;
+
+        if (null !== $class && is_subclass_of($class, Model::class)) {
+            $related = new $class();
+            $keyName = $related->getKeyName();
+            $table = $related->getTable();
+        }
+
+        $summary = [
+            $keyName => $id,
+            'class' => $class,
+            'label' => ($class ?? 'unknown').(null === $id ? '' : '#'.(\is_scalar($id) || $id instanceof \Stringable ? (string) $id : '')),
+            'table' => $table,
+            'field' => null,
+        ];
+
+        if ('id' !== $keyName) {
+            $summary['pkName'] = $keyName;
+        }
+
+        return $summary;
     }
 
     private function notify(array $payload, ?object $entity = null): void
@@ -183,45 +301,65 @@ final class TransactionProcessor implements TransactionProcessorInterface
     }
 
     /**
-     * @param array{action: TransactionType, blame: array<string, mixed>, diff: mixed, entity: string, id: mixed, transaction_hash: string, entity_object: ?object, extra_data_override?: ?string} $data
+     * @param array{action: TransactionType, diff: array<string, mixed>, entity: string, id: mixed, transaction_id: string, entity_object: Model, extra_data_override?: ?string} $data
      */
     private function audit(array $data): void
     {
         $entity = $data['entity'];
-        $entityObject = $data['entity_object'] ?? null;
         $configuration = $this->provider->getConfiguration();
+        \assert($configuration instanceof Configuration);
         $entities = $configuration->getEntities();
 
         if (!isset($entities[$entity]['computed_audit_table_name'])) {
             return;
         }
 
-        $auditTable = $entities[$entity]['computed_audit_table_name'];
-        $tz = $this->dateTimeZone ??= new \DateTimeZone($this->provider->getAuditor()->getConfiguration()->timezone);
-        $dt = new \DateTimeImmutable('now', $tz);
-
-        // If a per-entry extra_data override is provided, use it; otherwise use the global provider
-        $extraData = \array_key_exists('extra_data_override', $data)
-            ? $data['extra_data_override']
-            : $this->extraData();
+        $id = $data['id'];
 
         $payload = [
             'entity' => $entity,
-            'table' => $auditTable,
+            'table' => $entities[$entity]['computed_audit_table_name'],
+            'schema_version' => self::SCHEMA_VERSION,
             'type' => $data['action']->value,
-            'object_id' => (string) $data['id'],
+            'object_id' => \is_scalar($id) || $id instanceof \Stringable ? (string) $id : '',
             'discriminator' => null,
-            'transaction_hash' => (string) $data['transaction_hash'],
+            'transaction_id' => $data['transaction_id'],
             'diffs' => json_encode($data['diff'], JSON_THROW_ON_ERROR),
-            'extra_data' => $extraData,
-            'blame_id' => $data['blame']['user_id'],
-            'blame_user' => $data['blame']['username'],
-            'blame_user_fqdn' => $data['blame']['user_fqdn'],
-            'blame_user_firewall' => $data['blame']['user_firewall'],
-            'ip' => $data['blame']['client_ip'],
-            'created_at' => $dt->format('Y-m-d H:i:s'),
+            // a per-entry extra_data override wins over the global extra data provider
+            'extra_data' => \array_key_exists('extra_data_override', $data) ? $data['extra_data_override'] : $this->extraData,
+            'blame_id' => $this->blameId,
+            'blame' => $this->blameJson,
+            'created_at' => $this->createdAt,
         ];
 
-        $this->notify($payload, $entityObject);
+        $roots = $this->roots($data['entity_object']);
+        if ([] !== $roots) {
+            $payload['roots'] = $roots;
+        }
+
+        $this->notify($payload, $data['entity_object']);
+    }
+
+    /**
+     * Audit roots of an entry: the ones collected when the change was recorded or, failing that, the ones found now.
+     *
+     * @return list<array{root_class: string, root_id: string, root_path: string}>
+     */
+    private function roots(Model $model): array
+    {
+        $configuration = $this->provider->getConfiguration();
+        \assert($configuration instanceof Configuration);
+        if (!$configuration->hasRoots($model::class)) {
+            return [];
+        }
+
+        if ($this->currentTransaction instanceof Transaction && $this->currentTransaction->hasRoots($model)) {
+            $references = $this->currentTransaction->getRoots($model);
+        } else {
+            $this->rootResolver ??= new RootResolver($this->provider);
+            $references = $this->rootResolver->resolve($model);
+        }
+
+        return array_map(static fn (RootReference $reference): array => $reference->toArray(), $references);
     }
 }

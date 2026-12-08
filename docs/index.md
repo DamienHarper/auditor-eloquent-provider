@@ -20,7 +20,9 @@ slug: /
 
 - 📝 **Automatic change tracking** - Captures inserts, updates, and deletes automatically via Eloquent model events
 - 🔗 **Relationship tracking** - Records many-to-many associations and dissociations
-- 👤 **User attribution** - Records who made the changes and their IP address
+- 👤 **User attribution** - Records who made the changes, the user impersonating them, their IP address and the blame context
+- 🙈 **Masked fields** - Records the change of a sensitive field without its values (`#[Mask]`)
+- 🌳 **Audit roots** - Gathers the entries of related models in the history of a root model (`#[AuditRoot]`)
 - 🔒 **Transactional integrity** - Audit entries are inserted within the same database transaction
 - 🎯 **Flexible configuration** - Choose which models and fields to audit via PHP attributes or code
 - 🔐 **Security controls** - Define who can view audit logs
@@ -122,7 +124,7 @@ The EloquentProvider supports the following RDBMS:
 
 | Version | Status                | Requirements                                              |
 |---------|-----------------------|-----------------------------------------------------------|
-| 1.x     | Active development 🚀 | PHP >= 8.4, Illuminate Database >= 11.0, auditor >= 4.0   |
+| 1.x     | Active development 🚀 | PHP >= 8.4, Illuminate Database 11 or 12, auditor >= 5.0  |
 
 ## Quick Links
 

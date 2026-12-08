@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace DH\Auditor\Provider\Eloquent;
 
+use DH\Auditor\Exception\InvalidArgumentException;
+use DH\Auditor\Masking\MaskStrategy;
 use DH\Auditor\Provider\ConfigurationInterface;
 use Illuminate\Database\Eloquent\Model;
 use Symfony\Component\OptionsResolver\OptionsResolver;
@@ -19,7 +21,7 @@ final class Configuration implements ConfigurationInterface
     /**
      * @var array<string>
      */
-    private array $ignoredColumns = [];
+    private readonly array $ignoredColumns;
 
     private ?array $entities = null;
 
@@ -35,6 +37,11 @@ final class Configuration implements ConfigurationInterface
     private $storageMapper;
 
     private array $attributeLoaded = [];
+
+    /**
+     * Key of the MaskStrategy::KeyedHash hashes of the #[Mask] fields.
+     */
+    private ?string $maskSecret;
 
     public function __construct(array $options)
     {
@@ -57,6 +64,7 @@ final class Configuration implements ConfigurationInterface
             ? (int) abs($config['viewer']['page_size'])
             : 50;
         $this->storageMapper = $config['storage_mapper'];
+        $this->maskSecret = $config['mask_secret'];
     }
 
     /**
@@ -66,6 +74,8 @@ final class Configuration implements ConfigurationInterface
     {
         $this->entities = $entities;
         $this->initialized = false;
+        // the attributes are merged again with the new configuration
+        $this->attributeLoaded = [];
 
         return $this;
     }
@@ -127,11 +137,12 @@ final class Configuration implements ConfigurationInterface
 
         if (null !== $this->entities && $this->provider instanceof EloquentProvider) {
             // Load PHP attributes for entities not yet loaded
-            foreach (array_keys($this->entities) as $entity) {
-                if (!isset($this->attributeLoaded[$entity]) || !$this->attributeLoaded[$entity]) {
-                    $this->provider->loadAttributes([$entity], $this->entities);
-                    $this->attributeLoaded[$entity] = true;
-                }
+            $pending = array_values(array_diff(array_keys($this->entities), array_keys($this->attributeLoaded)));
+            if ([] !== $pending) {
+                // loadAttributes() calls setEntities(), which resets $attributeLoaded
+                $loaded = $this->attributeLoaded;
+                $this->provider->loadAttributes($pending, $this->entities);
+                $this->attributeLoaded = $loaded + array_fill_keys($pending, true);
             }
 
             // Compute table names for each entity
@@ -148,17 +159,98 @@ final class Configuration implements ConfigurationInterface
                     continue;
                 }
 
-                /** @var Model $model */
                 $model = new $entity();
                 $tableName = $model->getTable();
                 $this->entities[$entity]['table_name'] = $tableName;
                 $this->entities[$entity]['computed_audit_table_name'] = $this->computeAuditTableName($tableName);
             }
 
+            $this->validateMasks();
             $this->initialized = true;
         }
 
         return $this->entities ?? [];
+    }
+
+    /**
+     * Audit root paths of an entity (#[AuditRoot] and the "roots" entity option), such as ["post", "comment.post"].
+     *
+     * @return list<string>
+     */
+    public function getRoots(string $entity): array
+    {
+        $roots = $this->getEntities()[$entity]['roots'] ?? [];
+        if (!\is_array($roots)) {
+            return [];
+        }
+
+        // the paths are validated when they are followed (see RootResolver)
+        return array_values(array_unique(array_filter($roots, \is_string(...))));
+    }
+
+    /**
+     * Tells whether an entity declares audit roots, or whether any entity does when $entity is null.
+     */
+    public function hasRoots(?string $entity = null): bool
+    {
+        if (null !== $entity) {
+            return [] !== $this->getRoots($entity);
+        }
+
+        return array_any(array_keys($this->getEntities()), fn (int|string $class): bool => [] !== $this->getRoots((string) $class));
+    }
+
+    /**
+     * Name of the table that indexes the audit entries under their roots (one per storage).
+     */
+    public function getRootIndexTableName(): string
+    {
+        return $this->tablePrefix.'audit_root';
+    }
+
+    /**
+     * #[Mask] fields of an entity and their strategy (the "masks" entity option, field => strategy).
+     *
+     * @return array<string, MaskStrategy>
+     */
+    public function getMasks(string $entity): array
+    {
+        $masks = $this->getEntities()[$entity]['masks'] ?? [];
+        if (!\is_array($masks)) {
+            return [];
+        }
+
+        $strategies = [];
+        foreach ($masks as $field => $strategy) {
+            if (!\is_string($field)) {
+                continue;
+            }
+
+            if ($strategy instanceof MaskStrategy) {
+                $strategies[$field] = $strategy;
+            } elseif (\is_string($strategy)) {
+                $strategies[$field] = MaskStrategy::from($strategy);
+            }
+        }
+
+        return $strategies;
+    }
+
+    public function setMaskSecret(?string $maskSecret): self
+    {
+        $this->maskSecret = $maskSecret;
+        // the masks are validated again with the new secret
+        $this->initialized = false;
+
+        return $this;
+    }
+
+    /**
+     * Key of the MaskStrategy::KeyedHash hashes of the #[Mask] fields.
+     */
+    public function getMaskSecret(): ?string
+    {
+        return $this->maskSecret;
     }
 
     public function computeAuditTableName(string $tableName): string
@@ -220,6 +312,7 @@ final class Configuration implements ConfigurationInterface
                 'entities' => [],
                 'viewer' => true,
                 'storage_mapper' => null,
+                'mask_secret' => null,
             ])
             ->setAllowedTypes('table_prefix', 'string')
             ->setAllowedTypes('table_suffix', 'string')
@@ -227,6 +320,34 @@ final class Configuration implements ConfigurationInterface
             ->setAllowedTypes('entities', 'array')
             ->setAllowedTypes('viewer', ['bool', 'array'])
             ->setAllowedTypes('storage_mapper', ['null', 'string', 'callable'])
+            ->setAllowedTypes('mask_secret', ['null', 'string'])
         ;
+    }
+
+    /**
+     * The masks would only fail when the first change of the entity is recorded, after the change is written: they
+     * fail when the entities are loaded (at the first event of an audited model) instead.
+     *
+     * @throws InvalidArgumentException when a strategy is unknown, or a "keyed_hash" mask has no mask secret
+     */
+    private function validateMasks(): void
+    {
+        foreach ($this->entities ?? [] as $entity => $options) {
+            $masks = \is_array($options) ? $options['masks'] ?? [] : [];
+            if (!\is_array($masks)) {
+                throw new InvalidArgumentException(\sprintf('The "masks" option of "%s" must be an array of strategies indexed by field.', $entity));
+            }
+
+            foreach ($masks as $field => $strategy) {
+                $strategy = \is_string($strategy) ? MaskStrategy::tryFrom($strategy) : $strategy;
+                if (!\is_string($field) || !$strategy instanceof MaskStrategy) {
+                    throw new InvalidArgumentException(\sprintf('The "masks" option of "%s" is invalid: the mask of "%s" is not a strategy ("%s").', $entity, $field, implode('", "', array_column(MaskStrategy::cases(), 'value'))));
+                }
+
+                if (MaskStrategy::KeyedHash === $strategy && (null === $this->maskSecret || '' === $this->maskSecret)) {
+                    throw new InvalidArgumentException(\sprintf('"%s" has a #[Mask] field with the "keyed_hash" strategy, which needs the "mask_secret" option of the provider.', $entity));
+                }
+            }
+        }
     }
 }

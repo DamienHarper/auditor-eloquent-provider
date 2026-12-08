@@ -7,6 +7,7 @@ namespace DH\Auditor\Provider\Eloquent\Persistence\Reader;
 use DH\Auditor\Exception\InvalidArgumentException;
 use DH\Auditor\Model\Entry;
 use DH\Auditor\Provider\Eloquent\Persistence\Reader\Filter\FilterInterface;
+use DH\Auditor\Provider\Eloquent\Persistence\Reader\Filter\RootFilter;
 use DH\Auditor\Provider\Eloquent\Persistence\Reader\Filter\SimpleFilter;
 use Illuminate\Database\Connection;
 use Illuminate\Database\Query\Builder;
@@ -17,7 +18,15 @@ final class Query
 
     public const string CREATED_AT = 'created_at';
 
-    public const string TRANSACTION_HASH = 'transaction_hash';
+    public const string TRANSACTION_ID = 'transaction_id';
+
+    #[\Deprecated(message: 'Use TRANSACTION_ID instead')]
+    public const string TRANSACTION_HASH = 'transaction_id';
+
+    /**
+     * Legacy column of the entries written before schema v2 (see SchemaManager::updateAuditTable()).
+     */
+    public const string LEGACY_TRANSACTION_HASH = 'transaction_hash';
 
     public const string OBJECT_ID = 'object_id';
 
@@ -28,6 +37,11 @@ final class Query
     public const string DISCRIMINATOR = 'discriminator';
 
     public const string JSON = 'json';
+
+    /**
+     * Name of the filters on the audit root index (see RootFilter).
+     */
+    public const string ROOT = 'root';
 
     public const int PAGE_SIZE = 50;
 
@@ -42,6 +56,13 @@ final class Query
     private int $limit = 0;
 
     private readonly \DateTimeZone $timezone;
+
+    private string $rootIndexTable = 'audit_root';
+
+    /**
+     * FQCN of the audited model, written in the "entity" of the entries (see Entry::$entity) when set.
+     */
+    private ?string $entity = null;
 
     public function __construct(
         private readonly string $table,
@@ -66,6 +87,10 @@ final class Query
 
         foreach ($rows as $row) {
             $row = (array) $row;
+            if (null !== $this->entity) {
+                $row['entity'] = $this->entity;
+            }
+
             if (isset($row['created_at']) && \is_string($row['created_at'])) {
                 $row['created_at'] = new \DateTimeImmutable($row['created_at'], $this->timezone);
             }
@@ -108,6 +133,33 @@ final class Query
         return $this;
     }
 
+    public function getTable(): string
+    {
+        return $this->table;
+    }
+
+    public function setRootIndexTable(string $rootIndexTable): self
+    {
+        $this->rootIndexTable = $rootIndexTable;
+
+        return $this;
+    }
+
+    public function getRootIndexTable(): string
+    {
+        return $this->rootIndexTable;
+    }
+
+    /**
+     * Sets the FQCN of the audited model, written in the "entity" of the entries.
+     */
+    public function setEntity(?string $entity): self
+    {
+        $this->entity = $entity;
+
+        return $this;
+    }
+
     public function resetOrderBy(): self
     {
         $this->orderBy = [];
@@ -136,7 +188,7 @@ final class Query
      */
     public function getSupportedFilters(): array
     {
-        return [self::ID, self::TYPE, self::OBJECT_ID, self::DISCRIMINATOR, self::TRANSACTION_HASH, self::USER_ID, self::CREATED_AT, self::JSON];
+        return [self::ID, self::TYPE, self::OBJECT_ID, self::DISCRIMINATOR, self::TRANSACTION_ID, self::LEGACY_TRANSACTION_HASH, self::USER_ID, self::CREATED_AT, self::JSON, self::ROOT];
     }
 
     /**
@@ -167,6 +219,14 @@ final class Query
     {
         $builder = $this->connection->table($this->table);
 
+        $rootFilter = $this->filters[self::ROOT][0] ?? null;
+        if ($rootFilter instanceof RootFilter) {
+            // the path the entries were indexed under (see Entry::$rootPath)
+            $rootPath = $rootFilter->getRootPathSQL($this);
+            [$sql, $bindings] = $this->positional($rootPath['sql'], $rootPath['params']);
+            $builder->select($this->table.'.*')->selectRaw($sql.' AS root_path', $bindings);
+        }
+
         $builder = $this->buildWhere($builder);
         $builder = $this->buildOrderBy($builder);
 
@@ -187,7 +247,12 @@ final class Query
             }
 
             foreach ($grouped as $class => $filters) {
-                if (SimpleFilter::class === $class) {
+                if (RootFilter::class === $class) {
+                    foreach ($filters as $filter) {
+                        \assert($filter instanceof RootFilter);
+                        $this->applyFilter($builder, $filter->getSQLForQuery($this));
+                    }
+                } elseif (SimpleFilter::class === $class) {
                     // Merge multiple SimpleFilters for the same column into one IN / = clause
                     $merged = $this->mergeSimpleFilters($filters);
                     $data = $merged->getSQL();
@@ -209,31 +274,41 @@ final class Query
      */
     private function applyFilter(Builder $builder, array $data): void
     {
-        $sql = $data['sql'];
-        $params = $data['params'];
+        [$sql, $bindings] = $this->positional($data['sql'], $data['params']);
+        $builder->whereRaw($sql, $bindings);
+    }
 
+    /**
+     * Converts the named placeholders (:name) of a SQL fragment to positional ones (?) for Illuminate; an array
+     * parameter is expanded to one placeholder per value.
+     *
+     * @param array<string, mixed> $params
+     *
+     * @return array{0: string, 1: list<mixed>}
+     */
+    private function positional(string $sql, array $params): array
+    {
         if ([] === $params) {
-            $builder->whereRaw($sql);
-        } else {
-            // Convert named placeholders (:name) to positional (?) for Illuminate
-            $positional = [];
-            $sql = preg_replace_callback('/:(\w+)/', static function (array $matches) use ($params, &$positional): string {
-                $key = $matches[1];
-                if (\array_key_exists($key, $params)) {
-                    if (\is_array($params[$key])) {
-                        $positional = array_merge($positional, $params[$key]);
+            return [$sql, []];
+        }
 
-                        return implode(', ', array_fill(0, \count($params[$key]), '?'));
-                    }
+        $positional = [];
+        $sql = preg_replace_callback('/:(\w+)/', static function (array $matches) use ($params, &$positional): string {
+            $key = $matches[1];
+            if (\array_key_exists($key, $params)) {
+                if (\is_array($params[$key])) {
+                    $positional = array_merge($positional, array_values($params[$key]));
 
-                    $positional[] = $params[$key];
+                    return implode(', ', array_fill(0, \count($params[$key]), '?'));
                 }
 
-                return '?';
-            }, $sql);
+                $positional[] = $params[$key];
+            }
 
-            $builder->whereRaw($sql, $positional);
-        }
+            return '?';
+        }, $sql) ?? $sql;
+
+        return [$sql, $positional];
     }
 
     private function buildOrderBy(Builder $builder): Builder

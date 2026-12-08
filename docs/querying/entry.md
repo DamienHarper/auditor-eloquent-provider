@@ -12,27 +12,34 @@ use DH\Auditor\Model\Entry;
 
 `Entry` is a read-only value object hydrated from a database row.
 
-## 📋 Available Methods
+## 📋 Properties and Methods
 
-| Method                 | Return Type            | Description                                              |
-|------------------------|------------------------|----------------------------------------------------------|
-| `getId()`              | `int`                  | Auto-increment primary key of the audit entry            |
-| `getType()`            | `string`               | Action type: `insert`, `update`, `remove`, `associate`, `dissociate` |
-| `getObjectId()`        | `string`               | Primary key of the audited model                         |
-| `getDiscriminator()`   | `string\|null`         | Reserved for future use (model class discriminator)      |
-| `getTransactionHash()` | `string\|null`         | Hash grouping changes from the same event batch          |
-| `getDiffs()`           | `string\|null`         | Raw JSON string of the changes                           |
-| `getExtraData()`       | `string\|null`         | Raw JSON string of custom extra data                     |
-| `getUserId()`          | `string\|null`         | Identifier of the user who made the change (`blame_id`)  |
-| `getUsername()`        | `string\|null`         | Display name of the user (`blame_user`)                  |
-| `getUserFqdn()`        | `string\|null`         | Class name of the user object (`blame_user_fqdn`)        |
-| `getUserFirewall()`    | `string\|null`         | Context/firewall name (`blame_user_firewall`)            |
-| `getIp()`              | `string\|null`         | Client IP address                                        |
-| `getCreatedAt()`       | `\DateTimeImmutable`   | Timestamp of when the audit entry was created            |
+| Property / Method      | Type                   | Description                                                          |
+|------------------------|------------------------|----------------------------------------------------------------------|
+| `$id`                  | `?int`                 | Auto-increment primary key of the audit entry                        |
+| `$schemaVersion`       | `int`                  | Audit format: `2` (current), `1` for legacy entries                  |
+| `$type`                | `string`               | Action type: `insert`, `update`, `remove`, `associate`, `dissociate` |
+| `$objectId`            | `string`               | Primary key of the audited model                                     |
+| `$discriminator`       | `?string`              | Reserved for future use (model class discriminator)                  |
+| `$transactionId`       | `?string`              | ULID shared by the entries of a transaction (the `transaction_hash` of a legacy entry) |
+| `$entity`              | `?string`              | FQCN of the audited model (set by the reader)                        |
+| `$rootPath`            | `?string`              | Path the entry was indexed under, in the history of an audit root    |
+| `getDiffs()`           | `array`                | The changes: `field => ['old' => …, 'new' => …]`, or the whole diff of an association |
+| `getDiffSource()`      | `?array`               | Summary of the audited model: `id`, `class`, `label`, `table`        |
+| `getDiffTarget()`      | `?array`               | Summary of the target of an association / dissociation               |
+| `$extraData`           | `?array`               | Custom extra data, already decoded                                   |
+| `$userId`              | `int\|string\|null`    | Identifier of the user who made the change (`blame_id`)              |
+| `$blame`               | `?array`               | The decoded `blame` JSON                                             |
+| `$username`            | `?string`              | Display name of the user                                             |
+| `$userFqdn`            | `?string`              | Class of the user                                                    |
+| `$userFirewall`        | `?string`              | Context/firewall name                                                |
+| `$ip`                  | `?string`              | Client IP address                                                    |
+| `$impersonator`        | `?array`               | User who impersonated the user: `id`, `username`, `fqdn`             |
+| `$via`                 | `?array`               | Blame context: `type`, `label`, `data`                               |
+| `$createdAt`           | `?\DateTimeImmutable`  | When the audit entry was created                                     |
+| `getSortKey()`         | `string`               | Key that sorts entries of several audit tables chronologically      |
 
 ## 🔍 Reading Diffs
-
-The `getDiffs()` method returns a raw JSON string. Decode it to work with the change data:
 
 ```php
 <?php
@@ -40,72 +47,67 @@ The `getDiffs()` method returns a raw JSON string. Decode it to work with the ch
 $audits = $reader->createQuery(Post::class, ['object_id' => 42])->execute();
 
 foreach ($audits as $entry) {
-    $diffs = json_decode($entry->getDiffs(), true);
-
-    if ('insert' === $entry->getType()) {
-        // Insert diffs: field => ['new' => value]
-        foreach ($diffs as $field => $change) {
-            if ('@source' === $field) continue;
-            echo "  Set $field to: " . $change['new'] . "\n";
+    if (in_array($entry->type, ['insert', 'update'], true)) {
+        foreach ($entry->getDiffs() as $field => $change) {
+            echo "  $field: " . json_encode($change['old']) . ' → ' . json_encode($change['new']) . "\n";
         }
     }
 
-    if ('update' === $entry->getType()) {
-        // Update diffs: field => ['old' => value, 'new' => value]
-        foreach ($diffs as $field => $change) {
-            $old = $change['old'] ?? '(null)';
-            $new = $change['new'] ?? '(null)';
-            echo "  $field: $old → $new\n";
-        }
-    }
-
-    if ('remove' === $entry->getType()) {
-        // Remove diffs: summary of the deleted model
-        echo "  Deleted: " . $diffs['label'] . " (id=" . $diffs['id'] . ")\n";
+    if ('remove' === $entry->type) {
+        $source = $entry->getDiffSource();
+        echo "  Deleted: " . $source['label'] . " (id=" . $source['id'] . ")\n";
     }
 }
 ```
 
 ### Diff Structure by Action Type
 
+The `diffs` column holds an envelope: `source` (summary of the model) and `changes`. `getDiffs()` returns the
+`changes`, `getDiffSource()` the `source`.
+
 **`insert`**
 ```json
 {
-  "@source": { "id": 42, "class": "App\\Model\\Post", "label": "Hello World", "table": "posts" },
-  "title":   { "new": "Hello World" },
-  "content": { "new": "My first post." }
+  "source":  { "id": 42, "class": "App\\Model\\Post", "label": "Hello World", "table": "posts" },
+  "changes": {
+    "title":   { "new": "Hello World", "old": null },
+    "content": { "new": "My first post.", "old": null }
+  }
 }
 ```
 
 **`update`**
 ```json
 {
-  "title": { "old": "Hello World", "new": "Hello auditor!" }
+  "source":  { "id": 42, "class": "App\\Model\\Post", "label": "Hello auditor!", "table": "posts" },
+  "changes": { "title": { "new": "Hello auditor!", "old": "Hello World" } }
 }
 ```
 
 **`remove`**
 ```json
 {
-  "id":    42,
-  "class": "App\\Model\\Post",
-  "label": "Hello auditor!",
-  "table": "posts"
+  "source":  { "id": 42, "class": "App\\Model\\Post", "label": "Hello auditor!", "table": "posts" },
+  "changes": []
 }
 ```
 
-**`associate` / `dissociate`**
+**`associate` / `dissociate`** (`getDiffs()` returns the whole diff)
 ```json
 {
-  "source": { "id": 1, "class": "App\\Model\\Post", "label": "Post #1", "table": "posts", "field": "tags" },
-  "target": { "id": 5, "class": "App\\Model\\Tag", "table": "post_tag" }
+  "source": { "id": 1, "class": "App\\Model\\Post", "label": "Post #1", "table": "posts", "field": null },
+  "target": { "id": 5, "class": "App\\Model\\Tag", "label": "App\\Model\\Tag#5", "table": "tags", "field": null },
+  "is_owning_side": true,
+  "join_table": "post_tag"
 }
 ```
+
+The key of the model is written under the name of its key column; `pkName` names that column when it is not `id`.
 
 ## 💡 Reading Extra Data
 
 ```php
-$extra = json_decode($entry->getExtraData(), true);
+$extra = $entry->extraData; // already decoded
 
 if (null !== $extra) {
     echo 'Reason: ' . ($extra['reason'] ?? 'unknown') . "\n";
@@ -122,8 +124,7 @@ $configuration = new Configuration(['timezone' => 'Europe/Paris']);
 // ...
 
 foreach ($entries as $entry) {
-    $dt = $entry->getCreatedAt();
-    echo $dt->format('Y-m-d H:i:s T'); // e.g., 2024-06-15 14:30:00 CEST
+    echo $entry->createdAt->format('Y-m-d H:i:s.u T'); // e.g., 2024-06-15 14:30:00.123456 CEST
 }
 ```
 
@@ -144,21 +145,17 @@ $entries = $reader->createQuery(App\Model\Post::class, [
 foreach ($entries as $entry) {
     printf(
         "[%s] %s #%s — by %s (%s) from %s at %s\n",
-        $entry->getType(),
-        'App\Model\Post',
-        $entry->getObjectId(),
-        $entry->getUsername() ?? 'anonymous',
-        $entry->getUserId() ?? '-',
-        $entry->getIp() ?? '-',
-        $entry->getCreatedAt()->format('Y-m-d H:i:s')
+        $entry->type,
+        $entry->entity,
+        $entry->objectId,
+        $entry->username ?? 'anonymous',
+        $entry->userId ?? '-',
+        $entry->ip ?? '-',
+        $entry->createdAt?->format('Y-m-d H:i:s')
     );
 
-    $diffs = json_decode($entry->getDiffs(), true) ?? [];
-    foreach ($diffs as $field => $change) {
-        if (str_starts_with($field, '@')) continue;
-        $old = $change['old'] ?? null;
-        $new = $change['new'] ?? null;
-        printf("  %s: %s → %s\n", $field, $old ?? '(null)', $new ?? '(null)');
+    foreach ($entry->getDiffs() as $field => $change) {
+        printf("  %s: %s → %s\n", $field, json_encode($change['old'] ?? null), json_encode($change['new'] ?? null));
     }
 }
 ```

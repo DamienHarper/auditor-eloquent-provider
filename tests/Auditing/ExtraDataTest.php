@@ -110,8 +110,9 @@ final class ExtraDataTest extends TestCase
         $this->assertInstanceOf(Entry::class, $restoreEntry, 'No restore entry found in audit');
         $diffs = $restoreEntry->getDiffs();
         $this->assertArrayHasKey('deleted_at', $diffs);
-        // Restore sets deleted_at → null: 'new' key is absent (null values are not stored), 'old' has the timestamp
-        $this->assertArrayNotHasKey('new', $diffs['deleted_at']);
+        // Restore sets deleted_at → null: 'new' is null, 'old' has the timestamp
+        $this->assertArrayHasKey('new', $diffs['deleted_at']);
+        $this->assertNull($diffs['deleted_at']['new']);
         $this->assertNotNull($diffs['deleted_at']['old']);
     }
 
@@ -149,6 +150,45 @@ final class ExtraDataTest extends TestCase
         $this->assertInstanceOf(Entry::class, $found);
         $this->assertNotNull($found->extraData);
         $this->assertSame('abc123', $found->extraData['request_id']);
+    }
+
+    public function testRemovalsKeepTheExtraDataOfTheProvider(): void
+    {
+        $this->provider->getAuditor()->getConfiguration()->setExtraDataProvider(
+            static fn (): array => ['request_id' => 'abc123']
+        );
+
+        $softDeleted = Post::findOrFail(1);
+        $softDeleted->delete();
+
+        $forceDeleted = Post::findOrFail(2);
+        $forceDeleted->forceDelete();
+
+        $extraData = function (Post $post): mixed {
+            $entries = $this->reader()->createQuery(Post::class, ['type' => TransactionType::REMOVE, 'object_id' => (string) $post->getKey(), 'page_size' => null])->execute();
+            $this->assertCount(1, $entries);
+
+            $data = $entries[0]->extraData;
+            if (\is_array($data)) {
+                ksort($data);
+            }
+
+            return $data;
+        };
+
+        $this->assertSame(['request_id' => 'abc123', 'soft_delete' => true], $extraData($softDeleted));
+        $this->assertSame(['request_id' => 'abc123'], $extraData($forceDeleted));
+    }
+
+    public function testSoftDeleteFlagReplacesAScalarExtraData(): void
+    {
+        $this->provider->getAuditor()->getConfiguration()->setExtraDataProvider(static fn (): string => 'batch-42');
+
+        $post = Post::findOrFail(1);
+        $post->delete();
+
+        $entries = $this->reader()->createQuery(Post::class, ['type' => TransactionType::REMOVE, 'object_id' => '1', 'page_size' => null])->execute();
+        $this->assertSame(['soft_delete' => true], $entries[0]->extraData);
     }
 
     private function reader(): Reader

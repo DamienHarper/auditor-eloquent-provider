@@ -35,7 +35,8 @@ $configuration->setExtraDataProvider(function (): ?array {
 ```
 
 > [!NOTE]
-> The `extra_data_provider` is called for every audit entry. If it returns `null`, `extra_data` is stored as `null`.
+> The `extra_data_provider` is called for every audit entry, without arguments. Its value is JSON-encoded; if it
+> returns `null`, `extra_data` is stored as `null`.
 
 ## 🎧 Option 2: LifecycleEvent Listener (Per-Entry)
 
@@ -51,7 +52,7 @@ $eventDispatcher = new EventDispatcher();
 
 $eventDispatcher->addListener(LifecycleEvent::class, function (LifecycleEvent $event): void {
     $payload = $event->getPayload();
-    $entity  = $event->getEntity();  // The audited Eloquent model
+    $entity  = $event->entity;  // The audited Eloquent model
 
     // Only enrich specific models
     if (!$entity instanceof App\Model\Order) {
@@ -103,19 +104,19 @@ $eventDispatcher->addListener(LifecycleEvent::class, function (LifecycleEvent $e
 
 ### Soft Delete Flag
 
+The provider sets it itself: the `remove` entry of a soft delete gets `"soft_delete": true` in its `extra_data`, added
+to the array returned by the `extra_data_provider` (or in place of its value when it is not an array). A listener that
+changes `extra_data` should keep it:
+
 ```php
 $eventDispatcher->addListener(LifecycleEvent::class, function (LifecycleEvent $event): void {
     $payload = $event->getPayload();
-    $entity  = $event->getEntity();
+    $extra = null === $payload['extra_data'] ? [] : json_decode($payload['extra_data'], true, 512, JSON_THROW_ON_ERROR);
 
-    if ('remove' !== $payload['type']) {
-        return;
-    }
+    $extra['request_id'] = $_SERVER['HTTP_X_REQUEST_ID'] ?? null;  // soft_delete is kept
 
-    if (method_exists($entity, 'trashed') && $entity->trashed()) {
-        $payload['extra_data'] = json_encode(['soft_delete' => true], JSON_THROW_ON_ERROR);
-        $event->setPayload($payload);
-    }
+    $payload['extra_data'] = json_encode($extra, JSON_THROW_ON_ERROR);
+    $event->setPayload($payload);
 });
 ```
 
@@ -142,10 +143,9 @@ $eventDispatcher->addListener(LifecycleEvent::class, function (LifecycleEvent $e
 $entries = $reader->createQuery(App\Model\Order::class)->execute();
 
 foreach ($entries as $entry) {
-    $extra = $entry->getExtraData(); // raw JSON string or null
+    $data = $entry->extraData; // already decoded: array or null
 
-    if (null !== $extra) {
-        $data = json_decode($extra, true);
+    if (null !== $data) {
         echo 'Status: '        . ($data['status'] ?? '-') . "\n";
         echo 'Total Amount: '  . ($data['total_amount'] ?? '-') . "\n";
     }

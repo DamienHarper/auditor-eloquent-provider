@@ -125,7 +125,9 @@ final class QueryTest extends TestCase
         $supported = $this->newQuery()->getSupportedFilters();
         $this->assertContains(Query::TYPE, $supported);
         $this->assertContains(Query::OBJECT_ID, $supported);
-        $this->assertContains(Query::TRANSACTION_HASH, $supported);
+        $this->assertContains(Query::TRANSACTION_ID, $supported);
+        $this->assertContains(Query::LEGACY_TRANSACTION_HASH, $supported);
+        $this->assertContains(Query::ROOT, $supported);
         $this->assertContains(Query::USER_ID, $supported);
         $this->assertContains(Query::CREATED_AT, $supported);
         $this->assertContains(Query::ID, $supported);

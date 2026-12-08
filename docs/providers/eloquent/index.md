@@ -29,21 +29,21 @@ The provider hooks into Eloquent's event system to automatically detect:
 
 For each audited model, a corresponding audit table is created:
 
-| Column                | Type          | Description                                    |
-|-----------------------|---------------|------------------------------------------------|
-| `id`                  | `bigint`      | Auto-increment primary key                     |
-| `type`                | `string(10)`  | Action type (insert/update/remove/associate/dissociate) |
-| `object_id`           | `string(255)` | ID of the audited model                        |
-| `discriminator`       | `string(255)` | Model class (reserved for future use)          |
-| `transaction_hash`    | `string(40)`  | Hash grouping related changes                  |
-| `diffs`               | `json`        | The actual changes (JSON)                      |
-| `extra_data`          | `json`        | Custom extra data (populated via listener)     |
-| `blame_id`            | `string(255)` | User identifier                                |
-| `blame_user`          | `string(255)` | Username                                       |
-| `blame_user_fqdn`     | `string(255)` | User class name                                |
-| `blame_user_firewall` | `string(100)` | Context/firewall name                          |
-| `ip`                  | `string(45)`  | Client IP address                              |
-| `created_at`          | `datetime`    | When the audit was created                     |
+| Column           | Type          | Description                                              |
+|------------------|---------------|----------------------------------------------------------|
+| `id`             | `bigint`      | Auto-increment primary key                               |
+| `schema_version` | `smallint`    | Audit format: `2` (current), `1` for legacy entries      |
+| `type`           | `string(11)`  | Action type (insert/update/remove/associate/dissociate)  |
+| `object_id`      | `string(255)` | ID of the audited model                                  |
+| `discriminator`  | `string(255)` | Model class (reserved for future use)                    |
+| `transaction_id` | `char(26)`    | ULID grouping the changes of a database transaction      |
+| `diffs`          | `json`        | The changes: `source` and `changes`                      |
+| `extra_data`     | `json`        | Custom extra data                                        |
+| `blame_id`       | `string(255)` | User identifier                                          |
+| `blame`          | `json`        | Username, user class, firewall, IP, impersonator, `via`  |
+| `created_at`     | `datetime(6)` | When the audit was created                               |
+
+See [Schema Management](schema.md) for the details and the audit root index.
 
 ### Action Types
 

@@ -121,19 +121,56 @@ final class ReaderTest extends TestCase
         }
     }
 
-    public function testGetAuditsByTransactionHashReturnsGroupedEntries(): void
+    public function testLegacyColumnIsLookedUpOncePerTable(): void
     {
-        // Get a known transaction hash from an author insert
+        $reader = $this->reader();
+        $connection = $this->getDefaultConnection();
+        $count = static function (callable $read) use ($connection): int {
+            $connection->flushQueryLog();
+            $connection->enableQueryLog();
+            $read();
+            $connection->disableQueryLog();
+
+            return \count($connection->getQueryLog());
+        };
+
+        $first = $count(static fn (): array => $reader->getAuditsByTransactionId('01JHZ5V9Q4G6Y6W2M3N4P5Q6R7'));
+        $second = $count(static fn (): array => $reader->getAuditsByTransactionId('01JHZ5V9Q4G6Y6W2M3N4P5Q6R7'));
+
+        // one select per audit table, and no more schema lookups
+        $this->assertCount($second, $this->provider->getConfiguration()->getEntities());
+        $this->assertGreaterThan($second, $first);
+    }
+
+    public function testGetAuditsByTransactionIdReturnsGroupedEntries(): void
+    {
+        // Get a known transaction id from an author insert
         $insertEntries = $this->reader()->createQuery(Author::class, ['type' => TransactionType::INSERT, 'page_size' => null])->execute();
         $this->assertNotEmpty($insertEntries);
 
-        $hash = $insertEntries[0]->transactionHash;
-        $results = $this->reader()->getAuditsByTransactionHash($hash);
+        $transactionId = $insertEntries[0]->transactionId;
+        $this->assertIsString($transactionId);
+        $results = $this->reader()->getAuditsByTransactionId($transactionId);
 
-        // Transaction 1 includes authors, posts, comments, tags — all in the same transaction hash
+        // Transaction 1 includes authors, posts, comments, tags — all in the same transaction
         $this->assertNotEmpty($results);
-        // At least one entity class should have entries
-        $this->assertGreaterThan(0, array_sum(array_map(count(...), $results)));
+        $this->assertArrayHasKey(Author::class, $results);
+        $this->assertArrayHasKey(Post::class, $results);
+        foreach ($results as $entity => $entries) {
+            foreach ($entries as $entry) {
+                $this->assertSame($transactionId, $entry->transactionId);
+                $this->assertSame($entity, $entry->entity);
+            }
+        }
+    }
+
+    public function testCreateQueryFiltersByTransactionId(): void
+    {
+        $insertEntries = $this->reader()->createQuery(Author::class, ['type' => TransactionType::INSERT, 'page_size' => null])->execute();
+        $transactionId = $insertEntries[0]->transactionId;
+
+        $entries = $this->reader()->createQuery(Author::class, ['transaction_id' => $transactionId, 'page_size' => null])->execute();
+        $this->assertCount(3, $entries);
     }
 
     public function testBlameInfoIsPopulated(): void
