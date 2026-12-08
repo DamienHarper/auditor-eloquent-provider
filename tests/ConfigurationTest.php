@@ -4,11 +4,14 @@ declare(strict_types=1);
 
 namespace DH\Auditor\Provider\Eloquent\Tests;
 
+use DH\Auditor\Exception\InvalidArgumentException;
 use DH\Auditor\Provider\Eloquent\Configuration;
+use DH\Auditor\Provider\Eloquent\Persistence\Reader\Reader;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Author;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Post;
 use DH\Auditor\Provider\Eloquent\Tests\Traits\Schema\BlogSchemaSetupTrait;
 use PHPUnit\Framework\Attributes\Small;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -76,6 +79,50 @@ final class ConfigurationTest extends TestCase
     {
         $config = new Configuration(['viewer' => ['page_size' => 25]]);
         $this->assertSame(25, $config->getViewerPageSize());
+    }
+
+    public function testViewerOption(): void
+    {
+        $this->assertTrue(new Configuration(['viewer' => true])->isViewerEnabled());
+        $this->assertFalse(new Configuration(['viewer' => false])->isViewerEnabled());
+        $this->assertTrue(new Configuration(['viewer' => ['enabled' => true]])->isViewerEnabled());
+        $this->assertFalse(new Configuration(['viewer' => ['enabled' => false, 'page_size' => 25]])->isViewerEnabled());
+        $this->assertFalse(new Configuration(['viewer' => ['page_size' => 25]])->isViewerEnabled(), 'An array without "enabled" disables the viewer.');
+        $this->assertFalse(new Configuration(['viewer' => []])->isViewerEnabled());
+        $this->assertFalse(new Configuration(['viewer' => ['enabled' => '1']])->isViewerEnabled(), 'A non-boolean "enabled" disables the viewer.');
+    }
+
+    public function testViewerPageSizeFromConfig(): void
+    {
+        $this->assertSame(Reader::PAGE_SIZE, new Configuration(['viewer' => true])->getViewerPageSize());
+        $this->assertSame(Reader::PAGE_SIZE, new Configuration(['viewer' => ['page_size' => '25']])->getViewerPageSize(), 'A non-integer page size falls back to the default.');
+        $this->assertSame(25, new Configuration(['viewer' => ['page_size' => 25]])->getViewerPageSize());
+        $this->assertSame(1, new Configuration(['viewer' => ['page_size' => 1]])->getViewerPageSize());
+    }
+
+    #[TestWith([0])]
+    #[TestWith([-25])]
+    #[TestWith([PHP_INT_MIN])]
+    public function testViewerPageSizeMustBeAtLeastOne(int $pageSize): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage(\sprintf('The viewer page size must be at least 1, %d given.', $pageSize));
+
+        new Configuration(['viewer' => ['page_size' => $pageSize]]);
+    }
+
+    #[TestWith([0])]
+    #[TestWith([-10])]
+    public function testSetViewerPageSizeMustBeAtLeastOne(int $pageSize): void
+    {
+        $config = new Configuration([]);
+        $config->setViewerPageSize(10);
+        $this->assertSame(10, $config->getViewerPageSize());
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage(\sprintf('The viewer page size must be at least 1, %d given.', $pageSize));
+
+        $config->setViewerPageSize($pageSize);
     }
 
     public function testStorageMapper(): void

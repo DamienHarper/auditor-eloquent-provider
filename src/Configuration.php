@@ -7,6 +7,7 @@ namespace DH\Auditor\Provider\Eloquent;
 use DH\Auditor\Exception\InvalidArgumentException;
 use DH\Auditor\Masking\MaskStrategy;
 use DH\Auditor\Provider\ConfigurationInterface;
+use DH\Auditor\Provider\Eloquent\Persistence\Reader\Reader;
 use Illuminate\Database\Eloquent\Model;
 use Symfony\Component\OptionsResolver\OptionsResolver;
 
@@ -59,12 +60,34 @@ final class Configuration implements ConfigurationInterface
             }
         }
 
-        $this->isViewerEnabled = (bool) $config['viewer'];
-        $this->viewerPageSize = \is_array($config['viewer']) && isset($config['viewer']['page_size'])
-            ? (int) abs($config['viewer']['page_size'])
-            : 50;
+        $this->isViewerEnabled = self::isViewerEnabledInConfig($config['viewer']);
+        $this->viewerPageSize = self::getViewerPageSizeFromConfig($config['viewer']);
         $this->storageMapper = $config['storage_mapper'];
         $this->maskSecret = $config['mask_secret'];
+    }
+
+    public static function isViewerEnabledInConfig(mixed $config): bool
+    {
+        if (\is_array($config)) {
+            if (!\array_key_exists('enabled', $config) || !\is_bool($config['enabled'])) {
+                return false;
+            }
+
+            return $config['enabled'];
+        }
+
+        // "viewer" is disabled by default
+        return \is_bool($config) && $config;
+    }
+
+    /**
+     * @throws InvalidArgumentException when the page size is below 1
+     */
+    public static function getViewerPageSizeFromConfig(mixed $config): int
+    {
+        $pageSize = \is_array($config) ? $config['page_size'] ?? null : $config;
+
+        return \is_int($pageSize) ? self::checkViewerPageSize($pageSize) : Reader::PAGE_SIZE;
     }
 
     /**
@@ -99,9 +122,12 @@ final class Configuration implements ConfigurationInterface
         return $this->isViewerEnabled;
     }
 
+    /**
+     * @throws InvalidArgumentException when the page size is below 1
+     */
     public function setViewerPageSize(int $pageSize): self
     {
-        $this->viewerPageSize = abs($pageSize);
+        $this->viewerPageSize = self::checkViewerPageSize($pageSize);
 
         return $this;
     }
@@ -349,5 +375,17 @@ final class Configuration implements ConfigurationInterface
                 }
             }
         }
+    }
+
+    /**
+     * @throws InvalidArgumentException when the page size is below 1
+     */
+    private static function checkViewerPageSize(int $pageSize): int
+    {
+        if ($pageSize < 1) {
+            throw new InvalidArgumentException(\sprintf('The viewer page size must be at least 1, %d given.', $pageSize));
+        }
+
+        return $pageSize;
     }
 }
