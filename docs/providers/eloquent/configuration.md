@@ -151,6 +151,13 @@ $configuration = new Configuration([
 ]);
 ```
 
+In the array form, the viewer is enabled only when `enabled` is the boolean `true`: a missing or non-boolean
+`enabled` (such as the string `'1'` read from an environment variable) disables it, as in the Doctrine provider.
+Cast environment values before passing them (`(bool) env('AUDITOR_VIEWER_ENABLED', false)` in a Laravel config file).
+
+`page_size` must be an integer: another type falls back to the default (50), a negative value counts as its
+absolute value, and `0` throws an `InvalidArgumentException` (`DH\Auditor\Exception`), like `setViewerPageSize(0)`.
+
 ## 🗄️ Storage Mapper
 
 When using multiple storage connections, the storage mapper determines where to store audits for each model.

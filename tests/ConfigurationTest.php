@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace DH\Auditor\Provider\Eloquent\Tests;
 
+use DH\Auditor\Exception\InvalidArgumentException;
 use DH\Auditor\Provider\Eloquent\Configuration;
+use DH\Auditor\Provider\Eloquent\Persistence\Reader\Reader;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Author;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Post;
 use DH\Auditor\Provider\Eloquent\Tests\Traits\Schema\BlogSchemaSetupTrait;
@@ -76,6 +78,44 @@ final class ConfigurationTest extends TestCase
     {
         $config = new Configuration(['viewer' => ['page_size' => 25]]);
         $this->assertSame(25, $config->getViewerPageSize());
+    }
+
+    public function testViewerOption(): void
+    {
+        $this->assertTrue(new Configuration(['viewer' => true])->isViewerEnabled());
+        $this->assertFalse(new Configuration(['viewer' => false])->isViewerEnabled());
+        $this->assertTrue(new Configuration(['viewer' => ['enabled' => true]])->isViewerEnabled());
+        $this->assertFalse(new Configuration(['viewer' => ['enabled' => false, 'page_size' => 25]])->isViewerEnabled());
+        $this->assertFalse(new Configuration(['viewer' => ['page_size' => 25]])->isViewerEnabled(), 'An array without "enabled" disables the viewer.');
+        $this->assertFalse(new Configuration(['viewer' => []])->isViewerEnabled());
+        $this->assertFalse(new Configuration(['viewer' => ['enabled' => '1']])->isViewerEnabled(), 'A non-boolean "enabled" disables the viewer.');
+    }
+
+    public function testViewerPageSizeFromConfig(): void
+    {
+        $this->assertSame(Reader::PAGE_SIZE, new Configuration(['viewer' => true])->getViewerPageSize());
+        $this->assertSame(Reader::PAGE_SIZE, new Configuration(['viewer' => ['page_size' => '25']])->getViewerPageSize(), 'A non-integer page size falls back to the default.');
+        $this->assertSame(25, new Configuration(['viewer' => ['page_size' => -25]])->getViewerPageSize());
+    }
+
+    public function testViewerPageSizeMustNotBeZero(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('The viewer page size must not be 0.');
+
+        new Configuration(['viewer' => ['page_size' => 0]]);
+    }
+
+    public function testSetViewerPageSizeMustNotBeZero(): void
+    {
+        $config = new Configuration([]);
+        $config->setViewerPageSize(-10);
+        $this->assertSame(10, $config->getViewerPageSize());
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('The viewer page size must not be 0.');
+
+        $config->setViewerPageSize(0);
     }
 
     public function testStorageMapper(): void

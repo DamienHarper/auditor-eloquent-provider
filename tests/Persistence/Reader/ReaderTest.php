@@ -15,6 +15,7 @@ use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Post;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Tag;
 use DH\Auditor\Provider\Eloquent\Tests\Traits\Schema\BlogSchemaSetupTrait;
 use PHPUnit\Framework\Attributes\Small;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -195,6 +196,18 @@ final class ReaderTest extends TestCase
         $this->assertArrayHasKey('currentPage', $page);
         $this->assertSame(1, $page['currentPage']);
         $this->assertGreaterThan(0, $page['numResults']);
+    }
+
+    #[TestWith([0])]
+    #[TestWith([-5])]
+    public function testPaginateRefusesANonPositivePageSize(int $pageSize): void
+    {
+        $query = $this->reader()->createQuery(Post::class);
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage(\sprintf('The page size must be a positive integer, %d given.', $pageSize));
+
+        $this->reader()->paginate($query, 1, $pageSize);
     }
 
     public function testRoleCheckerDeniesAccess(): void

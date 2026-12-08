@@ -187,6 +187,11 @@ final class Reader
     public function paginate(Query $query, int $page = 1, ?int $pageSize = null): array
     {
         $pageSize ??= $this->provider->getConfiguration()->getViewerPageSize();
+
+        if ($pageSize < 1) {
+            throw new InvalidArgumentException(\sprintf('The page size must be a positive integer, %d given.', $pageSize));
+        }
+
         $numResults = $query->count();
         $currentPage = max(1, $page);
         $hasPreviousPage = $currentPage > 1;
