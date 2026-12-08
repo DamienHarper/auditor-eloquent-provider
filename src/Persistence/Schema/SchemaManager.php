@@ -7,7 +7,9 @@ namespace DH\Auditor\Provider\Eloquent\Persistence\Schema;
 use DH\Auditor\Provider\Eloquent\Configuration;
 use DH\Auditor\Provider\Eloquent\EloquentProvider;
 use DH\Auditor\Provider\Eloquent\Service\StorageService;
+use Illuminate\Database\Connection;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\MySqlConnection;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Database\Schema\ColumnDefinition;
 
@@ -34,6 +36,11 @@ final readonly class SchemaManager
         'blame' => ['type' => 'json', 'nullable' => true],
         'created_at' => ['type' => 'dateTime', 'precision' => 6],
     ];
+
+    /**
+     * JSON columns stored compressed on MariaDB with the "compression" option.
+     */
+    private const array COMPRESSIBLE_COLUMNS = ['diffs', 'extra_data'];
 
     public function __construct(private EloquentProvider $provider) {}
 
@@ -93,6 +100,12 @@ final readonly class SchemaManager
             $table->index(['object_id', 'type'], 'object_id_type_'.$suffix.'_idx');
             $table->index(['blame_id', 'created_at'], 'blame_id_created_at_'.$suffix.'_idx');
         });
+
+        /** @var Configuration $configuration */
+        $configuration = $this->provider->getConfiguration();
+        if ($configuration->isCompressionEnabled()) {
+            $this->syncCompression($auditTableName, $storageService->getConnection());
+        }
     }
 
     /**
@@ -113,6 +126,8 @@ final readonly class SchemaManager
 
         $missing = array_diff_key(self::COLUMNS, $existing, ['id' => true]);
         if ([] === $missing) {
+            $this->syncCompression($auditTableName, $connection);
+
             return;
         }
 
@@ -142,6 +157,8 @@ final readonly class SchemaManager
                 $table->index('transaction_id', 'transaction_id_'.md5($auditTableName).'_idx');
             });
         }
+
+        $this->syncCompression($auditTableName, $connection);
     }
 
     /**
@@ -186,6 +203,47 @@ final readonly class SchemaManager
                     ? new $entity()->getTable()
                     : mb_strtolower(class_basename($entity)).'s'
             );
+    }
+
+    /**
+     * Compresses (or decompresses) the compressible columns of an audit table whose compression does not match the
+     * "compression" option. MariaDB only: other platforms have no column compression. Altering a column rewrites the
+     * table, which (de)compresses the existing entries.
+     */
+    private function syncCompression(string $auditTableName, Connection $connection): void
+    {
+        if (!$connection instanceof MySqlConnection || !$connection->isMaria()) {
+            return;
+        }
+
+        /** @var Configuration $configuration */
+        $configuration = $this->provider->getConfiguration();
+        $enabled = $configuration->isCompressionEnabled();
+
+        $compressed = [];
+        $rows = $connection->select(
+            "SELECT COLUMN_NAME AS name FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_TYPE LIKE '%COMPRESSED%'",
+            [$connection->getTablePrefix().$auditTableName],
+        );
+        foreach ($rows as $row) {
+            $name = ((array) $row)['name'] ?? null;
+            if (\is_string($name)) {
+                $compressed[mb_strtolower($name)] = true;
+            }
+        }
+
+        $grammar = $connection->getQueryGrammar();
+        $modifications = [];
+        foreach (self::COMPRESSIBLE_COLUMNS as $column) {
+            if ($enabled !== isset($compressed[$column])) {
+                // the COMPRESSED attribute directly follows the type; MariaDB adds the JSON_VALID() check itself
+                $modifications[] = 'MODIFY '.$grammar->wrap($column).' JSON'.($enabled ? ' COMPRESSED' : '').' NULL DEFAULT NULL';
+            }
+        }
+
+        if ([] !== $modifications) {
+            $connection->statement('ALTER TABLE '.$grammar->wrapTable($auditTableName).' '.implode(', ', $modifications));
+        }
     }
 
     /**

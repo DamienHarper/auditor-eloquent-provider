@@ -211,6 +211,8 @@ When you add `#[Auditable]` to a new model and add it to the configuration:
 
 - Native `JSON` column type is used for `diffs`, `extra_data` and `blame`
 - InnoDB engine is recommended for transactional integrity
+- On MariaDB, the [`compression`](configuration.md#-compression) option stores `diffs` and `extra_data` as compressed
+  columns (`JSON COMPRESSED`); MySQL has no column compression
 
 ### PostgreSQL
 
@@ -228,6 +230,8 @@ When you add `#[Auditable]` to a new model and add it to the configuration:
 2. **JSON storage** - Use native JSON types (MySQL, PostgreSQL) for the best query performance on `diffs`
 3. **Archiving** - Implement a periodic cleanup or archiving strategy for high-volume applications
 4. **Separate database** - Consider storing audits in a dedicated database to avoid impacting your application's performance
+5. **Batch INSERT** - The [`batch_size`](configuration.md#-batch-insert) option writes the entries of a transaction with
+   multi-row `INSERT` statements
 
 ---
 

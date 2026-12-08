@@ -10,6 +10,7 @@ use DH\Auditor\Provider\Eloquent\EloquentProvider;
 use DH\Auditor\Provider\Eloquent\Model\PivotTarget;
 use DH\Auditor\Provider\Eloquent\Model\RootReference;
 use DH\Auditor\Provider\Eloquent\Model\Transaction;
+use DH\Auditor\Provider\Eloquent\Persistence\AuditInsertBuffer;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Database\Connection;
 use Illuminate\Database\Eloquent\Model;
@@ -347,7 +348,7 @@ final class EloquentSubscriber implements ResetInterface
         unset($this->transactions[$connectionName]);
 
         try {
-            $this->provider->getTransactionManager()->process($transaction);
+            $this->process($transaction);
         } catch (\Throwable $throwable) {
             // Connection::transaction() does not roll back when the commit fails: it only lowers its level
             try {
@@ -453,14 +454,46 @@ final class EloquentSubscriber implements ResetInterface
         }
     }
 
+    /**
+     * Turns the changes of a transaction into audit entries and writes them. With a positive `batch_size`, the entries
+     * are buffered and written with multi-row INSERT statements once every change is processed (or as soon as
+     * `batch_size` entries are buffered); a failure to buffer or write them is thrown.
+     */
+    private function process(Transaction $transaction): void
+    {
+        $configuration = $this->provider->getConfiguration();
+        \assert($configuration instanceof Configuration);
+        $batchSize = $configuration->getBatchSize();
+        if ($batchSize < 1) {
+            $this->provider->getTransactionManager()->process($transaction);
+
+            return;
+        }
+
+        $buffer = new AuditInsertBuffer($batchSize);
+        $previous = $this->provider->useInsertBuffer($buffer);
+
+        try {
+            $this->provider->getTransactionManager()->process($transaction);
+            $buffer->flush();
+        } catch (\Throwable $throwable) {
+            $buffer->discard();
+
+            throw $throwable;
+        } finally {
+            $this->provider->useInsertBuffer($previous);
+        }
+    }
+
     private function maybeFlush(Connection $connection): void
     {
         // If not inside an explicit transaction, flush immediately (auto-commit mode)
         if (0 === $connection->transactionLevel()) {
             $connectionName = $connection->getName();
             if (isset($this->transactions[$connectionName])) {
-                $this->provider->getTransactionManager()->process($this->transactions[$connectionName]);
+                $transaction = $this->transactions[$connectionName];
                 unset($this->transactions[$connectionName]);
+                $this->process($transaction);
             }
         }
     }
