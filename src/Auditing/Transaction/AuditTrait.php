@@ -8,6 +8,8 @@ use DH\Auditor\Masking\Masker;
 use DH\Auditor\Masking\MaskStrategy;
 use DH\Auditor\Provider\Eloquent\Configuration;
 use DH\Auditor\User\UserInterface;
+use Illuminate\Database\Eloquent\Casts\AsArrayObject;
+use Illuminate\Database\Eloquent\Casts\AsCollection;
 use Illuminate\Database\Eloquent\Model;
 
 trait AuditTrait
@@ -21,7 +23,8 @@ trait AuditTrait
      * Returns a summary of the model, written in the "source" (and "target") block of the diffs.
      *
      * The key of the model is written under the name of its key column ("pkName" names it when it is not "id"). The
-     * label is the string representation of the model when its class defines __toString(), Class#key otherwise.
+     * label is the one of the "entity_label_resolver", or else the string representation of the model when its class
+     * defines __toString(), or else Class#key.
      *
      * @param array<string, mixed> $extra
      *
@@ -32,8 +35,8 @@ trait AuditTrait
         $key = $knownId ?? $model->getKey();
         $keyName = $model->getKeyName();
 
-        $label = null;
-        if ($this->hasOwnToString($model)) {
+        $label = $this->resolveEntityLabel($model);
+        if (null === $label && $this->hasOwnToString($model)) {
             try {
                 $label = (string) $model;
             } catch (\Throwable) {
@@ -56,6 +59,23 @@ trait AuditTrait
     }
 
     /**
+     * Label of a model given by the "entity_label_resolver", null without resolver or when it has no label for it.
+     */
+    private function resolveEntityLabel(Model $model): ?string
+    {
+        $configuration = $this->provider->getConfiguration();
+        \assert($configuration instanceof Configuration);
+        $resolver = $configuration->getEntityLabelResolver();
+        if (null === $resolver) {
+            return null;
+        }
+
+        $label = $resolver($model);
+
+        return \is_string($label) || $label instanceof \Stringable ? (string) $label : null;
+    }
+
+    /**
      * Tells whether the class of the model has its own __toString() method: the one of Model returns the JSON of the
      * attributes, which would write every value (masked ones included) in the label.
      */
@@ -75,17 +95,25 @@ trait AuditTrait
      * ]
      *
      * Both "old" and "new" are always present. Fields that are not audited (see columnFilter()), and fields whose old
-     * and new values are both null or identical, are left out. The values of a #[Mask] field are compared before being masked.
+     * and new values are both null or identical, are left out. The values of a #[Mask] field are compared before being
+     * masked. The values of a #[DiffLabel] field (not masked) are written as ['value' => ..., 'label' => ...] when its
+     * resolver gives a label.
+     *
+     * A field cast to JSON (array, json, object, collection, AsArrayObject, AsCollection), not masked, whose old and
+     * new values are JSON objects or arrays (or null), is recorded as a deep diff: only the keys that changed, each
+     * with its "old" and/or "new" value, nested like the value. A deep diff shaped like a field diff (a JSON object
+     * whose own keys are "old"/"new") is told apart by "deep_diffs", which lists the fields recorded as deep diffs.
      *
      * @param array<string, array{0: mixed, 1: mixed}> $changeset field => [old value, new value]
      *
-     * @return array{source: array<string, mixed>, changes: array<string, array{new: mixed, old: mixed}>}
+     * @return array{source: array<string, mixed>, changes: array<string, array<array-key, mixed>>, deep_diffs?: list<string>}
      */
     private function diff(Model $model, array $changeset): array
     {
         $config = $this->entityConfig($model::class);
         [$ignoredColumns, $auditedColumns] = $this->columnFilter($model, $config);
         $changes = [];
+        $deepDiffs = [];
 
         foreach ($changeset as $field => [$old, $new]) {
             if (!self::isAuditedColumn($field, $ignoredColumns, $auditedColumns)) {
@@ -103,15 +131,167 @@ trait AuditTrait
                 continue;
             }
 
-            $changes[$field] = isset($config['masks'][$field])
-                ? ['new' => $this->mask($config['masks'][$field], $n), 'old' => $this->mask($config['masks'][$field], $o)]
-                : ['new' => $n, 'old' => $o];
+            if (isset($config['masks'][$field])) {
+                // the values are compared before being masked: two values hidden as "***" still differ
+                $changes[$field] = ['new' => $this->mask($config['masks'][$field], $n), 'old' => $this->mask($config['masks'][$field], $o)];
+
+                continue;
+            }
+
+            if (self::isJsonCast($model, $field)) {
+                $decodedOld = self::decodeJson($o);
+                $decodedNew = self::decodeJson($n);
+                if (false !== $decodedOld && false !== $decodedNew) {
+                    $deep = $this->deepDiff($decodedOld, $decodedNew);
+                    // the same JSON written differently (spaces, escaping) is not a change
+                    if ([] !== $deep) {
+                        $changes[$field] = $deep;
+                        $deepDiffs[] = $field;
+                    }
+
+                    continue;
+                }
+            }
+
+            $changes[$field] = ['new' => $this->labelled($config['diff_label_resolvers'], $field, $n), 'old' => $this->labelled($config['diff_label_resolvers'], $field, $o)];
         }
 
-        return [
+        $diff = [
             'source' => $this->summarize($model),
             'changes' => $changes,
         ];
+
+        if ([] !== $deepDiffs) {
+            $diff['deep_diffs'] = $deepDiffs;
+        }
+
+        return $diff;
+    }
+
+    /**
+     * Returns the value with its label (['value' => ..., 'label' => ...]) when the field has a #[DiffLabel] resolver,
+     * found in the locator of the provider, that gives one; the value itself otherwise.
+     *
+     * @param array<string, string> $resolvers resolver FQCN by field
+     */
+    private function labelled(array $resolvers, string $field, mixed $value): mixed
+    {
+        if (null === $value || !isset($resolvers[$field])) {
+            return $value;
+        }
+
+        $locator = $this->provider->getDiffLabelResolverLocator();
+        if (null === $locator || !$locator->has($resolvers[$field])) {
+            return $value;
+        }
+
+        $resolver = $locator->get($resolvers[$field]);
+        if (!\is_callable($resolver)) {
+            return $value;
+        }
+
+        $label = $resolver($value);
+
+        return null === $label ? $value : ['value' => $value, 'label' => $label];
+    }
+
+    /**
+     * Tells whether a field of the model is cast to JSON (an array, an object or a collection), encrypted casts aside.
+     */
+    private static function isJsonCast(Model $model, string $field): bool
+    {
+        $cast = $model->getCasts()[$field] ?? null;
+        if (!\is_string($cast)) {
+            return false;
+        }
+
+        $type = explode(':', $cast, 2)[0];
+
+        return \in_array(mb_strtolower($type), ['array', 'json', 'object', 'collection'], true)
+            || \in_array($type, [AsArrayObject::class, AsCollection::class], true);
+    }
+
+    /**
+     * Decodes a value written by a JSON cast: an array (null for null), or false when it is not a JSON object or array.
+     *
+     * @return null|array<array-key, mixed>|false
+     */
+    private static function decodeJson(mixed $value): array|false|null
+    {
+        if (null === $value) {
+            return null;
+        }
+
+        if (!\is_string($value)) {
+            return false;
+        }
+
+        try {
+            $decoded = json_decode($value, true, 512, JSON_THROW_ON_ERROR);
+        } catch (\JsonException) {
+            return false;
+        }
+
+        return \is_array($decoded) ? $decoded : false;
+    }
+
+    /**
+     * Deep diff of two JSON values: the keys that changed, with their "old" and/or "new" value, nested like the values.
+     *
+     * @param null|array<array-key, mixed> $old
+     * @param null|array<array-key, mixed> $new
+     *
+     * @return array<array-key, mixed>
+     */
+    private function deepDiff(?array $old, ?array $new): array
+    {
+        $diff = [];
+
+        if (null !== $old && null !== $new) {
+            foreach ($old as $key => $value) {
+                if (!\array_key_exists($key, $new)) {
+                    // the key was removed
+                    $diff[$key] = \is_array($value) ? $this->formatArray($value, 'old') : ['old' => $value];
+                } elseif (\is_array($value) && \is_array($new[$key])) {
+                    $recursiveDiff = $this->deepDiff($value, $new[$key]);
+                    if ([] !== $recursiveDiff) {
+                        $diff[$key] = $recursiveDiff;
+                    }
+                } elseif ($new[$key] !== $value) {
+                    $diff[$key] = ['new' => $new[$key], 'old' => $value];
+                }
+            }
+        } elseif (null !== $old) {
+            // the whole value was removed
+            return $this->formatArray($old, 'old');
+        }
+
+        if (null !== $new) {
+            foreach ($new as $key => $value) {
+                if (!\array_key_exists($key, $old ?? [])) {
+                    // the key was added
+                    $diff[$key] = \is_array($value) ? $this->formatArray($value, 'new') : ['new' => $value];
+                }
+            }
+        }
+
+        return $diff;
+    }
+
+    /**
+     * @param array<array-key, mixed> $array
+     *
+     * @return array<array-key, mixed>
+     */
+    private function formatArray(array $array, string $prefix): array
+    {
+        $result = [];
+
+        foreach ($array as $key => $value) {
+            $result[$key] = \is_array($value) ? $this->formatArray($value, $prefix) : [$prefix => $value];
+        }
+
+        return $result;
     }
 
     /**
@@ -154,7 +334,7 @@ trait AuditTrait
      * "ignored_columns_resolver") and, when "audited_columns" is set for its entity class, is listed there: an ignored
      * attribute is never audited, even when it is allowlisted.
      *
-     * @param array{ignored_columns: array<string, true>, audited_columns: null|array<string, true>, masks: array<string, MaskStrategy>} $entityConfig the entityConfig() of the class of $model
+     * @param array{ignored_columns: array<string, true>, audited_columns: null|array<string, true>, masks: array<string, MaskStrategy>, diff_label_resolvers: array<string, string>} $entityConfig the entityConfig() of the class of $model
      *
      * @return array{array<string, true>, null|array<string, true>}
      */
@@ -208,7 +388,7 @@ trait AuditTrait
      * of audited columns (as keys, null when not set) and the strategies of its #[Mask] fields. It is read for every
      * entry: the entities can be reconfigured at runtime.
      *
-     * @return array{ignored_columns: array<string, true>, audited_columns: null|array<string, true>, masks: array<string, MaskStrategy>}
+     * @return array{ignored_columns: array<string, true>, audited_columns: null|array<string, true>, masks: array<string, MaskStrategy>, diff_label_resolvers: array<string, string>}
      */
     private function entityConfig(string $class): array
     {
@@ -217,11 +397,13 @@ trait AuditTrait
         $entity = $configuration->getEntities()[$class] ?? [];
         $entityIgnored = \is_array($entity) ? $entity['ignored_columns'] ?? [] : [];
         $audited = \is_array($entity) ? $entity['audited_columns'] ?? null : null;
+        $resolvers = \is_array($entity) ? $entity['diff_label_resolvers'] ?? [] : [];
 
         return [
             'ignored_columns' => self::columnSet([...$configuration->getIgnoredColumns(), ...(\is_array($entityIgnored) ? $entityIgnored : [])]),
             'audited_columns' => \is_array($audited) ? self::columnSet($audited) : null,
             'masks' => $configuration->getMasks($class),
+            'diff_label_resolvers' => \is_array($resolvers) ? array_filter($resolvers, static fn (mixed $resolver, int|string $field): bool => \is_string($field) && \is_string($resolver), ARRAY_FILTER_USE_BOTH) : [],
         ];
     }
 

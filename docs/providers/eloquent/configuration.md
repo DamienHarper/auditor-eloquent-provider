@@ -22,6 +22,7 @@ $configuration = new Configuration([
     'full_snapshot_on_remove' => false,
     'skip_disabled_entities' => false,
     'ignored_columns_resolver' => null,
+    'entity_label_resolver' => null,
 ]);
 ```
 
@@ -39,6 +40,7 @@ $configuration = new Configuration([
 | `full_snapshot_on_remove` | `bool`   | `false`    | Record every audited attribute of a removed model (see below) |
 | `skip_disabled_entities` | `bool`    | `false`    | No audit table for models disabled by their configuration (see below) |
 | `ignored_columns_resolver` | `callable\|null` | `null` | Returns the attributes to ignore for a given model (see below) |
+| `entity_label_resolver` | `callable\|null` | `null` | Builds the label of a model written in the diffs (see below) |
 
 ## 📛 Table Naming
 
@@ -212,6 +214,7 @@ $configuration = new Configuration([
 | `roles`           | `array`    | `null`  | View permissions (`['view' => ['ROLE_X']]`)  |
 | `masks`           | `array`    | `[]`    | Masked fields, `field => 'hidden'\|'keyed_hash'` (see [`#[Mask]`](attributes.md#-mask)) |
 | `roots`           | `array`    | `[]`    | Audit root paths, such as `['post', 'post.author']` (see [`#[AuditRoot]`](attributes.md#-auditroot)) |
+| `diff_label_resolvers` | `array` | `[]`  | Label resolvers, `field => resolver FQCN` (see [`#[DiffLabel]`](attributes.md#-difflabel)) |
 
 ## 👁️ Viewer Configuration
 
@@ -243,6 +246,56 @@ Cast environment values before passing them (`(bool) env('AUDITOR_VIEWER_ENABLED
 
 `page_size` must be an integer: another type falls back to the default (50), and a value below 1 throws an
 `InvalidArgumentException` (`DH\Auditor\Exception`), as does `setViewerPageSize()` or `Reader::paginate()` with one.
+
+## 🏷️ Model Labels
+
+`entity_label_resolver` is a callable (see `DH\Auditor\Contract\EntityLabelResolverInterface`) that builds the label
+of a model written in the `source` and `target` blocks of the diffs:
+
+```php
+use Illuminate\Database\Eloquent\Model;
+
+$configuration = new Configuration([
+    'entity_label_resolver' => static fn (Model $model): ?string => $model instanceof App\Models\Invoice
+        ? 'Invoice '.$model->number
+        : null,
+]);
+
+// or later (null removes it)
+$configuration->setEntityLabelResolver(null);
+```
+
+- Return null to keep the default label: the string representation of the model when its class defines
+  `__toString()`, otherwise `Class#key`. A `Stringable` is accepted.
+- It runs when the entries are written (at the commit, or right after the change in auto-commit mode) and must not
+  write to the audited connection: an exception it throws rolls the transaction back.
+- The target of a many-to-many entry is not loaded: its label stays `Class#key`.
+- The label is written in clear: keep masked values out of it.
+
+## 🧬 JSON Deep Diffs
+
+A field cast to JSON (`array`, `json`, `object`, `collection`, `AsArrayObject`, `AsCollection`) is recorded as a deep
+diff when its old and new values are JSON objects or arrays: only the keys that changed, each with its `old` and/or
+`new` value, nested like the value. The diff lists these fields under `deep_diffs`:
+
+```json
+{
+  "source": {"id": 1, "class": "App\\Models\\Product", "label": "App\\Models\\Product#1", "table": "products"},
+  "changes": {
+    "options": {
+      "color": {"new": "blue", "old": "red"},
+      "size": {"h": {"new": 3, "old": 2}},
+      "added": {"new": true}
+    }
+  },
+  "deep_diffs": ["options"]
+}
+```
+
+- `Entry::isDeepDiff('options')` tells a deep diff from a field diff.
+- The same JSON written differently (spaces, escaping) is not a change.
+- A masked field, an encrypted cast (`encrypted:array`, `AsEncryptedArrayObject`…) and a JSON scalar (`"text"`, `42`)
+  are recorded as field diffs, with the raw JSON as their values.
 
 ## 📸 Full Snapshot on Remove
 

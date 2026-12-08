@@ -6,17 +6,19 @@ namespace DH\Auditor\Provider\Eloquent\Auditing\Attribute;
 
 use DH\Auditor\Attribute\Auditable;
 use DH\Auditor\Attribute\AuditRoot;
+use DH\Auditor\Attribute\DiffLabel;
 use DH\Auditor\Attribute\Ignore;
 use DH\Auditor\Attribute\Mask;
 use DH\Auditor\Attribute\Security;
 use DH\Auditor\Exception\InvalidArgumentException;
 
 /**
- * Reads PHP attributes (#[Auditable], #[Ignore], #[Security], #[Mask], #[AuditRoot]) from Eloquent model classes.
+ * Reads PHP attributes (#[Auditable], #[Ignore], #[Security], #[Mask], #[DiffLabel], #[AuditRoot]) from Eloquent
+ * model classes.
  * Results are cached statically by class name to avoid repeated reflection.
  *
- * Eloquent models seldom declare a property per column: #[Ignore] and #[Mask] are read on the class (with their
- * "field" argument) as well as on the properties.
+ * Eloquent models seldom declare a property per column: #[Ignore], #[Mask] and #[DiffLabel] are read on the class
+ * (with their "field" argument) as well as on the properties.
  */
 final class AttributeLoader
 {
@@ -27,7 +29,7 @@ final class AttributeLoader
      * Load attribute-driven configuration for the given model classes.
      *
      * A class that is not configured yet is added when it declares #[Auditable]. The attributes of a configured
-     * class (#[Ignore], #[Mask], #[Security], #[AuditRoot]) are read even without #[Auditable].
+     * class (#[Ignore], #[Mask], #[DiffLabel], #[Security], #[AuditRoot]) are read even without #[Auditable].
      *
      * @param array<string>        $modelClasses
      * @param array<string, mixed> $existing     Already-configured entities to merge with
@@ -61,7 +63,8 @@ final class AttributeLoader
 
     /**
      * Merges the configuration read from the attributes with the explicit one: an explicit option wins, except that
-     * the ignored columns and the roots of both are kept, and that the masks are merged field by field.
+     * the ignored columns and the roots of both are kept, and that the masks and the diff label resolvers are merged
+     * field by field.
      *
      * @param array<string, mixed> $attributes
      * @param array<mixed>         $explicit
@@ -78,8 +81,10 @@ final class AttributeLoader
             }
         }
 
-        if (\is_array($attributes['masks'] ?? null) && \is_array($explicit['masks'] ?? null)) {
-            $merged['masks'] = array_replace($attributes['masks'], $explicit['masks']);
+        foreach (['masks', 'diff_label_resolvers'] as $option) {
+            if (\is_array($attributes[$option] ?? null) && \is_array($explicit[$option] ?? null)) {
+                $merged[$option] = array_replace($attributes[$option], $explicit[$option]);
+            }
         }
 
         return $merged;
@@ -130,6 +135,11 @@ final class AttributeLoader
         $masks = $this->collectMasks($reflection);
         if ([] !== $masks) {
             $config['masks'] = $masks;
+        }
+
+        $diffLabelResolvers = $this->collectDiffLabelResolvers($reflection);
+        if ([] !== $diffLabelResolvers) {
+            $config['diff_label_resolvers'] = $diffLabelResolvers;
         }
 
         $roots = array_values(array_unique(array_map(
@@ -201,5 +211,34 @@ final class AttributeLoader
         }
 
         return $masks;
+    }
+
+    /**
+     * #[DiffLabel] fields (on the properties and on the class) and the FQCN of their resolver. A property-level
+     * attribute wins over a class-level one for the same field, and a class over its parents.
+     *
+     * @return array<string, string>
+     */
+    private function collectDiffLabelResolvers(\ReflectionClass $reflection): array
+    {
+        $parent = $reflection->getParentClass();
+        $resolvers = false === $parent ? [] : $this->collectDiffLabelResolvers($parent);
+
+        foreach ($reflection->getAttributes(DiffLabel::class, \ReflectionAttribute::IS_INSTANCEOF) as $attribute) {
+            $diffLabel = $attribute->newInstance();
+            if (null === $diffLabel->field) {
+                throw new InvalidArgumentException(\sprintf('A #[DiffLabel] attribute on the class "%s" must name its field.', $reflection->getName()));
+            }
+
+            $resolvers[$diffLabel->field] = $diffLabel->resolver;
+        }
+
+        foreach ($reflection->getProperties() as $property) {
+            foreach ($property->getAttributes(DiffLabel::class, \ReflectionAttribute::IS_INSTANCEOF) as $attribute) {
+                $resolvers[$property->getName()] = $attribute->newInstance()->resolver;
+            }
+        }
+
+        return $resolvers;
     }
 }

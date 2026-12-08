@@ -16,6 +16,7 @@ use DH\Auditor\Provider\Eloquent\Service\StorageService;
 use DH\Auditor\Provider\ProviderInterface;
 use DH\Auditor\Provider\Service\AuditingServiceInterface;
 use Illuminate\Database\Eloquent\Model;
+use Psr\Container\ContainerInterface;
 use Symfony\Contracts\Service\ResetInterface;
 
 final class EloquentProvider extends AbstractProvider implements ResetInterface
@@ -62,6 +63,8 @@ final class EloquentProvider extends AbstractProvider implements ResetInterface
 
     private ?string $writtenRootRowsTransaction = null;
 
+    private ?ContainerInterface $diffLabelResolverLocator = null;
+
     public function __construct(ConfigurationInterface $configuration)
     {
         $this->configuration = $configuration;
@@ -74,6 +77,20 @@ final class EloquentProvider extends AbstractProvider implements ResetInterface
     public function getTransactionManager(): TransactionManager
     {
         return $this->transactionManager;
+    }
+
+    /**
+     * Sets the PSR-11 container in which the #[DiffLabel] resolvers are found, by the FQCN given to the attribute.
+     * Without it, or when it does not have a resolver, the values are recorded without label.
+     */
+    public function setDiffLabelResolverLocator(ContainerInterface $locator): void
+    {
+        $this->diffLabelResolverLocator = $locator;
+    }
+
+    public function getDiffLabelResolverLocator(): ?ContainerInterface
+    {
+        return $this->diffLabelResolverLocator;
     }
 
     /**

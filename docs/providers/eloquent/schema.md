@@ -65,8 +65,9 @@ CREATE TABLE posts_audit (
 - `old` and `new` are always both present (an insert has `old: null`, a field set to null has `new: null`).
 - A removal has empty `changes`, unless `full_snapshot_on_remove` is on: it then records every audited attribute as `old`, with a null `new` (see [Configuration](configuration.md#-full-snapshot-on-remove)).
 - Associations and dissociations (pivot models) carry `source`, `target`, `is_owning_side` and `join_table` instead of `changes`.
-- `source.label` is the string representation of the model when its class defines `__toString()`, `Class#id` otherwise.
-- The values of a `#[Mask]` field are replaced (see [Attributes](attributes.md#-mask)).
+- `source.label` is the label given by the `entity_label_resolver`, or else the string representation of the model when its class defines `__toString()`, or else `Class#id`.
+- The values of a `#[Mask]` field are replaced (see [Attributes](attributes.md#-mask)), the values of a `#[DiffLabel]` field are `{"value": …, "label": …}` (see [Attributes](attributes.md#-difflabel)).
+- A JSON field is recorded as a deep diff, listed under `deep_diffs` (see [Configuration](configuration.md#-json-deep-diffs)).
 
 ### The `blame` column
 
