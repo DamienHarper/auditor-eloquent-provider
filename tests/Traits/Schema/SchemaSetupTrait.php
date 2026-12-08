@@ -62,6 +62,11 @@ trait SchemaSetupTrait
         }
 
         $schema->enableForeignKeyConstraints();
+
+        // close the connection now: the provider, the subscriber and the dispatcher hold each other, so the connection
+        // would only be freed by the garbage collector, and a database server limits its clients
+        $this->provider->reset();
+        Manager::connection()->disconnect();
     }
 
     /**
