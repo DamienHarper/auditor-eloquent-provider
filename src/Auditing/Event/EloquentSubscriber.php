@@ -14,7 +14,9 @@ use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Database\Connection;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\Pivot;
+use Illuminate\Database\Events\TransactionBeginning;
 use Illuminate\Database\Events\TransactionCommitted;
+use Illuminate\Database\Events\TransactionCommitting;
 use Illuminate\Database\Events\TransactionRolledBack;
 use Symfony\Contracts\Service\ResetInterface;
 
@@ -48,6 +50,14 @@ final class EloquentSubscriber implements ResetInterface
 
     private ?RootResolver $rootResolver = null;
 
+    /**
+     * State of the buffered changes when each nested transaction began, by connection and transaction level (null
+     * when nothing was buffered yet).
+     *
+     * @var array<string, array<int, null|array{counts: array{int, int, int, int, int}, roots: \WeakMap<object, list<RootReference>>}>>
+     */
+    private array $savepoints = [];
+
     public function __construct(private readonly EloquentProvider $provider)
     {
         $this->pendingInserts = new \WeakMap();
@@ -66,6 +76,7 @@ final class EloquentSubscriber implements ResetInterface
     public function reset(): void
     {
         $this->transactions = [];
+        $this->savepoints = [];
         $this->pendingInserts = new \WeakMap();
         $this->pendingUpdates = new \WeakMap();
         $this->pendingDeletes = new \WeakMap();
@@ -86,6 +97,8 @@ final class EloquentSubscriber implements ResetInterface
         $dispatcher->listen('eloquent.deleted: *', $this->onDeleted(...));
         $dispatcher->listen('eloquent.restoring: *', $this->onRestoring(...));
         $dispatcher->listen('eloquent.restored: *', $this->onRestored(...));
+        $dispatcher->listen(TransactionBeginning::class, $this->onTransactionBeginning(...));
+        $dispatcher->listen(TransactionCommitting::class, $this->onTransactionCommitting(...));
         $dispatcher->listen(TransactionCommitted::class, $this->onTransactionCommitted(...));
         $dispatcher->listen(TransactionRolledBack::class, $this->onTransactionRolledBack(...));
     }
@@ -288,18 +301,86 @@ final class EloquentSubscriber implements ResetInterface
     // DB TRANSACTION EVENTS
     // -------------------------------------------------------------------------
 
-    public function onTransactionCommitted(TransactionCommitted $event): void
+    /**
+     * A nested transaction is a savepoint: the state of the buffered changes is kept to forget the changes made
+     * inside it if it is rolled back.
+     */
+    public function onTransactionBeginning(TransactionBeginning $event): void
     {
         $connectionName = $event->connectionName;
-        if (isset($this->transactions[$connectionName])) {
-            $this->provider->getTransactionManager()->process($this->transactions[$connectionName]);
-            unset($this->transactions[$connectionName]);
+        $this->savepoints[$connectionName][$event->connection->transactionLevel()] = isset($this->transactions[$connectionName])
+            ? $this->transactions[$connectionName]->savepoint()
+            : null;
+    }
+
+    /**
+     * The changes are processed just before the outermost transaction is committed, so that the audit entries are
+     * written in the same database transaction as the changes. When writing them fails, the transaction is rolled
+     * back and the exception is thrown again: neither the changes nor their audit entries are committed.
+     */
+    public function onTransactionCommitting(TransactionCommitting $event): void
+    {
+        $connection = $event->connection;
+        $connectionName = $event->connectionName;
+        // Illuminate fires it before committing the outermost transaction only, never on a savepoint release
+        if (!isset($this->transactions[$connectionName])) {
+            return;
+        }
+
+        $transaction = $this->transactions[$connectionName];
+        unset($this->transactions[$connectionName]);
+
+        try {
+            $this->provider->getTransactionManager()->process($transaction);
+        } catch (\Throwable $throwable) {
+            // Connection::transaction() does not roll back when the commit fails: it only lowers its level
+            try {
+                $connection->rollBack();
+            } catch (\Throwable) {
+                // the exception of the audit is the one to report
+            }
+
+            throw $throwable;
         }
     }
 
+    /**
+     * The commit of a nested transaction (a savepoint release) writes nothing: its savepoint is forgotten.
+     */
+    public function onTransactionCommitted(TransactionCommitted $event): void
+    {
+        $this->forgetSavepointsAbove($event->connectionName, $event->connection->transactionLevel());
+    }
+
+    /**
+     * Forgets the changes made inside the rolled back transactions: all of them when the outermost one is rolled
+     * back, those made since the savepoint otherwise.
+     */
     public function onTransactionRolledBack(TransactionRolledBack $event): void
     {
-        unset($this->transactions[$event->connectionName]);
+        $connectionName = $event->connectionName;
+        $level = $event->connection->transactionLevel();
+        $savepoints = $this->savepoints[$connectionName] ?? [];
+        $this->forgetSavepointsAbove($connectionName, $level);
+
+        if (0 === $level) {
+            unset($this->transactions[$connectionName]);
+
+            return;
+        }
+
+        // a savepoint created before the subscriber listened is unknown: the changes are kept
+        if (!\array_key_exists($level + 1, $savepoints) || !isset($this->transactions[$connectionName])) {
+            return;
+        }
+
+        $savepoint = $savepoints[$level + 1];
+        if (null === $savepoint) {
+            // no change was buffered when the rolled back transaction began
+            unset($this->transactions[$connectionName]);
+        } else {
+            $this->transactions[$connectionName]->rollbackTo($savepoint);
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -341,6 +422,19 @@ final class EloquentSubscriber implements ResetInterface
     private function rootResolver(): RootResolver
     {
         return $this->rootResolver ??= new RootResolver($this->provider);
+    }
+
+    private function forgetSavepointsAbove(string $connectionName, int $level): void
+    {
+        foreach (array_keys($this->savepoints[$connectionName] ?? []) as $savepointLevel) {
+            if ($savepointLevel > $level) {
+                unset($this->savepoints[$connectionName][$savepointLevel]);
+            }
+        }
+
+        if ([] === ($this->savepoints[$connectionName] ?? null)) {
+            unset($this->savepoints[$connectionName]);
+        }
     }
 
     private function maybeFlush(Connection $connection): void

@@ -82,6 +82,59 @@ final class Transaction extends BaseTransaction
         return $this->blameContext;
     }
 
+    /**
+     * State of the transaction when a savepoint is created (a nested database transaction begins), for rollbackTo().
+     *
+     * @return array{counts: array{int, int, int, int, int}, roots: \WeakMap<object, list<RootReference>>}
+     */
+    public function savepoint(): array
+    {
+        return [
+            'counts' => [\count($this->getInserted()), \count($this->getUpdated()), \count($this->getRemoved()), \count($this->getAssociated()), \count($this->getDissociated())],
+            'roots' => clone $this->roots,
+        ];
+    }
+
+    /**
+     * Forgets the changes recorded since a savepoint: the nested database transaction they belong to was rolled back.
+     *
+     * @param array{counts: array{int, int, int, int, int}, roots: \WeakMap<object, list<RootReference>>} $savepoint
+     */
+    public function rollbackTo(array $savepoint): void
+    {
+        [$inserted, $updated, $removed, $associated, $dissociated] = $savepoint['counts'];
+        $insertions = \array_slice($this->getInserted(), 0, $inserted);
+        $updates = \array_slice($this->getUpdated(), 0, $updated);
+        $removals = \array_slice($this->getRemoved(), 0, $removed);
+        $associations = \array_slice($this->getAssociated(), 0, $associated);
+        $dissociations = \array_slice($this->getDissociated(), 0, $dissociated);
+
+        // the lists of the parent class are private: they are rebuilt (the transaction id is only generated when the
+        // transaction is processed)
+        parent::reset();
+        foreach ($insertions as $dto) {
+            parent::insert($dto->source, $dto->getChangeset());
+        }
+
+        foreach ($updates as $dto) {
+            parent::update($dto->source, $dto->getChangeset());
+        }
+
+        foreach ($removals as $dto) {
+            parent::remove($dto->source, $dto->getId());
+        }
+
+        foreach ($associations as $dto) {
+            parent::associate($dto->source, $dto->getTarget(), $dto->getMapping());
+        }
+
+        foreach ($dissociations as $dto) {
+            parent::dissociate($dto->source, $dto->getTarget(), $dto->getMapping());
+        }
+
+        $this->roots = clone $savepoint['roots'];
+    }
+
     #[\Override]
     public function reset(): void
     {
