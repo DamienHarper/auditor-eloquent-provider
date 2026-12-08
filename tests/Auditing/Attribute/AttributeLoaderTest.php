@@ -9,14 +9,14 @@ use DH\Auditor\Provider\Eloquent\Auditing\Attribute\AttributeLoader;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Account;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\AuditableModel;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Author;
-use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\ClassIgnoreWithoutField;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\ClassDiffLabelWithoutField;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\ClassIgnoreWithoutField;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\ClassMaskWithoutField;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Product;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\RelabelledProduct;
-use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Resolver\CategoryLabelResolver;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\RootedComment;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\UnmarkedAccount;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Resolver\CategoryLabelResolver;
 use PHPUnit\Framework\Attributes\Small;
 use PHPUnit\Framework\TestCase;
 
