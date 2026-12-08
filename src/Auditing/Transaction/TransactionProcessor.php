@@ -170,13 +170,13 @@ final class TransactionProcessor implements TransactionProcessorInterface
             \assert($model instanceof Model);
 
             $id = $dto->getId();
+            $snapshot = $transaction->getRemovalSnapshot($model);
 
             $this->audit([
                 'action' => TransactionType::Remove,
-                'diff' => [
-                    'source' => $this->summarize($model, [], $id),
-                    'changes' => [],
-                ],
+                'diff' => null === $snapshot
+                    ? ['source' => $this->summarize($model, [], $id), 'changes' => []]
+                    : $this->removalSnapshot($model, $snapshot, $id),
                 'entity' => $model::class,
                 'id' => $id,
                 'transaction_id' => $transaction->getTransactionId(),

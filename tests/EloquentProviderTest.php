@@ -4,6 +4,10 @@ declare(strict_types=1);
 
 namespace DH\Auditor\Provider\Eloquent\Tests;
 
+use DH\Auditor\Event\LifecycleEvent;
+use DH\Auditor\Provider\AbstractProvider;
+use DH\Auditor\Provider\Eloquent\Configuration;
+use DH\Auditor\Provider\Eloquent\Persistence\Reader\Reader;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Author;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Comment;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Post;
@@ -44,6 +48,42 @@ final class EloquentProviderTest extends TestCase
     {
         $this->provider->getConfiguration()->disableAuditFor(Author::class);
         $this->assertFalse($this->provider->isAudited(Author::class));
+    }
+
+    public function testIsAuditedReturnsFalseWhenAuditingIsDisabledForTheProvider(): void
+    {
+        $auditor = $this->provider->getAuditor();
+        // the auditor refuses to disable its only auditing provider
+        $auditor->registerProvider(new class extends AbstractProvider {
+            public function __construct()
+            {
+                $this->configuration = new Configuration([]);
+            }
+
+            public function persist(LifecycleEvent $event): void {}
+
+            public function supportsStorage(): bool
+            {
+                return false;
+            }
+
+            public function supportsAuditing(): bool
+            {
+                return true;
+            }
+        });
+        $auditor->disableAuditing($this->provider);
+
+        $this->assertFalse($this->provider->isAudited(Author::class));
+
+        $author = new Author();
+        $author->fullname = 'Han Solo';
+        $author->email = 'han@example.com';
+        $author->save();
+
+        $auditor->enableAuditing($this->provider);
+        $this->assertTrue($this->provider->isAudited(Author::class));
+        $this->assertSame([], new Reader($this->provider)->createQuery(Author::class, ['object_id' => (string) $author->getKey()])->execute());
     }
 
     public function testIsAuditedFieldReturnsTrueForRegularField(): void

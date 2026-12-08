@@ -19,6 +19,9 @@ $configuration = new Configuration([
     'viewer'          => true,
     'storage_mapper'  => null,
     'mask_secret'     => null,
+    'full_snapshot_on_remove' => false,
+    'skip_disabled_entities' => false,
+    'ignored_columns_resolver' => null,
 ]);
 ```
 
@@ -33,6 +36,9 @@ $configuration = new Configuration([
 | `viewer`         | `bool\|array`     | `true`     | Enable/configure the audit viewer                |
 | `storage_mapper` | `callable\|null`  | `null`     | Callback to route audits to storage services     |
 | `mask_secret`    | `string\|null`    | `null`     | Key of the `#[Mask(strategy: MaskStrategy::KeyedHash)]` hashes (`setMaskSecret()` at runtime) |
+| `full_snapshot_on_remove` | `bool`   | `false`    | Record every audited attribute of a removed model (see below) |
+| `skip_disabled_entities` | `bool`    | `false`    | No audit table for models disabled by their configuration (see below) |
+| `ignored_columns_resolver` | `callable\|null` | `null` | Returns the attributes to ignore for a given model (see below) |
 
 ## 📛 Table Naming
 
@@ -93,6 +99,85 @@ $configuration = new Configuration([
 ]);
 ```
 
+### Audited Columns (Allowlist)
+
+When only a few attributes of a model matter, list them with `audited_columns` instead of ignoring all the others:
+
+```php
+$configuration = new Configuration([
+    'entities' => [
+        App\Model\Order::class => [
+            'audited_columns' => ['status', 'total', 'customer_id'],
+        ],
+    ],
+]);
+```
+
+- Only the listed attributes appear in the diffs; an update that only changes other attributes writes no audit
+  entry. Inserts and removals are still audited.
+- `null` or no `audited_columns` (the default) audits every attribute; `[]` audits no attribute, so only inserts and
+  removals are recorded (with empty diffs, or the allowlisted attributes with `full_snapshot_on_remove`).
+- The key of the model appears in the diffs only when it is listed, but every entry still records it (`object_id`
+  and the diff `source`).
+- An allowlist cannot audit an ignored attribute: global and per-model `ignored_columns`, `#[Ignore]` and the
+  `ignored_columns_resolver` always win (see [Which columns are audited](#which-columns-are-audited)).
+- There is no attribute for it: the allowlist only exists in the configuration.
+
+### Ignoring Columns per Model Instance
+
+`ignored_columns` and `audited_columns` apply to every model of a class. To decide per model (e.g. skip a column
+while a document is a draft), give `ignored_columns_resolver` a callable that receives the model and returns the
+attributes to ignore for it:
+
+```php
+use App\Model\Document;
+use DH\Auditor\Provider\Eloquent\Auditing\IgnoredColumnsResolverInterface;
+use Illuminate\Database\Eloquent\Model;
+
+final class DocumentIgnoredColumnsResolver implements IgnoredColumnsResolverInterface
+{
+    public function __invoke(Model $model): array
+    {
+        if ($model instanceof Document && $model->is_draft) {
+            return ['content'];
+        }
+
+        return [];
+    }
+}
+
+$configuration = new Configuration([
+    'ignored_columns_resolver' => new DocumentIgnoredColumnsResolver(),
+]);
+
+// or later, with any callable (null removes it)
+$configuration->setIgnoredColumnsResolver(static fn (Model $model): array => []);
+```
+
+- The resolver is called for every audited model, once per insert, update and (with `full_snapshot_on_remove`)
+  removal, with the model as it is when its audit entries are built: when the database transaction commits, or
+  right after the change in auto-commit mode. Keep it cheap.
+- It must return a list of attribute names; anything else throws an `UnexpectedValueException`.
+- Its result is added to the ignored columns: a resolver can ignore more attributes, never audit an attribute that
+  the configuration ignores or leaves out of `audited_columns`.
+- `isAuditedField()` applies it when given a model, not a class name.
+
+### Which Columns Are Audited
+
+An attribute is audited when its model is audited and the attribute is:
+
+1. not in the global `ignored_columns`,
+2. not in the model `ignored_columns` nor marked with `#[Ignore]`,
+3. listed in the model `audited_columns`, when the model has one,
+4. not returned by the `ignored_columns_resolver` for that model, when one is set.
+
+Ignoring always wins: an attribute listed in `audited_columns` but ignored by any other rule is not audited.
+
+> [!NOTE]
+> These rules apply to the attributes recorded in the diffs. Many-to-many changes are recorded as `associate` /
+> `dissociate` entries of the parent model and are not filtered by column: unlike Doctrine, Eloquent does not tell
+> which relation a pivot model belongs to.
+
 ## 🏷️ Model Configuration
 
 Configure models programmatically instead of (or in addition to) using attributes:
@@ -123,6 +208,7 @@ $configuration = new Configuration([
 |-------------------|------------|---------|----------------------------------------------|
 | `enabled`         | `bool`     | `true`  | Whether auditing is enabled for this model   |
 | `ignored_columns` | `array`    | `[]`    | Columns to ignore for this model             |
+| `audited_columns` | `array\|null` | `null` | Only audit these columns (see [Audited Columns](#audited-columns-allowlist)) |
 | `roles`           | `array`    | `null`  | View permissions (`['view' => ['ROLE_X']]`)  |
 | `masks`           | `array`    | `[]`    | Masked fields, `field => 'hidden'\|'keyed_hash'` (see [`#[Mask]`](attributes.md#-mask)) |
 | `roots`           | `array`    | `[]`    | Audit root paths, such as `['post', 'post.author']` (see [`#[AuditRoot]`](attributes.md#-auditroot)) |
@@ -158,6 +244,49 @@ Cast environment values before passing them (`(bool) env('AUDITOR_VIEWER_ENABLED
 `page_size` must be an integer: another type falls back to the default (50), and a value below 1 throws an
 `InvalidArgumentException` (`DH\Auditor\Exception`), as does `setViewerPageSize()` or `Reader::paginate()` with one.
 
+## 📸 Full Snapshot on Remove
+
+By default, a `remove` entry only identifies the deleted model: its diff holds the `source` block (key, class, label,
+table) and an empty `changes`. With `full_snapshot_on_remove`, it also records the value of every audited attribute
+before the deletion, as `old` (with `new` set to `null`), so that the last state of a deleted model can be read from
+its audit history.
+
+```php
+$configuration = new Configuration([
+    'full_snapshot_on_remove' => true,
+]);
+```
+
+- The snapshot is taken in the `deleting` event, before the deletion: for a soft delete, it holds the attributes
+  before `deleted_at` is set.
+- It holds the attributes the model holds: all the columns of a model read from the database, but only the
+  attributes given to a model created in the same process (and its key), not the columns left to their default value.
+- The values are recorded as the model holds them (as in an `insert` entry), masked by `#[Mask]`, and filtered by
+  the rules of [Which columns are audited](#which-columns-are-audited). Unlike Doctrine, foreign keys are recorded as
+  raw values, not as the summary of the related model, and the key of the model is recorded too.
+
+The snapshot makes `remove` entries larger.
+
+## ⏭️ Skipping Disabled Entities
+
+A model disabled by its configuration (`#[Auditable(enabled: false)]`, or `'enabled' => false`, also on an
+`#[Auditable]` model) is not audited, but it still gets an audit table: auditing can be enabled for it at runtime
+with `enableAuditFor()`, and the audit entries need somewhere to go. When you never enable such models at runtime,
+`skip_disabled_entities` leaves them without an audit table:
+
+```php
+$configuration = new Configuration([
+    'skip_disabled_entities' => true,
+]);
+```
+
+- `SchemaManager::updateAuditSchema()` skips these models. Existing audit tables of these models are left as they
+  are: drop them yourself if you no longer need them.
+- `enableAuditFor()` throws a `LogicException` for these models, instead of a failing write later on. Models enabled
+  by their configuration and disabled at runtime with `disableAuditFor()` keep their audit table.
+- The `Reader` refuses to query these models and ignores them when reading a transaction or a root history.
+- Models configured without an `enabled` key are enabled, so they are never skipped.
+
 ## 🗄️ Storage Mapper
 
 When using multiple storage connections, the storage mapper determines where to store audits for each model.
@@ -191,6 +320,21 @@ $configuration->disableAuditFor(App\Model\User::class);
 $configuration->enableAuditFor(App\Model\User::class);
 ```
 
+`enableAuditFor()` throws a `LogicException` for a model that has no audit table (see
+[Skipping Disabled Entities](#-skipping-disabled-entities)).
+
+### Enable/Disable Auditing for the Provider
+
+```php
+// Stop recording audit entries for every model of the provider (e.g. during an import)
+$auditor->disableAuditing($provider);
+
+// Record them again
+$auditor->enableAuditing($provider);
+```
+
+The auditor refuses to disable its last enabled auditing provider.
+
 ### Enable/Disable Viewer
 
 ```php
@@ -223,12 +367,16 @@ $configuration->setStorageMapper(function (string $entity, array $services) {
 // Check if a model class is configured for auditing
 $provider->isAuditable(App\Model\Post::class);  // bool
 
-// Check if auditing is currently active (respects enabled flag)
+// Check if auditing is currently active (respects the enabled flag and Auditor::disableAuditing())
 $provider->isAudited(App\Model\Post::class);  // bool
+
+// Check if the model has an audit table (false for a disabled model with "skip_disabled_entities")
+$provider->hasAuditTable(App\Model\Post::class);  // bool
 
 // Check if a specific field is being audited
 $provider->isAuditedField(App\Model\Post::class, 'title');    // true
-$provider->isAuditedField(App\Model\Post::class, 'password'); // false (if ignored)
+$provider->isAuditedField(App\Model\Post::class, 'password'); // false (if ignored or not allowlisted)
+$provider->isAuditedField($post, 'content');                  // also applies the ignored_columns_resolver
 ```
 
 ## 🔀 Configuration Merging
@@ -238,7 +386,8 @@ $provider->isAuditedField(App\Model\Post::class, 'password'); // false (if ignor
 
 1. PHP attributes on models are loaded first (via `AttributeLoader`)
 2. Programmatic configuration (the `entities` array) takes precedence over attributes, option by option
-3. The `ignored_columns` and `roots` of both are kept, the `masks` are merged field by field
+3. The `ignored_columns` and `roots` of both are kept, the `masks` are merged field by field; `audited_columns` only
+   exists in the programmatic configuration
 4. Global `ignored_columns` are combined with model-specific ones
 
 ```php

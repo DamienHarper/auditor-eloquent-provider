@@ -12,6 +12,9 @@ final class Transaction extends BaseTransaction
     /** @var \WeakMap<object, ?string> extra_data JSON overrides keyed by removed model */
     private \WeakMap $removeExtras;
 
+    /** @var \WeakMap<object, array<string, mixed>> attributes of removed models before their removal ("full_snapshot_on_remove") */
+    private \WeakMap $removalSnapshots;
+
     /** @var \WeakMap<object, list<RootReference>> audit roots keyed by model, collected when the change is made */
     private \WeakMap $roots;
 
@@ -23,6 +26,7 @@ final class Transaction extends BaseTransaction
     public function __construct(public readonly string $connectionName)
     {
         $this->removeExtras = new \WeakMap();
+        $this->removalSnapshots = new \WeakMap();
         $this->roots = new \WeakMap();
     }
 
@@ -33,6 +37,26 @@ final class Transaction extends BaseTransaction
     {
         parent::remove($source, $id);
         $this->removeExtras[$source] = $extraData;
+    }
+
+    /**
+     * Keeps the attributes of a removed model as they were before its removal ("full_snapshot_on_remove").
+     *
+     * @param array<string, mixed> $attributes
+     */
+    public function setRemovalSnapshot(object $source, array $attributes): void
+    {
+        $this->removalSnapshots[$source] = $attributes;
+    }
+
+    /**
+     * Returns the attributes of a removed model before its removal, or null when they were not kept.
+     *
+     * @return null|array<string, mixed>
+     */
+    public function getRemovalSnapshot(object $source): ?array
+    {
+        return $this->removalSnapshots[$source] ?? null;
     }
 
     /**
@@ -140,6 +164,7 @@ final class Transaction extends BaseTransaction
     {
         parent::reset();
         $this->removeExtras = new \WeakMap();
+        $this->removalSnapshots = new \WeakMap();
         $this->roots = new \WeakMap();
         $this->blameContext = null;
     }

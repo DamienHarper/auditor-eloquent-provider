@@ -1,0 +1,163 @@
+<?php
+
+declare(strict_types=1);
+
+namespace DH\Auditor\Provider\Eloquent\Tests\Persistence\Schema;
+
+use DH\Auditor\Exception\InvalidArgumentException;
+use DH\Auditor\Provider\Eloquent\Configuration;
+use DH\Auditor\Provider\Eloquent\Persistence\Reader\Reader;
+use DH\Auditor\Provider\Eloquent\Persistence\Schema\SchemaManager;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Author;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Post;
+use DH\Auditor\Provider\Eloquent\Tests\Traits\Schema\SchemaSetupTrait;
+use Illuminate\Database\Capsule\Manager;
+use Illuminate\Database\Schema\Blueprint;
+use PHPUnit\Framework\Attributes\Small;
+use PHPUnit\Framework\TestCase;
+
+/**
+ * The "skip_disabled_entities" option.
+ *
+ * @internal
+ */
+#[Small]
+final class SkipDisabledEntitiesTest extends TestCase
+{
+    use SchemaSetupTrait;
+
+    public function testTheOptionIsOffByDefault(): void
+    {
+        $configuration = new Configuration(['entities' => [Post::class => ['enabled' => false]]]);
+
+        $this->assertFalse($configuration->isSkipDisabledEntitiesEnabled());
+        $this->assertFalse($configuration->isAuditTableSkipped(Post::class));
+    }
+
+    public function testADisabledEntityGetsNoAuditTable(): void
+    {
+        $schema = Manager::schema();
+
+        $this->assertTrue($schema->hasTable('authors_audit'));
+        $this->assertFalse($schema->hasTable('posts_audit'));
+        $this->assertTrue($this->provider->hasAuditTable(Author::class));
+        $this->assertFalse($this->provider->hasAuditTable(Post::class));
+        $this->assertFalse($this->provider->hasAuditTable(\stdClass::class));
+    }
+
+    public function testADisabledEntityStillGetsAnAuditTableWithoutTheOption(): void
+    {
+        $this->provider = $this->createEloquentProvider($this->createProviderConfiguration());
+        $this->configureEntities();
+        new SchemaManager($this->provider)->updateAuditSchema();
+
+        $this->assertTrue(Manager::schema()->hasTable('posts_audit'));
+        $this->assertTrue($this->provider->hasAuditTable(Post::class));
+    }
+
+    public function testAuditingCannotBeEnabledForASkippedEntity(): void
+    {
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('Auditing cannot be enabled for "'.Post::class.'": it is disabled by its configuration and has no audit table since the "skip_disabled_entities" option is on.');
+
+        $this->configuration()->enableAuditFor(Post::class);
+    }
+
+    public function testAnEntityDisabledAtRuntimeKeepsItsAuditTable(): void
+    {
+        $this->configuration()->disableAuditFor(Author::class);
+
+        $this->assertFalse($this->provider->isAudited(Author::class));
+        $this->assertFalse($this->configuration()->isAuditTableSkipped(Author::class));
+        $this->assertTrue($this->provider->hasAuditTable(Author::class));
+
+        // and can be enabled again
+        $this->configuration()->enableAuditFor(Author::class);
+        $this->assertTrue($this->provider->isAudited(Author::class));
+    }
+
+    public function testAnEntityDisabledAtRuntimeBeforeTheSnapshotKeepsItsAuditTable(): void
+    {
+        // the configured state is taken before the change, even when nothing read the configuration yet
+        $configuration = new Configuration([
+            'skip_disabled_entities' => true,
+            'entities' => [Author::class => [], Post::class => ['enabled' => false]],
+        ]);
+        $provider = $this->createEloquentProvider($configuration);
+
+        $configuration->disableAuditFor(Author::class);
+
+        $this->assertFalse($configuration->isAuditTableSkipped(Author::class));
+        $this->assertTrue($configuration->isAuditTableSkipped(Post::class));
+        $this->assertTrue($provider->hasAuditTable(Author::class));
+    }
+
+    public function testNewEntitiesTakeANewSnapshot(): void
+    {
+        $this->configuration()->setEntities([Author::class => ['enabled' => false], Post::class => []]);
+
+        $this->assertTrue($this->configuration()->isAuditTableSkipped(Author::class));
+        $this->assertFalse($this->configuration()->isAuditTableSkipped(Post::class));
+    }
+
+    public function testTheReaderRefusesASkippedEntity(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('Entity '.Post::class.' has no audit table ("skip_disabled_entities" option).');
+
+        new Reader($this->provider)->createQuery(Post::class);
+    }
+
+    public function testTheReaderSkipsASkippedEntityInATransaction(): void
+    {
+        $author = new Author();
+        $author->fullname = 'John';
+        $author->email = 'john@example.com';
+        $author->save();
+
+        $reader = new Reader($this->provider);
+        $transactionId = $reader->createQuery(Author::class, ['page_size' => null])->execute()[0]->transactionId;
+        $this->assertIsString($transactionId);
+
+        $this->assertSame([Author::class], array_keys($reader->getAuditsByTransactionId($transactionId)));
+    }
+
+    private function configuration(): Configuration
+    {
+        $configuration = $this->provider->getConfiguration();
+        $this->assertInstanceOf(Configuration::class, $configuration);
+
+        return $configuration;
+    }
+
+    private function createAndInitEloquentProvider(): void
+    {
+        $this->provider = $this->createEloquentProvider($this->createProviderConfiguration(['skip_disabled_entities' => true]));
+    }
+
+    private function configureEntities(): void
+    {
+        $this->configuration()->setEntities([
+            Author::class => [],
+            Post::class => ['enabled' => false],
+        ]);
+    }
+
+    private function setupEntitySchemas(): void
+    {
+        $schema = Manager::schema();
+        $schema->create('authors', static function (Blueprint $table): void {
+            $table->increments('id');
+            $table->string('fullname', 255);
+            $table->string('email', 255);
+        });
+        $schema->create('posts', static function (Blueprint $table): void {
+            $table->increments('id');
+            $table->string('title', 255);
+            $table->text('body');
+            $table->dateTime('created_at')->nullable();
+            $table->unsignedInteger('author_id')->nullable();
+            $table->softDeletes();
+        });
+    }
+}

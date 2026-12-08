@@ -63,7 +63,7 @@ CREATE TABLE posts_audit (
 ```
 
 - `old` and `new` are always both present (an insert has `old: null`, a field set to null has `new: null`).
-- A removal has empty `changes`.
+- A removal has empty `changes`, unless `full_snapshot_on_remove` is on: it then records every audited attribute as `old`, with a null `new` (see [Configuration](configuration.md#-full-snapshot-on-remove)).
 - Associations and dissociations (pivot models) carry `source`, `target`, `is_owning_side` and `join_table` instead of `changes`.
 - `source.label` is the string representation of the model when its class defines `__toString()`, `Class#id` otherwise.
 - The values of a `#[Mask]` field are replaced (see [Attributes](attributes.md#-mask)).
@@ -189,7 +189,8 @@ $config = new Configuration([
 
 When you add `#[Auditable]` to a new model and add it to the configuration:
 
-1. Call `$schemaManager->updateAuditSchema()` to create the new audit table.
+1. Call `$schemaManager->updateAuditSchema()` to create the new audit table (a model disabled by its configuration
+   gets none with the `skip_disabled_entities` option, see [Configuration](configuration.md#-skipping-disabled-entities)).
 
 ### Removing an Audited Model
 

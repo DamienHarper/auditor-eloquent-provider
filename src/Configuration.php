@@ -44,6 +44,22 @@ final class Configuration implements ConfigurationInterface
      */
     private ?string $maskSecret;
 
+    private readonly bool $fullSnapshotOnRemove;
+
+    private readonly bool $skipDisabledEntities;
+
+    /**
+     * Entities disabled by their configuration (before any runtime change), when "skip_disabled_entities" is on.
+     *
+     * @var null|array<string, true>
+     */
+    private ?array $skippedEntities = null;
+
+    /**
+     * @var null|callable(Model): array<string>
+     */
+    private $ignoredColumnsResolver;
+
     public function __construct(array $options)
     {
         $resolver = new OptionsResolver();
@@ -64,6 +80,9 @@ final class Configuration implements ConfigurationInterface
         $this->viewerPageSize = self::getViewerPageSizeFromConfig($config['viewer']);
         $this->storageMapper = $config['storage_mapper'];
         $this->maskSecret = $config['mask_secret'];
+        $this->fullSnapshotOnRemove = $config['full_snapshot_on_remove'];
+        $this->skipDisabledEntities = $config['skip_disabled_entities'];
+        $this->ignoredColumnsResolver = $config['ignored_columns_resolver'];
     }
 
     public static function isViewerEnabledInConfig(mixed $config): bool
@@ -97,6 +116,7 @@ final class Configuration implements ConfigurationInterface
     {
         $this->entities = $entities;
         $this->initialized = false;
+        $this->skippedEntities = null;
         // the attributes are merged again with the new configuration
         $this->attributeLoaded = [];
 
@@ -153,6 +173,89 @@ final class Configuration implements ConfigurationInterface
     public function getIgnoredColumns(): array
     {
         return $this->ignoredColumns;
+    }
+
+    /**
+     * Sets the callable that returns, for a given model, the attributes that are not audited
+     * (see IgnoredColumnsResolverInterface), or removes it with null.
+     *
+     * @param null|callable(Model): array<string> $resolver
+     */
+    public function setIgnoredColumnsResolver(?callable $resolver): self
+    {
+        $this->ignoredColumnsResolver = $resolver;
+
+        return $this;
+    }
+
+    public function getIgnoredColumnsResolver(): ?callable
+    {
+        return $this->ignoredColumnsResolver;
+    }
+
+    /**
+     * Returns the attributes of $model that the "ignored_columns_resolver" ignores ([] without resolver).
+     *
+     * @return list<string>
+     *
+     * @throws \UnexpectedValueException when the resolver does not return a list of attribute names
+     */
+    public function resolveIgnoredColumns(Model $model): array
+    {
+        if (null === $this->ignoredColumnsResolver) {
+            return [];
+        }
+
+        $resolved = ($this->ignoredColumnsResolver)($model);
+        if (!\is_array($resolved)) {
+            throw new \UnexpectedValueException(\sprintf('The ignored columns resolver must return an array of attribute names, %s returned for "%s".', get_debug_type($resolved), $model::class));
+        }
+
+        $columns = [];
+        foreach ($resolved as $column) {
+            if (!\is_string($column)) {
+                throw new \UnexpectedValueException(\sprintf('The ignored columns resolver must return an array of attribute names, an array holding %s returned for "%s".', get_debug_type($column), $model::class));
+            }
+
+            $columns[] = $column;
+        }
+
+        return $columns;
+    }
+
+    /**
+     * Whether the removal of a model records the values of all its audited attributes (as "old", with a null
+     * "new"), so that what was deleted can be read from the audit log alone. By default, a removal only records
+     * the summary of the model (its key, class, label and table).
+     */
+    public function isFullSnapshotOnRemoveEnabled(): bool
+    {
+        return $this->fullSnapshotOnRemove;
+    }
+
+    /**
+     * Whether entities disabled by their configuration (e.g. #[Auditable(enabled: false)]) get no audit table.
+     *
+     * By default, such entities still get an audit table, since auditing can be enabled for them at runtime with
+     * enableAuditFor(). With this option, SchemaManager::updateAuditSchema() skips them, and enableAuditFor()
+     * refuses to enable them.
+     */
+    public function isSkipDisabledEntitiesEnabled(): bool
+    {
+        return $this->skipDisabledEntities;
+    }
+
+    /**
+     * Whether the given entity has no audit table: "skip_disabled_entities" is on and the entity is disabled by its
+     * configuration. Runtime changes made with enableAuditFor() / disableAuditFor() do not change the answer.
+     */
+    public function isAuditTableSkipped(string $entity): bool
+    {
+        if (!$this->skipDisabledEntities) {
+            return false;
+        }
+
+        return isset($this->getSkippedEntities()[$entity]);
     }
 
     public function getEntities(): array
@@ -284,8 +387,15 @@ final class Configuration implements ConfigurationInterface
         return $this->tablePrefix.$tableName.$this->tableSuffix;
     }
 
+    /**
+     * @throws \LogicException when the entity has no audit table (see isAuditTableSkipped())
+     */
     public function enableAuditFor(string $entity): self
     {
+        if ($this->isAuditTableSkipped($entity)) {
+            throw new \LogicException(\sprintf('Auditing cannot be enabled for "%s": it is disabled by its configuration and has no audit table since the "skip_disabled_entities" option is on.', $entity));
+        }
+
         if (isset($this->getEntities()[$entity])) {
             $this->entities[$entity]['enabled'] = true;
         }
@@ -295,6 +405,11 @@ final class Configuration implements ConfigurationInterface
 
     public function disableAuditFor(string $entity): self
     {
+        if ($this->skipDisabledEntities) {
+            // snapshot the configured state before changing it
+            $this->getSkippedEntities();
+        }
+
         if (isset($this->getEntities()[$entity])) {
             $this->entities[$entity]['enabled'] = false;
         }
@@ -328,6 +443,30 @@ final class Configuration implements ConfigurationInterface
         $this->initialized = false;
     }
 
+    /**
+     * @return array<string, true>
+     */
+    private function getSkippedEntities(): array
+    {
+        if (null !== $this->skippedEntities) {
+            return $this->skippedEntities;
+        }
+
+        $skipped = [];
+        foreach ($this->getEntities() as $entity => $options) {
+            if (\is_array($options) && \array_key_exists('enabled', $options) && false === $options['enabled']) {
+                $skipped[(string) $entity] = true;
+            }
+        }
+
+        // only keep the snapshot once the attributes are loaded, so that it reflects the whole configuration
+        if ($this->initialized) {
+            $this->skippedEntities = $skipped;
+        }
+
+        return $skipped;
+    }
+
     private function configureOptions(OptionsResolver $resolver): void
     {
         $resolver
@@ -339,6 +478,9 @@ final class Configuration implements ConfigurationInterface
                 'viewer' => true,
                 'storage_mapper' => null,
                 'mask_secret' => null,
+                'full_snapshot_on_remove' => false,
+                'skip_disabled_entities' => false,
+                'ignored_columns_resolver' => null,
             ])
             ->setAllowedTypes('table_prefix', 'string')
             ->setAllowedTypes('table_suffix', 'string')
@@ -347,6 +489,9 @@ final class Configuration implements ConfigurationInterface
             ->setAllowedTypes('viewer', ['bool', 'array'])
             ->setAllowedTypes('storage_mapper', ['null', 'string', 'callable'])
             ->setAllowedTypes('mask_secret', ['null', 'string'])
+            ->setAllowedTypes('full_snapshot_on_remove', 'bool')
+            ->setAllowedTypes('skip_disabled_entities', 'bool')
+            ->setAllowedTypes('ignored_columns_resolver', ['null', 'callable'])
         ;
     }
 

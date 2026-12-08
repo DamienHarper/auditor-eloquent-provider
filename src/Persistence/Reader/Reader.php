@@ -107,6 +107,10 @@ final class Reader
         $entities = $this->provider->getConfiguration()->getEntities();
 
         foreach (array_keys($entities) as $entity) {
+            if (!$this->provider->hasAuditTable($entity)) {
+                continue;
+            }
+
             try {
                 $audits = $this->createQuery($entity, ['transaction_id' => $transactionId, 'page_size' => null])->execute();
 
@@ -153,7 +157,7 @@ final class Reader
         \assert($configuration instanceof Configuration);
 
         $entries = [];
-        if ([] === $paths && $this->provider->isAuditable($rootClass)) {
+        if ([] === $paths && $this->provider->hasAuditTable($rootClass)) {
             try {
                 $entries = $this->createQuery($rootClass, ['object_id' => (string) $rootId, 'page_size' => $limit])->execute();
             } catch (AccessDeniedException) {
@@ -162,7 +166,7 @@ final class Reader
         }
 
         foreach (array_keys($configuration->getEntities()) as $entity) {
-            if (!$configuration->hasRoots((string) $entity)) {
+            if (!$configuration->hasRoots((string) $entity) || !$this->provider->hasAuditTable((string) $entity)) {
                 continue;
             }
 
@@ -278,6 +282,10 @@ final class Reader
     {
         if (!$this->provider->isAuditable($entity)) {
             throw new InvalidArgumentException('Entity '.$entity.' is not auditable.');
+        }
+
+        if (!$this->provider->hasAuditTable($entity)) {
+            throw new InvalidArgumentException('Entity '.$entity.' has no audit table ("skip_disabled_entities" option).');
         }
     }
 

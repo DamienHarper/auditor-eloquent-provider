@@ -59,6 +59,10 @@ class Post extends Model {}
 class DraftPost extends Model {}
 ```
 
+A model disabled by default still gets an audit table, so that auditing can be enabled for it at runtime. If you
+never do that, the [`skip_disabled_entities`](configuration.md#-skipping-disabled-entities) option leaves it without
+an audit table.
+
 ### Enabling/Disabling at Runtime
 
 ```php

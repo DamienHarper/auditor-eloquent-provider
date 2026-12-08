@@ -183,9 +183,31 @@ final class EloquentProvider extends AbstractProvider implements ResetInterface
         return \array_key_exists($class, $this->configuration->getEntities());
     }
 
+    /**
+     * Returns true if $entity is auditable and has an audit table.
+     *
+     * An auditable entity has no audit table when the "skip_disabled_entities" option is on and the entity is
+     * disabled by its configuration (e.g. #[Auditable(enabled: false)]).
+     */
+    public function hasAuditTable(object|string $entity): bool
+    {
+        if (!$this->isAuditable($entity)) {
+            return false;
+        }
+
+        \assert($this->configuration instanceof Configuration);
+
+        return !$this->configuration->isAuditTableSkipped(\is_object($entity) ? $entity::class : $entity);
+    }
+
     public function isAudited(object|string $entity): bool
     {
         if (!$this->auditor?->getConfiguration()->enabled) {
+            return false;
+        }
+
+        // auditing switched off for this provider with Auditor::disableAuditing()
+        if ($this->auditor->hasProvider(self::class) && !$this->auditor->isAuditingEnabled($this)) {
             return false;
         }
 
@@ -206,6 +228,13 @@ final class EloquentProvider extends AbstractProvider implements ResetInterface
         return true;
     }
 
+    /**
+     * Returns true if $field is audited.
+     *
+     * A field is audited when its entity is audited, the field is not ignored (globally, for its entity, or by
+     * #[Ignore]) and, when "audited_columns" is set for its entity, is listed there. When $entity is a model, the
+     * "ignored_columns_resolver" is applied too.
+     */
     public function isAuditedField(object|string $entity, string $field): bool
     {
         \assert($this->configuration instanceof Configuration);
@@ -221,8 +250,17 @@ final class EloquentProvider extends AbstractProvider implements ResetInterface
         $class = \is_object($entity) ? $entity::class : $entity;
         $entityOptions = $this->configuration->getEntities()[$class];
 
-        return !(isset($entityOptions['ignored_columns'])
-            && \in_array($field, $entityOptions['ignored_columns'], true));
+        if (isset($entityOptions['ignored_columns']) && \in_array($field, $entityOptions['ignored_columns'], true)) {
+            return false;
+        }
+
+        // is there an allowlist and is the field missing from it?
+        if (\is_array($entityOptions['audited_columns'] ?? null) && !\in_array($field, $entityOptions['audited_columns'], true)) {
+            return false;
+        }
+
+        // does the resolver ignore the field for this model?
+        return !$entity instanceof Model || !\in_array($field, $this->configuration->resolveIgnoredColumns($entity), true);
     }
 
     public function supportsStorage(): bool

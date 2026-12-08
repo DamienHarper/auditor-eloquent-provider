@@ -48,6 +48,9 @@ final class EloquentSubscriber implements ResetInterface
     /** @var \WeakMap<Model, list<RootReference>> Audit roots captured in 'deleting' (before the row is gone) */
     private \WeakMap $pendingRoots;
 
+    /** @var \WeakMap<Model, array<string, mixed>> Attributes captured in 'deleting' when "full_snapshot_on_remove" is on */
+    private \WeakMap $pendingSnapshots;
+
     private ?RootResolver $rootResolver = null;
 
     /**
@@ -65,6 +68,7 @@ final class EloquentSubscriber implements ResetInterface
         $this->pendingDeletes = new \WeakMap();
         $this->pendingSoftDeletes = new \WeakMap();
         $this->pendingRoots = new \WeakMap();
+        $this->pendingSnapshots = new \WeakMap();
     }
 
     /**
@@ -82,6 +86,7 @@ final class EloquentSubscriber implements ResetInterface
         $this->pendingDeletes = new \WeakMap();
         $this->pendingSoftDeletes = new \WeakMap();
         $this->pendingRoots = new \WeakMap();
+        $this->pendingSnapshots = new \WeakMap();
     }
 
     /**
@@ -215,6 +220,12 @@ final class EloquentSubscriber implements ResetInterface
 
         $this->pendingDeletes[$model] = $model->getKey();
 
+        // the snapshot is taken before the removal: a soft delete changes the deletion date (and the update date)
+        $configuration = $this->provider->getConfiguration();
+        if ($configuration instanceof Configuration && $configuration->isFullSnapshotOnRemoveEnabled()) {
+            $this->pendingSnapshots[$model] = $model->getAttributes();
+        }
+
         // the roots are resolved while the row (and the rows its relations point to) still exist
         if ($this->hasRoots($model)) {
             $this->pendingRoots[$model] = $this->rootResolver()->resolve($model);
@@ -247,12 +258,16 @@ final class EloquentSubscriber implements ResetInterface
         $id = $this->pendingDeletes[$model] ?? $model->getKey();
         $isSoftDelete = $this->pendingSoftDeletes[$model] ?? false;
         $roots = $this->pendingRoots[$model] ?? null;
-        unset($this->pendingDeletes[$model], $this->pendingSoftDeletes[$model], $this->pendingRoots[$model]);
+        $snapshot = $this->pendingSnapshots[$model] ?? null;
+        unset($this->pendingDeletes[$model], $this->pendingSoftDeletes[$model], $this->pendingRoots[$model], $this->pendingSnapshots[$model]);
 
         $extraData = $isSoftDelete ? json_encode(['soft_delete' => true], JSON_THROW_ON_ERROR) : null;
 
         $transaction = $this->getOrCreateTransaction($model->getConnection()->getName());
         $transaction->removeWithExtraData($model, $id, $extraData);
+        if (null !== $snapshot) {
+            $transaction->setRemovalSnapshot($model, $snapshot);
+        }
         if (null !== $roots) {
             $transaction->addRoots($model, $roots);
         }
