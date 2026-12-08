@@ -22,8 +22,11 @@ use Illuminate\Database\Eloquent\Relations\Relation;
  * - Only belongsTo and morphTo relations can be replayed: their foreign key (and morph type) is a column of the model,
  *   recorded in its diffs. A path that goes through a hasOne, morphOne or hasOneThrough relation is not indexed.
  * - The models a path goes through must be audited, with their foreign keys neither ignored nor masked.
- * - Only schema v2 entries are indexed. Only missing rows are written and no row is ever deleted: rows written by
- *   hand or by a "root_resolver" (which cannot be replayed) are kept, and a rebuild can be run again safely.
+ * - Only schema v2 entries are indexed; the foreign keys of legacy (schema v1) entries are read, so that the v2 entries
+ *   that follow them find their roots. Only missing rows are written and no row is ever deleted: rows written by hand
+ *   or by a "root_resolver" (which cannot be replayed) are kept, and a rebuild can be run again safely.
+ * - The rows are written by chunks while the audit table is read: the memory used grows with the number of audited
+ *   objects (their foreign keys), not with the number of entries.
  *
  * Use it after adding a root path to a model whose entries already exist, or after upgrading legacy audit tables.
  */
@@ -47,6 +50,13 @@ final class RootIndexRebuilder
      * @var array<string, ?string> class, owner key and value => key
      */
     private array $ownerKeys = [];
+
+    /**
+     * How the entries of each model are replayed: its root paths, its foreign key columns and its masks.
+     *
+     * @var array<string, array{paths: list<array{string, ?BelongsTo, list<string>}>, columns: array<string, true>, masks: array<string, mixed>}>
+     */
+    private array $plans = [];
 
     /**
      * Entries of the tables a path goes through whose diffs cannot be decoded.
@@ -80,41 +90,49 @@ final class RootIndexRebuilder
 
         $results = [];
         foreach ($this->tables($entities) as $auditTable => $table) {
-            $results[$auditTable] = $this->rebuildTable($auditTable, $table['connection'], $table['entities'], $dryRun);
+            $results[$auditTable] = $this->rebuildTable($auditTable, $table['connection'], $table['entities'], $table['single'], $dryRun);
         }
 
         return $results;
     }
 
     /**
-     * Audit tables whose entries have root paths, with the paths of each model written to them.
+     * Audit tables whose entries have root paths, with the paths of each model written to them, and the model of the
+     * entries that do not name their class when only one model writes to the table.
      *
      * @param null|list<string> $entities
      *
-     * @return array<string, array{connection: Connection, entities: array<string, list<string>>}> keyed by audit table
+     * @return array<string, array{connection: Connection, entities: array<string, list<string>>, single: ?string}> keyed by audit table
      */
     private function tables(?array $entities): array
     {
         $configuration = $this->configuration();
         $tables = [];
+        $writers = [];
         foreach ($configuration->getEntities() as $entity => $options) {
             $entity = (string) $entity;
-            $paths = $configuration->getRoots($entity);
-            if ([] === $paths || !$this->provider->hasAuditTable($entity)) {
-                continue;
-            }
-
-            if (null !== $entities && !\in_array($entity, $entities, true)) {
-                continue;
-            }
-
             $table = \is_array($options) ? $options['computed_audit_table_name'] ?? null : null;
-            \assert(\is_string($table));
+            if (!\is_string($table) || !$this->provider->hasAuditTable($entity)) {
+                continue;
+            }
+
+            $writers[$table][] = $entity;
+            $paths = $configuration->getRoots($entity);
+            if ([] === $paths || null !== $entities && !\in_array($entity, $entities, true)) {
+                continue;
+            }
+
             $tables[$table] ??= [
                 'connection' => $this->provider->getStorageServiceForEntity($entity)->getConnection(),
                 'entities' => [],
+                'single' => null,
             ];
             $tables[$table]['entities'][$entity] = $paths;
+        }
+
+        foreach (array_keys($tables) as $table) {
+            // the only model writing to the table, whether it is rebuilt or not
+            $tables[$table]['single'] = 1 === \count($writers[$table]) ? $writers[$table][0] : null;
         }
 
         return $tables;
@@ -125,19 +143,22 @@ final class RootIndexRebuilder
      *
      * @return array{entries: int, rows: int, legacy: int, unreadable: int}
      */
-    private function rebuildTable(string $auditTable, Connection $connection, array $entities, bool $dryRun): array
+    private function rebuildTable(string $auditTable, Connection $connection, array $entities, ?string $single, bool $dryRun): array
     {
-        $indexTable = $this->configuration()->getRootIndexTableName();
-        $single = 1 === \count($entities) ? array_key_first($entities) : null;
-        $allPaths = array_values(array_unique(array_merge(...array_values($entities))));
-
-        $rows = [];
         $entries = 0;
         $legacy = 0;
         $unreadable = 0;
+        $written = 0;
         $unreadableBefore = $this->unreadableInTimelines;
 
-        /** @var array<string, array<string, mixed>> $state object id => column => value */
+        /** @var list<array<string, string>> $pending */
+        $pending = [];
+
+        /** @var array<string, true> $seen rows of the current transaction */
+        $seen = [];
+        $seenTransaction = null;
+
+        /** @var array<string, array<string, mixed>> $state class and object id => foreign key column => value */
         $state = [];
         $result = $connection->table($auditTable)
             ->select(['id', 'object_id', 'transaction_id', 'diffs', 'created_at', 'schema_version'])
@@ -150,40 +171,49 @@ final class RootIndexRebuilder
         foreach ($result as $row) {
             $row = (array) $row;
             ++$entries;
-            if (2 > $this->schemaVersion($row) || !\is_string($row['transaction_id'] ?? null) || '' === $row['transaction_id']) {
-                ++$legacy;
-
-                continue;
-            }
-
+            $version = $this->schemaVersion($row);
             $diffs = $this->diffs($row['diffs'] ?? null);
+            $transactionId = \is_scalar($row['transaction_id'] ?? null) ? (string) $row['transaction_id'] : '';
+            $isLegacy = 2 > $version || '' === $transactionId;
             if (null === $diffs) {
-                ++$unreadable;
+                $isLegacy ? ++$legacy : ++$unreadable;
 
                 continue;
             }
 
             // several models may share an audit table: the class of an entry is read from the source of its diffs
-            $source = \is_array($diffs['source'] ?? null) ? $diffs['source'] : [];
-            $entity = \is_string($source['class'] ?? null) ? $source['class'] : $single;
+            $entity = $this->entryClass($diffs, $version) ?? $single;
             if (null === $entity || !isset($entities[$entity])) {
+                $isLegacy && ++$legacy;
+
                 continue;
             }
 
-            $changes = \is_array($diffs['changes'] ?? null) ? $diffs['changes'] : [];
+            $plan = $this->plan($entity, $entities[$entity]);
+            $changes = $this->entryChanges($diffs, $version);
             $objectId = \is_scalar($row['object_id'] ?? null) ? (string) $row['object_id'] : '';
+            $stateKey = $entity."\0".$objectId;
+            $before = $state[$stateKey] ?? [];
+            $after = $this->apply($before, $changes, $plan['columns'], $plan['masks']);
+            if ([] !== $after) {
+                $state[$stateKey] = $after;
+            }
+
+            // a legacy entry is not indexed: its foreign keys are kept for the entries that follow it
+            if ($isLegacy) {
+                ++$legacy;
+
+                continue;
+            }
+
             $createdAt = \is_scalar($row['created_at'] ?? null) ? (string) $row['created_at'] : '';
-            $position = $createdAt.' '.$row['transaction_id'];
+            $position = $createdAt.' '.$transactionId;
+            if ($transactionId !== $seenTransaction) {
+                $seen = [];
+                $seenTransaction = $transactionId;
+            }
 
-            $before = $state[$objectId] ?? [];
-            $after = $this->apply($before, $changes, $entity);
-            $state[$objectId] = $after;
-
-            $found = [];
-            foreach ($entities[$entity] as $path) {
-                $segments = $this->segments($path);
-                $first = array_shift($segments);
-                $relation = $this->belongsTo($entity, $first);
+            foreach ($plan['paths'] as [$path, $relation, $segments]) {
                 if (!$relation instanceof BelongsTo) {
                     continue;
                 }
@@ -199,66 +229,76 @@ final class RootIndexRebuilder
                         $value = null === $value ? null : $this->valueAt($value[0], $value[1], $segment, $position);
                     }
 
-                    if (null !== $value) {
-                        $found[$value[0]."\0".$value[1]."\0".$path] = [$value[0], $value[1], $path];
+                    // a root is indexed once per object and transaction
+                    $key = null === $value ? null : implode("\0", [$value[0], $value[1], $path, $objectId]);
+                    if (null === $key || isset($seen[$key])) {
+                        continue;
                     }
+
+                    $seen[$key] = true;
+                    $pending[] = [
+                        'root_class' => $value[0],
+                        'root_id' => $value[1],
+                        'root_path' => $path,
+                        'audit_table' => $auditTable,
+                        'object_id' => $objectId,
+                        'transaction_id' => $transactionId,
+                        'created_at' => $createdAt,
+                    ];
                 }
             }
 
-            foreach ($found as [$rootClass, $rootId, $path]) {
-                $rows[] = [
-                    'root_class' => $rootClass,
-                    'root_id' => $rootId,
-                    'root_path' => $path,
-                    'audit_table' => $auditTable,
-                    'object_id' => $objectId,
-                    'transaction_id' => $row['transaction_id'],
-                    'created_at' => $createdAt,
-                ];
+            if (self::CHUNK_SIZE <= \count($pending)) {
+                $written += $this->flush($connection, $pending, $dryRun);
+                $pending = [];
             }
         }
 
-        // rows already in the index are kept, and never written twice
-        $existing = [];
-        if ([] !== $allPaths) {
-            $existingRows = $connection->table($indexTable)
-                ->select(['root_class', 'root_id', 'root_path', 'object_id', 'transaction_id'])
-                ->where('audit_table', $auditTable)
-                ->whereIn('root_path', $allPaths)
-                ->cursor()
-            ;
-            foreach ($existingRows as $existingRow) {
-                $existing[implode("\0", array_map(static fn (mixed $value): string => \is_scalar($value) ? (string) $value : '', (array) $existingRow))] = true;
-            }
-        }
-
-        $rows = array_values(array_filter($rows, static function (array $row) use (&$existing): bool {
-            $key = implode("\0", [$row['root_class'], $row['root_id'], $row['root_path'], $row['object_id'], $row['transaction_id']]);
-            if (isset($existing[$key])) {
-                return false;
-            }
-
-            $existing[$key] = true;
-
-            return true;
-        }));
-
-        if (!$dryRun && [] !== $rows) {
-            $connection->transaction(static function () use ($connection, $indexTable, $rows): void {
-                foreach (array_chunk($rows, self::CHUNK_SIZE) as $chunk) {
-                    $connection->table($indexTable)->insert($chunk);
-                }
-            });
-        }
+        $written += $this->flush($connection, $pending, $dryRun);
 
         // unreadable diffs of the tables a path goes through count with the first table that reads them
         $unreadable += $this->unreadableInTimelines - $unreadableBefore;
 
-        return ['entries' => $entries, 'rows' => \count($rows), 'legacy' => $legacy, 'unreadable' => $unreadable];
+        return ['entries' => $entries, 'rows' => $written, 'legacy' => $legacy, 'unreadable' => $unreadable];
+    }
+
+    /**
+     * Writes the rows of a chunk that are not in the index yet (rows already in the index are kept, and never written
+     * twice) and returns their number.
+     *
+     * @param list<array<string, string>> $rows
+     */
+    private function flush(Connection $connection, array $rows, bool $dryRun): int
+    {
+        if ([] === $rows) {
+            return 0;
+        }
+
+        $indexTable = $this->configuration()->getRootIndexTableName();
+        $existing = [];
+        $found = $connection->table($indexTable)
+            ->select(['root_class', 'root_id', 'root_path', 'object_id', 'transaction_id'])
+            ->where('audit_table', $rows[0]['audit_table'])
+            ->whereIn('transaction_id', array_values(array_unique(array_column($rows, 'transaction_id'))))
+            ->get()
+        ;
+        foreach ($found as $existingRow) {
+            $existing[implode("\0", array_map(static fn (mixed $value): string => \is_scalar($value) ? (string) $value : '', (array) $existingRow))] = true;
+        }
+
+        $rows = array_values(array_filter($rows, static fn (array $row): bool => !isset($existing[implode("\0", [$row['root_class'], $row['root_id'], $row['root_path'], $row['object_id'], $row['transaction_id']])])));
+        if (!$dryRun && [] !== $rows) {
+            $connection->transaction(static fn () => $connection->table($indexTable)->insert($rows));
+        }
+
+        return \count($rows);
     }
 
     /**
      * Value of a relation of a model at a position of the history, from its audit table.
+     *
+     * Within a transaction, the value is the last one the transaction gave the relation: the audit entries do not
+     * tell in which order the changes of a transaction were made.
      *
      * @return null|array{string, string} class and key of the related model
      */
@@ -290,6 +330,13 @@ final class RootIndexRebuilder
         $auditTable = \is_array($options) ? $options['computed_audit_table_name'] ?? null : null;
         $relation = $this->belongsTo($class, $segment);
         if (\is_string($auditTable) && $relation instanceof BelongsTo && $this->provider->hasAuditTable($class)) {
+            $columns = array_fill_keys($this->columns($relation), true);
+            $masks = $this->configuration()->getMasks($class);
+            $writers = array_filter(
+                array_keys($this->configuration()->getEntities()),
+                fn (int|string $entity): bool => ($this->configuration()->getEntities()[$entity]['computed_audit_table_name'] ?? null) === $auditTable,
+            );
+            $single = 1 === \count($writers) ? $class : null;
             $result = $this->provider->getStorageServiceForEntity($class)->getConnection()->table($auditTable)
                 ->select(['object_id', 'transaction_id', 'diffs', 'created_at', 'schema_version'])
                 ->whereIn('type', ['insert', 'update'])
@@ -303,24 +350,28 @@ final class RootIndexRebuilder
             $state = [];
             foreach ($result as $row) {
                 $row = (array) $row;
-                if (2 > $this->schemaVersion($row)) {
-                    continue;
-                }
-
+                $version = $this->schemaVersion($row);
                 $diffs = $this->diffs($row['diffs'] ?? null);
                 if (null === $diffs) {
-                    ++$this->unreadableInTimelines;
+                    if (2 <= $version) {
+                        ++$this->unreadableInTimelines;
+                    }
 
                     continue;
                 }
 
-                $changes = \is_array($diffs['changes'] ?? null) ? $diffs['changes'] : [];
+                // the entries of the other models of a shared audit table
+                if (($this->entryClass($diffs, $version) ?? $single) !== $class) {
+                    continue;
+                }
+
+                $changes = $this->entryChanges($diffs, $version);
                 if (!$this->changes($relation, $changes)) {
                     continue;
                 }
 
                 $objectId = \is_scalar($row['object_id'] ?? null) ? (string) $row['object_id'] : '';
-                $state[$objectId] = $this->apply($state[$objectId] ?? [], $changes, $class);
+                $state[$objectId] = $this->apply($state[$objectId] ?? [], $changes, $columns, $masks);
                 $at = (\is_scalar($row['created_at'] ?? null) ? (string) $row['created_at'] : '').' '.(\is_scalar($row['transaction_id'] ?? null) ? (string) $row['transaction_id'] : '');
                 $timeline[$objectId][] = [$at, $this->reference($relation, $state[$objectId])];
             }
@@ -330,18 +381,44 @@ final class RootIndexRebuilder
     }
 
     /**
-     * The values of the columns of a model after an entry: the "new" values of its changes, except masked columns.
+     * @param list<string> $paths
+     *
+     * @return array{paths: list<array{string, ?BelongsTo, list<string>}>, columns: array<string, true>, masks: array<string, mixed>}
+     */
+    private function plan(string $entity, array $paths): array
+    {
+        if (isset($this->plans[$entity])) {
+            return $this->plans[$entity];
+        }
+
+        $plan = ['paths' => [], 'columns' => [], 'masks' => $this->configuration()->getMasks($entity)];
+        foreach ($paths as $path) {
+            $segments = new AuditRoot($path)->getSegments();
+            $first = array_shift($segments);
+            $relation = $this->belongsTo($entity, $first);
+            $plan['paths'][] = [$path, $relation, $segments];
+            if ($relation instanceof BelongsTo) {
+                $plan['columns'] += array_fill_keys($this->columns($relation), true);
+            }
+        }
+
+        return $this->plans[$entity] = $plan;
+    }
+
+    /**
+     * The foreign keys of a model after an entry: the "new" values of its changes, except masked columns.
      *
      * @param array<string, mixed>    $state
      * @param array<array-key, mixed> $changes
+     * @param array<string, true>     $columns foreign key columns to keep
+     * @param array<string, mixed>    $masks
      *
      * @return array<string, mixed>
      */
-    private function apply(array $state, array $changes, string $entity): array
+    private function apply(array $state, array $changes, array $columns, array $masks): array
     {
-        $masks = $this->configuration()->getMasks($entity);
         foreach ($changes as $column => $change) {
-            if (!\is_string($column) || !\is_array($change) || !\array_key_exists('new', $change) || isset($masks[$column])) {
+            if (!\is_string($column) || !isset($columns[$column]) || !\is_array($change) || !\array_key_exists('new', $change) || isset($masks[$column])) {
                 continue;
             }
 
@@ -355,6 +432,34 @@ final class RootIndexRebuilder
         }
 
         return $state;
+    }
+
+    /**
+     * Class of the model of an entry: the "source" of a v2 diff, the "@source" of a legacy one.
+     *
+     * @param array<array-key, mixed> $diffs
+     */
+    private function entryClass(array $diffs, int $version): ?string
+    {
+        $source = $diffs[2 > $version ? '@source' : 'source'] ?? null;
+
+        return \is_array($source) && \is_string($source['class'] ?? null) ? $source['class'] : null;
+    }
+
+    /**
+     * Changes of an entry: the "changes" of a v2 diff, the fields of a legacy one.
+     *
+     * @param array<array-key, mixed> $diffs
+     *
+     * @return array<array-key, mixed>
+     */
+    private function entryChanges(array $diffs, int $version): array
+    {
+        if (2 > $version) {
+            return array_filter($diffs, static fn (int|string $field): bool => \is_string($field) && !str_starts_with($field, '@'), ARRAY_FILTER_USE_KEY);
+        }
+
+        return \is_array($diffs['changes'] ?? null) ? $diffs['changes'] : [];
     }
 
     /**
@@ -439,14 +544,6 @@ final class RootIndexRebuilder
         $relation = new $class()->{$segment}();
 
         return $relation instanceof BelongsTo ? $relation : null;
-    }
-
-    /**
-     * @return non-empty-list<string>
-     */
-    private function segments(string $path): array
-    {
-        return new AuditRoot($path)->getSegments();
     }
 
     /**

@@ -367,6 +367,12 @@ final class RootIndexTest extends TestCase
 
         $entries = $this->reader()->getAuditsByRoot(Tag::class, 2, ['self']);
         $this->assertSame(TransactionType::REMOVE, $entries[0]->type);
+
+        // the entries of the root itself are listed once, though they are also indexed under it
+        $history = $this->reader()->getAuditsByRoot(Tag::class, 2);
+        $ids = array_map(static fn (Entry $entry): ?int => $entry->id, $history);
+        $this->assertSame(array_values(array_unique($ids)), $ids);
+        $this->assertSame([TransactionType::REMOVE, TransactionType::INSERT], array_map(static fn (Entry $entry): string => $entry->type, $history));
     }
 
     /**

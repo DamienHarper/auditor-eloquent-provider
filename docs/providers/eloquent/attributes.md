@@ -354,7 +354,9 @@ $configuration->setRootResolver(null);
 - The key of a root that is not saved yet is read when the entries are written: a root saved later in the same
   transaction is indexed, one that is never saved is not.
 - With a root resolver, every audited model counts as having roots: `updateAuditSchema()` creates the index table and
-  `getAuditsByRoot()` reads every audit table.
+  `getAuditsByRoot()` reads every audit table. Run `updateAuditSchema()` again after setting a resolver on an
+  application that had no root yet: until the index table exists, writing an entry with resolver roots fails.
+- Use names as keys: PHP turns a numeric string key such as `'2024'` into an integer, which is refused.
 
 ### Rebuilding the index
 
@@ -372,13 +374,20 @@ $results = new RootIndexRebuilder($provider)->rebuild([Comment::class], dryRun: 
 
 - The diffs are replayed: the foreign key of the first relation of a path is read from the diffs of the model, the
   next relations from the audit history of the models the path goes through, as they were when each entry was
-  written.
+  written. Within a transaction, the next relations take the last value the transaction gave them: the entries do
+  not tell in which order the changes of a transaction were made, whereas the roots written at the time follow that
+  order.
+- Legacy (schema v1) entries are not indexed, but their foreign keys are read, so that the entries that follow them
+  find their roots. A model whose foreign key was never recorded (it was created before it was audited, and the key
+  never changed since) has no root to replay.
 - Only `belongsTo` and `morphTo` relations can be replayed, since their foreign key is a column of the model. A path
   through a `hasOne`, `morphOne` or `hasOneThrough` relation, through a model that is not audited, or whose foreign
   key is ignored or masked is not indexed. A `belongsTo` relation with another owner key than the key of the related
   model is resolved through its current row: a row that is gone is not indexed.
 - Only missing rows are written and no row is ever deleted, so a rebuild can be run again safely, and rows of a
   `root_resolver` (which cannot be replayed) or written by hand are kept.
+- The rows are written by chunks of 500 while the audit table is read: the memory used grows with the number of
+  audited objects (their foreign keys), not with the number of entries.
 - The result gives, by audit table, the entries read, the rows written (to write, with `dryRun`), the entries skipped
   because they are legacy (schema v1) or have no transaction id, and the entries whose diffs cannot be decoded.
 - An unknown model throws an `InvalidArgumentException`.

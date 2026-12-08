@@ -178,6 +178,13 @@ final class Reader
             }
         }
 
+        // an entry of the root itself may also be indexed under it (a "root_resolver" can return the model itself)
+        $unique = [];
+        foreach ($entries as $entry) {
+            $unique[$entry->entity."\0".$entry->id] ??= $entry;
+        }
+
+        $entries = array_values($unique);
         usort($entries, static fn (Entry $a, Entry $b): int => strcmp($b->getSortKey(), $a->getSortKey()));
 
         return null === $limit ? $entries : \array_slice($entries, 0, $limit);

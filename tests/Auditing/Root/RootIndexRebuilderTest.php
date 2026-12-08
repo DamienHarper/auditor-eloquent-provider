@@ -187,12 +187,16 @@ final class RootIndexRebuilderTest extends TestCase
         Manager::table('audit_root')->delete();
         Manager::table('comments_audit')->where('object_id', '2')->where('type', 'update')->update(['diffs' => '42']);
         Manager::table('posts_audit')->where('object_id', '1')->where('type', 'update')->update(['diffs' => '"a string"']);
+        // the diffs of a legacy entry are only read for its foreign keys: it counts as legacy
+        $this->insertEntry('posts_audit', '2', ['@source' => []], null, '2000-01-01 00:00:00', 1);
+        Manager::table('posts_audit')->where('schema_version', 1)->update(['diffs' => '42']);
 
         $results = $this->rebuilder()->rebuild();
 
         // the post entry is read through the path "post.author" of the comments, and again for the posts themselves
         $this->assertSame(2, $results['comments_audit']['unreadable']);
         $this->assertSame(1, $results['posts_audit']['unreadable']);
+        $this->assertSame(1, $results['posts_audit']['legacy']);
         $this->assertSame(0, Manager::table('audit_root')->where('audit_table', 'comments_audit')->where('object_id', '2')->count());
     }
 
@@ -317,17 +321,6 @@ final class RootIndexRebuilderTest extends TestCase
         $this->assertSame(1, Manager::table('audit_root')->where('audit_table', 'comments_audit')->where('object_id', '1')->where('root_path', 'post')->count());
     }
 
-    public function testLegacyEntriesOfTheModelsAPathGoesThroughAreSkipped(): void
-    {
-        Manager::table('posts_audit')->update(['schema_version' => 1]);
-        Manager::table('audit_root')->delete();
-
-        $this->rebuilder()->rebuild([Comment::class]);
-
-        $this->assertSame(0, Manager::table('audit_root')->where('root_path', 'post.author')->count());
-        $this->assertGreaterThan(0, Manager::table('audit_root')->where('root_path', 'post')->count());
-    }
-
     public function testAPathThatIsNotARelationAnyMoreIsNotReplayed(): void
     {
         $this->setRoots(Comment::class, ['nope', 'post.nope']);
@@ -373,6 +366,76 @@ final class RootIndexRebuilderTest extends TestCase
         $this->assertSame(0, $results['notes_audit']['rows']);
     }
 
+    public function testTheForeignKeysOfLegacyEntriesAreRead(): void
+    {
+        // comment #2 and post #3 were attached before the upgrade to schema v2: only legacy entries hold their keys
+        Manager::table('comments_audit')->where('object_id', '2')->delete();
+        Manager::table('posts_audit')->where('object_id', '3')->delete();
+        $this->insertEntry('comments_audit', '2', ['@source' => ['class' => Comment::class, 'id' => 2], 'post_id' => ['new' => 3]], null, '2000-01-01 00:00:00', 1);
+        $this->insertEntry('posts_audit', '3', ['@source' => ['class' => Post::class, 'id' => 3], 'author_id' => ['old' => null, 'new' => 2]], null, '2000-01-01 00:00:00', 1);
+        $this->insertEntry('comments_audit', '2', ['source' => ['class' => Comment::class, 'id' => 2], 'changes' => ['body' => ['old' => 'a', 'new' => 'b']]], '01JLEGACY00000000000000000', '2099-01-01 00:00:00');
+        Manager::table('audit_root')->delete();
+
+        $results = $this->rebuilder()->rebuild([Comment::class]);
+
+        $this->assertSame(1, $results['comments_audit']['legacy']);
+        $this->assertSame(
+            [Author::class.'#2 post.author', Post::class.'#3 post'],
+            $this->rootsOf('01JLEGACY00000000000000000'),
+        );
+    }
+
+    public function testModelsOfASharedAuditTableKeepTheirOwnForeignKeys(): void
+    {
+        // a second model writes entries with the same object id to the audit tables of the comments and the posts
+        $entities = $this->configuration()->getEntities();
+        $entities[SharedComment::class] = ['enabled' => true, 'roots' => ['post']];
+        $this->configuration()->setEntities($entities);
+        $this->insertEntry('comments_audit', '2', ['source' => ['class' => SharedComment::class, 'id' => 2], 'changes' => ['post_id' => ['old' => null, 'new' => 4]]], '01JSHARED10000000000000000', '2099-01-01 00:00:00');
+        $this->insertEntry('posts_audit', '3', ['source' => ['class' => 'App\Models\OtherPost', 'id' => 3], 'changes' => ['author_id' => ['old' => null, 'new' => 3]]], '01JSHARED20000000000000000', '2099-01-01 00:00:00');
+        $this->insertEntry('comments_audit', '2', ['source' => ['class' => Comment::class, 'id' => 2], 'changes' => ['body' => ['old' => 'a', 'new' => 'b']]], '01JSHARED30000000000000000', '2099-01-02 00:00:00');
+        Manager::table('audit_root')->delete();
+
+        $this->rebuilder()->rebuild();
+
+        $this->assertSame([Post::class.'#4 post'], $this->rootsOf('01JSHARED10000000000000000'));
+        $this->assertSame([Author::class.'#2 post.author', Post::class.'#3 post'], $this->rootsOf('01JSHARED30000000000000000'));
+    }
+
+    public function testAnEntryWithoutSourceIsLeftOutOfATableSharedByOtherModels(): void
+    {
+        $entities = $this->configuration()->getEntities();
+        $entities[SharedComment::class] = ['enabled' => true];
+        $this->configuration()->setEntities($entities);
+        $this->insertEntry('comments_audit', '2', ['changes' => ['body' => ['old' => 'a', 'new' => 'b']]], '01JNOSOURCE000000000000000', '2099-01-01 00:00:00');
+        Manager::table('audit_root')->delete();
+
+        $this->rebuilder()->rebuild([Comment::class]);
+
+        $this->assertSame([], $this->rootsOf('01JNOSOURCE000000000000000'));
+    }
+
+    public function testRowsAreWrittenByChunks(): void
+    {
+        // 300 comments, changed twice in one transaction: 600 rows, more than a chunk, once per object and root
+        $this->getDefaultConnection()->transaction(static function (): void {
+            for ($i = 0; $i < 300; ++$i) {
+                $comment = Comment::create(['body' => 'Comment '.$i, 'author' => 'Bulk', 'post_id' => 1]);
+                $comment->body = 'Changed '.$i;
+                $comment->save();
+            }
+        });
+        $written = $this->indexRows('comments_audit');
+        Manager::table('audit_root')->delete();
+
+        $dryRun = $this->rebuilder()->rebuild([Comment::class], true);
+        $results = $this->rebuilder()->rebuild([Comment::class]);
+
+        $this->assertSame(\count($written), $dryRun['comments_audit']['rows']);
+        $this->assertSame(\count($written), $results['comments_audit']['rows']);
+        $this->assertSame($written, $this->indexRows('comments_audit'));
+    }
+
     /**
      * Rows of the index, sorted, without created_at (its format depends on the platform).
      *
@@ -405,6 +468,37 @@ final class RootIndexRebuilderTest extends TestCase
         sort($keys);
 
         return $keys;
+    }
+
+    /**
+     * @param array<string, mixed> $diffs
+     */
+    private function insertEntry(string $auditTable, string $objectId, array $diffs, ?string $transactionId, string $createdAt, int $schemaVersion = 2): void
+    {
+        Manager::table($auditTable)->insert([
+            'schema_version' => $schemaVersion,
+            'type' => 'update',
+            'object_id' => $objectId,
+            'transaction_id' => $transactionId,
+            'diffs' => json_encode($diffs, JSON_THROW_ON_ERROR),
+            'created_at' => $createdAt,
+        ]);
+    }
+
+    /**
+     * Roots indexed for the entries of a transaction, as "Class#id path", sorted.
+     *
+     * @return list<string>
+     */
+    private function rootsOf(string $transactionId): array
+    {
+        $roots = array_map(
+            static fn (object $row): string => $row->root_class.'#'.$row->root_id.' '.$row->root_path,
+            Manager::table('audit_root')->where('transaction_id', $transactionId)->get()->all()
+        );
+        sort($roots);
+
+        return $roots;
     }
 
     /**
