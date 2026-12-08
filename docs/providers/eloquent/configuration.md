@@ -257,8 +257,10 @@ $configuration = new Configuration([
 ]);
 ```
 
-- The snapshot is taken in the `deleting` event, before the deletion: for a soft delete, it holds the attributes
-  before `deleted_at` is set.
+- The snapshot is taken in the `deleting` event, from the stored values of the model: for a soft delete, it holds
+  the attributes before `deleted_at` is set, and the unsaved changes of the model (which the deletion does not write)
+  are left out. A model soft deleted then force deleted in the same transaction has one `remove` entry, with the
+  snapshot of its first removal.
 - It holds the attributes the model holds: all the columns of a model read from the database, but only the
   attributes given to a model created in the same process (and its key), not the columns left to their default value.
 - The values are recorded as the model holds them (as in an `insert` entry), masked by `#[Mask]`, and filtered by
@@ -280,7 +282,8 @@ $configuration = new Configuration([
 ]);
 ```
 
-- `SchemaManager::updateAuditSchema()` skips these models. Existing audit tables of these models are left as they
+- `SchemaManager::updateAuditSchema()` skips these models (and creates no root index table when only these models
+  declare audit roots). Existing audit tables of these models are left as they
   are: drop them yourself if you no longer need them.
 - `enableAuditFor()` throws a `LogicException` for these models, instead of a failing write later on. Models enabled
   by their configuration and disabled at runtime with `disableAuditFor()` keep their audit table.

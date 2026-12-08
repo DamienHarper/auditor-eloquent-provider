@@ -35,18 +35,27 @@ final class Transaction extends BaseTransaction
      */
     public function removeWithExtraData(object $source, mixed $id, ?string $extraData): void
     {
+        // a model removed twice (a soft delete, then a force delete) has one remove entry, for its first removal
+        foreach ($this->getRemoved() as $dto) {
+            if ($dto->source === $source) {
+                return;
+            }
+        }
+
         parent::remove($source, $id);
         $this->removeExtras[$source] = $extraData;
     }
 
     /**
-     * Keeps the attributes of a removed model as they were before its removal ("full_snapshot_on_remove").
+     * Keeps the attributes of a removed model as they were before its removal ("full_snapshot_on_remove"). A model
+     * removed twice in the transaction (a soft delete, then a force delete) has one remove entry, for its first
+     * removal: its first snapshot is kept.
      *
      * @param array<string, mixed> $attributes
      */
     public function setRemovalSnapshot(object $source, array $attributes): void
     {
-        $this->removalSnapshots[$source] = $attributes;
+        $this->removalSnapshots[$source] ??= $attributes;
     }
 
     /**
@@ -109,20 +118,21 @@ final class Transaction extends BaseTransaction
     /**
      * State of the transaction when a savepoint is created (a nested database transaction begins), for rollbackTo().
      *
-     * @return array{counts: array{int, int, int, int, int}, roots: \WeakMap<object, list<RootReference>>}
+     * @return array{counts: array{int, int, int, int, int}, roots: \WeakMap<object, list<RootReference>>, removal_snapshots: \WeakMap<object, array<string, mixed>>}
      */
     public function savepoint(): array
     {
         return [
             'counts' => [\count($this->getInserted()), \count($this->getUpdated()), \count($this->getRemoved()), \count($this->getAssociated()), \count($this->getDissociated())],
             'roots' => clone $this->roots,
+            'removal_snapshots' => clone $this->removalSnapshots,
         ];
     }
 
     /**
      * Forgets the changes recorded since a savepoint: the nested database transaction they belong to was rolled back.
      *
-     * @param array{counts: array{int, int, int, int, int}, roots: \WeakMap<object, list<RootReference>>} $savepoint
+     * @param array{counts: array{int, int, int, int, int}, roots: \WeakMap<object, list<RootReference>>, removal_snapshots: \WeakMap<object, array<string, mixed>>} $savepoint
      */
     public function rollbackTo(array $savepoint): void
     {
@@ -157,6 +167,7 @@ final class Transaction extends BaseTransaction
         }
 
         $this->roots = clone $savepoint['roots'];
+        $this->removalSnapshots = clone $savepoint['removal_snapshots'];
     }
 
     #[\Override]

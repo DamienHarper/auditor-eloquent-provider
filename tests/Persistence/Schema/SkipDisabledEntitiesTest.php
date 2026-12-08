@@ -100,12 +100,48 @@ final class SkipDisabledEntitiesTest extends TestCase
             'entities' => [DisabledModel::class => []],
         ]);
 
-        // without provider, the attributes are not loaded yet: the answer is not kept
-        $this->assertFalse($configuration->isAuditTableSkipped(DisabledModel::class));
+        // the attributes are read even before the provider is set
+        $this->assertTrue($configuration->isAuditTableSkipped(DisabledModel::class));
 
         $this->createEloquentProvider($configuration);
 
         $this->assertTrue($configuration->isAuditTableSkipped(DisabledModel::class));
+    }
+
+    public function testAnEntityDisabledAtRuntimeBeforeTheProviderIsSetKeepsItsAuditTable(): void
+    {
+        $configuration = new Configuration([
+            'skip_disabled_entities' => true,
+            'entities' => [Author::class => [], DisabledModel::class => []],
+        ]);
+
+        $configuration->disableAuditFor(Author::class);
+        $provider = $this->createEloquentProvider($configuration);
+
+        $this->assertFalse($provider->isAudited(Author::class));
+        $this->assertFalse($configuration->isAuditTableSkipped(Author::class));
+        $this->assertTrue($configuration->isAuditTableSkipped(DisabledModel::class));
+    }
+
+    public function testNoRootIndexForSkippedEntitiesOnly(): void
+    {
+        $this->configuration()->setEntities([
+            Author::class => [],
+            Post::class => ['enabled' => false, 'roots' => ['author']],
+        ]);
+
+        new SchemaManager($this->provider)->updateAuditSchema();
+
+        $this->assertFalse(Manager::schema()->hasTable($this->configuration()->getRootIndexTableName()));
+
+        // an entity with roots and an audit table gets it
+        $this->configuration()->setEntities([
+            Author::class => [],
+            Post::class => ['roots' => ['author']],
+        ]);
+        new SchemaManager($this->provider)->updateAuditSchema();
+
+        $this->assertTrue(Manager::schema()->hasTable($this->configuration()->getRootIndexTableName()));
     }
 
     public function testTheHistoryOfARootSkipsTheSkippedEntities(): void

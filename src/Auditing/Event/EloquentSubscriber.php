@@ -57,7 +57,7 @@ final class EloquentSubscriber implements ResetInterface
      * State of the buffered changes when each nested transaction began, by connection and transaction level (null
      * when nothing was buffered yet).
      *
-     * @var array<string, array<int, null|array{counts: array{int, int, int, int, int}, roots: \WeakMap<object, list<RootReference>>}>>
+     * @var array<string, array<int, null|array{counts: array{int, int, int, int, int}, roots: \WeakMap<object, list<RootReference>>, removal_snapshots: \WeakMap<object, array<string, mixed>>}>>
      */
     private array $savepoints = [];
 
@@ -220,10 +220,11 @@ final class EloquentSubscriber implements ResetInterface
 
         $this->pendingDeletes[$model] = $model->getKey();
 
-        // the snapshot is taken before the removal: a soft delete changes the deletion date (and the update date)
+        // the snapshot is the stored state, taken before the removal: a soft delete changes the deletion date (and the
+        // update date), and the unsaved changes of the model are not written by the removal
         $configuration = $this->provider->getConfiguration();
         if ($configuration instanceof Configuration && $configuration->isFullSnapshotOnRemoveEnabled()) {
-            $this->pendingSnapshots[$model] = $model->getAttributes();
+            $this->pendingSnapshots[$model] = $model->getRawOriginal();
         }
 
         // the roots are resolved while the row (and the rows its relations point to) still exist

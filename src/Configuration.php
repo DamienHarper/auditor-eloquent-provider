@@ -7,6 +7,7 @@ namespace DH\Auditor\Provider\Eloquent;
 use DH\Auditor\Exception\InvalidArgumentException;
 use DH\Auditor\Masking\MaskStrategy;
 use DH\Auditor\Provider\ConfigurationInterface;
+use DH\Auditor\Provider\Eloquent\Auditing\Attribute\AttributeLoader;
 use DH\Auditor\Provider\Eloquent\Persistence\Reader\Reader;
 use Illuminate\Database\Eloquent\Model;
 use Symfony\Component\OptionsResolver\OptionsResolver;
@@ -268,10 +269,13 @@ final class Configuration implements ConfigurationInterface
             // Load PHP attributes for entities not yet loaded
             $pending = array_values(array_diff(array_keys($this->entities), array_keys($this->attributeLoaded)));
             if ([] !== $pending) {
-                // loadAttributes() calls setEntities(), which resets $attributeLoaded
+                // loadAttributes() calls setEntities(), which resets $attributeLoaded and the skipped entities (the merged
+                // configuration is the same, a snapshot taken before a runtime change must survive)
                 $loaded = $this->attributeLoaded;
+                $skipped = $this->skippedEntities;
                 $this->provider->loadAttributes($pending, $this->entities);
                 $this->attributeLoaded = $loaded + array_fill_keys($pending, true);
+                $this->skippedEntities = $skipped;
             }
 
             // Compute table names for each entity
@@ -452,19 +456,20 @@ final class Configuration implements ConfigurationInterface
             return $this->skippedEntities;
         }
 
+        // the configuration merged with the attributes: read by the provider once it is set, read here before (so that
+        // a runtime change made before the provider is set is not taken for the configured state)
+        $entities = $this->provider instanceof EloquentProvider
+            ? $this->getEntities()
+            : new AttributeLoader()->load(array_map(strval(...), array_keys($this->entities ?? [])), $this->entities ?? []);
+
         $skipped = [];
-        foreach ($this->getEntities() as $entity => $options) {
+        foreach ($entities as $entity => $options) {
             if (\is_array($options) && \array_key_exists('enabled', $options) && false === $options['enabled']) {
                 $skipped[(string) $entity] = true;
             }
         }
 
-        // only keep the snapshot once the attributes are loaded, so that it reflects the whole configuration
-        if ($this->initialized) {
-            $this->skippedEntities = $skipped;
-        }
-
-        return $skipped;
+        return $this->skippedEntities = $skipped;
     }
 
     private function configureOptions(OptionsResolver $resolver): void

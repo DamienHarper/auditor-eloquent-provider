@@ -84,7 +84,7 @@ trait AuditTrait
     private function diff(Model $model, array $changeset): array
     {
         $config = $this->entityConfig($model::class);
-        [$ignoredColumns, $auditedColumns] = $this->columnFilter($model);
+        [$ignoredColumns, $auditedColumns] = $this->columnFilter($model, $config);
         $changes = [];
 
         foreach ($changeset as $field => [$old, $new]) {
@@ -125,8 +125,9 @@ trait AuditTrait
      */
     private function removalSnapshot(Model $model, array $attributes, mixed $id): array
     {
-        $masks = $this->entityConfig($model::class)['masks'];
-        [$ignoredColumns, $auditedColumns] = $this->columnFilter($model);
+        $config = $this->entityConfig($model::class);
+        $masks = $config['masks'];
+        [$ignoredColumns, $auditedColumns] = $this->columnFilter($model, $config);
         $changes = [];
 
         foreach ($attributes as $field => $value) {
@@ -153,11 +154,12 @@ trait AuditTrait
      * "ignored_columns_resolver") and, when "audited_columns" is set for its entity class, is listed there: an ignored
      * attribute is never audited, even when it is allowlisted.
      *
+     * @param array{ignored_columns: array<string, true>, audited_columns: null|array<string, true>, masks: array<string, MaskStrategy>} $entityConfig the entityConfig() of the class of $model
+     *
      * @return array{array<string, true>, null|array<string, true>}
      */
-    private function columnFilter(Model $model): array
+    private function columnFilter(Model $model, array $entityConfig): array
     {
-        $entityConfig = $this->entityConfig($model::class);
         $ignoredColumns = $entityConfig['ignored_columns'];
 
         $configuration = $this->provider->getConfiguration();

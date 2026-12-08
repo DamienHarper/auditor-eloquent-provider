@@ -54,6 +54,31 @@ final class FullSnapshotOnRemoveTest extends TestCase
         $this->assertSame((int) $id, $entry->getDiffSource()['id']);
     }
 
+    public function testTheSnapshotHoldsTheStoredValues(): void
+    {
+        $post = Post::findOrFail($this->createPost()->getKey());
+        $post->title = 'Unsaved title';
+        $post->forceDelete();
+
+        // the unsaved change is not written by the removal
+        $this->assertSame(['new' => null, 'old' => 'A post'], $this->removal(Post::class, $post)->getDiffs()['title']);
+    }
+
+    public function testASoftDeleteThenAForceDeleteKeepTheFirstSnapshot(): void
+    {
+        $post = Post::findOrFail($this->createPost()->getKey());
+
+        Manager::connection()->transaction(static function () use ($post): void {
+            $post->delete();
+            $post->forceDelete();
+        });
+
+        // one remove entry, for the soft delete: its snapshot is taken before the deletion date is set
+        $entry = $this->removal(Post::class, $post);
+        $this->assertSame(['new' => null, 'old' => null], $entry->getDiffs()['deleted_at']);
+        $this->assertSame(['soft_delete' => true], $entry->extraData);
+    }
+
     public function testTheSnapshotHoldsTheAttributesOfTheModel(): void
     {
         $post = $this->createPost();

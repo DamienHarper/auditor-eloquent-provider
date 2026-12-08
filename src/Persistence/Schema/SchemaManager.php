@@ -66,7 +66,9 @@ final readonly class SchemaManager
 
             /** @var Configuration $configuration */
             $configuration = $this->provider->getConfiguration();
-            if ($configuration->hasRoots() && !$schema->hasTable($configuration->getRootIndexTableName())) {
+            // the index is only written for the entities that have an audit table
+            $hasRoots = array_any(array_keys($entities), fn (int|string $entity): bool => $configuration->hasRoots((string) $entity) && $this->provider->hasAuditTable((string) $entity));
+            if ($hasRoots && !$schema->hasTable($configuration->getRootIndexTableName())) {
                 $this->createRootIndexTable($storageService);
             }
         }
