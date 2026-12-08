@@ -119,8 +119,8 @@ $configuration = new Configuration([
   entry. Inserts and removals are still audited.
 - `null` or no `audited_columns` (the default) audits every attribute; `[]` audits no attribute, so only inserts and
   removals are recorded (with empty diffs, or the allowlisted attributes with `full_snapshot_on_remove`).
-- A natural key (not incrementing) appears in the diffs only when it is listed; a generated key never does. Every
-  entry still records the key (`object_id` and the diff `source`).
+- The key of the model appears in the diffs only when it is listed (a generated key is otherwise left out of an
+  insert, see [Schema](schema.md)). Every entry still records the key (`object_id` and the diff `source`).
 - An allowlist cannot audit an ignored attribute: global and per-model `ignored_columns`, `#[Ignore]` and the
   `ignored_columns_resolver` always win (see [Which columns are audited](#which-columns-are-audited)).
 - There is no attribute for it: the allowlist only exists in the configuration.
@@ -293,7 +293,8 @@ diff when its old and new values are JSON objects or arrays: only the keys that 
 ```
 
 - `Entry::isDeepDiff('options')` tells a deep diff from a field diff.
-- The same JSON written differently (spaces, escaping) is not a change: Eloquent compares the decoded values.
+- The same JSON written differently (spaces, escaping) or with its keys in another order is not a change.
+- A JSON value set to null records each of its keys as `old`.
 - An empty JSON array or object inserted gives an empty deep diff (`"options": []`), as in the Doctrine provider.
 - A masked field, an encrypted cast (`encrypted:array`, `AsEncryptedArrayObject`…) and a JSON scalar (`"text"`, `42`)
   are recorded as field diffs, with the raw JSON as their values.
@@ -319,7 +320,7 @@ $configuration = new Configuration([
   attributes given to a model created in the same process, not the columns left to their default value.
 - The values are recorded as the model holds them (as in an `insert` entry), masked by `#[Mask]`, and filtered by
   the rules of [Which columns are audited](#which-columns-are-audited). A generated key is left out, as in an
-  `insert` entry (the `source` block holds it); a natural key is recorded. Unlike Doctrine, foreign keys are recorded
+  `insert` entry (the `source` block holds it), unless `audited_columns` lists it; a natural key is recorded. Unlike Doctrine, foreign keys are recorded
   as raw values, not as the summary of the related model.
 
 The snapshot makes `remove` entries larger.

@@ -12,6 +12,8 @@ use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Author;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\ClassDiffLabelWithoutField;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\ClassIgnoreWithoutField;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\ClassMaskWithoutField;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\ClassRelabelledProduct;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\PropertyDiffLabelWithField;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Product;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\RelabelledProduct;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\RootedComment;
@@ -138,6 +140,21 @@ final class AttributeLoaderTest extends TestCase
             'secret_category_id' => CategoryLabelResolver::class,
             'price' => 'App\Resolver\PriceLabelResolver',
         ], $result[Product::class]['diff_label_resolvers']);
+    }
+
+    public function testAClassLevelDiffLabelWinsOverAnInheritedPropertyLevelOne(): void
+    {
+        $result = new AttributeLoader()->load([ClassRelabelledProduct::class], [ClassRelabelledProduct::class => []]);
+
+        $this->assertSame('App\Resolver\ChildLabelResolver', $result[ClassRelabelledProduct::class]['diff_label_resolvers']['category_id']);
+    }
+
+    public function testDiffLabelOnAPropertyCannotNameAField(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('Invalid #[DiffLabel] attribute on "'.PropertyDiffLabelWithField::class.'::$category": leave "field" out on a property, the property is the field.');
+
+        new AttributeLoader()->load([PropertyDiffLabelWithField::class]);
     }
 
     public function testDiffLabelOnTheClassMustNameItsField(): void

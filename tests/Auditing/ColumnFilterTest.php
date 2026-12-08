@@ -71,6 +71,15 @@ final class ColumnFilterTest extends TestCase
         $this->assertSame(['title'], array_keys($diffs));
     }
 
+    public function testAnAllowlistedGeneratedKeyIsAudited(): void
+    {
+        $this->configure([Post::class => ['audited_columns' => ['id', 'title']]]);
+
+        $post = $this->createPost();
+
+        $this->assertSame(['id', 'title'], $this->sortedKeys($this->entries($post)[0]->getDiffs()));
+    }
+
     public function testAnEmptyAllowlistAuditsNoAttribute(): void
     {
         $this->configure([Post::class => ['audited_columns' => []]]);

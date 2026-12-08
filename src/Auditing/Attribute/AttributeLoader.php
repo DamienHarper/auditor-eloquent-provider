@@ -215,7 +215,7 @@ final class AttributeLoader
 
     /**
      * #[DiffLabel] fields (on the properties and on the class) and the FQCN of their resolver. A property-level
-     * attribute wins over a class-level one for the same field, and a class over its parents.
+     * attribute wins over a class-level one of the same class for the same field, and a class over its parents.
      *
      * @return array<string, string>
      */
@@ -234,8 +234,18 @@ final class AttributeLoader
         }
 
         foreach ($reflection->getProperties() as $property) {
+            // the inherited properties are read with their class, before the class attributes of this one
+            if ($property->getDeclaringClass()->getName() !== $reflection->getName()) {
+                continue;
+            }
+
             foreach ($property->getAttributes(DiffLabel::class, \ReflectionAttribute::IS_INSTANCEOF) as $attribute) {
-                $resolvers[$property->getName()] = $attribute->newInstance()->resolver;
+                $diffLabel = $attribute->newInstance();
+                if (null !== $diffLabel->field) {
+                    throw new InvalidArgumentException(\sprintf('Invalid #[DiffLabel] attribute on "%s::$%s": leave "field" out on a property, the property is the field.', $reflection->getName(), $property->getName()));
+                }
+
+                $resolvers[$property->getName()] = $diffLabel->resolver;
             }
         }
 

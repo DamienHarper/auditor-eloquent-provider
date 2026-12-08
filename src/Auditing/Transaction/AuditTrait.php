@@ -103,7 +103,8 @@ trait AuditTrait
      * new values are JSON objects or arrays (or null), is recorded as a deep diff: only the keys that changed, each
      * with its "old" and/or "new" value, nested like the value. A deep diff shaped like a field diff (a JSON object
      * whose own keys are "old"/"new") is told apart by "deep_diffs", which lists the fields recorded as deep diffs. An
-     * empty JSON array or object inserted (or set to null) gives an empty deep diff, as in the Doctrine provider.
+     * empty JSON array or object inserted (or set to null) gives an empty deep diff, as in the Doctrine provider; a
+     * JSON value whose keys only changed order is not a change.
      *
      * @param array<string, array{0: mixed, 1: mixed}> $changeset field => [old value, new value]
      *
@@ -117,7 +118,7 @@ trait AuditTrait
         $deepDiffs = [];
 
         foreach ($changeset as $field => [$old, $new]) {
-            if (!self::isAuditedColumn($field, $ignoredColumns, $auditedColumns)) {
+            if (self::isGeneratedKey($model, $field, $auditedColumns) || !self::isAuditedColumn($field, $ignoredColumns, $auditedColumns)) {
                 continue;
             }
 
@@ -143,8 +144,12 @@ trait AuditTrait
                 $decodedOld = self::decodeJson($o);
                 $decodedNew = self::decodeJson($n);
                 if (false !== $decodedOld && false !== $decodedNew) {
-                    $changes[$field] = $this->deepDiff($decodedOld, $decodedNew);
-                    $deepDiffs[] = $field;
+                    $deep = $this->deepDiff($decodedOld, $decodedNew);
+                    // Eloquent takes keys in another order for a change: the deep diff, keyed, sees none
+                    if ([] !== $deep || null === $decodedOld || null === $decodedNew) {
+                        $changes[$field] = $deep;
+                        $deepDiffs[] = $field;
+                    }
 
                     continue;
                 }
@@ -294,7 +299,8 @@ trait AuditTrait
     /**
      * Builds the diff envelope of a removal when "full_snapshot_on_remove" is on: every audited attribute of the model,
      * as it was before the removal, with its value as "old" and a null "new" (null values included). A generated key
-     * is left out, as in an insert (a natural key is recorded). The values of a #[Mask] field are masked.
+     * is left out unless "audited_columns" lists it, as in an insert (a natural key is recorded). The values of a
+     * #[Mask] field are masked.
      *
      * @param array<string, mixed> $attributes the attributes of the model before the removal
      *
@@ -309,8 +315,7 @@ trait AuditTrait
 
         foreach ($attributes as $field => $value) {
             $field = (string) $field;
-            // a generated key is left out, as in an insert: the "source" holds it
-            if ($model->getIncrementing() && $field === $model->getKeyName()) {
+            if (self::isGeneratedKey($model, $field, $auditedColumns)) {
                 continue;
             }
 
@@ -351,6 +356,17 @@ trait AuditTrait
         }
 
         return [$ignoredColumns, $entityConfig['audited_columns']];
+    }
+
+    /**
+     * Tells whether the field is the generated (incrementing) key of the model and is not listed in "audited_columns":
+     * such a key is not recorded as a change, as in the Doctrine provider, since the "source" of the diff holds it.
+     *
+     * @param null|array<string, true> $auditedColumns
+     */
+    private static function isGeneratedKey(Model $model, string $field, ?array $auditedColumns): bool
+    {
+        return $model->getIncrementing() && $field === $model->getKeyName() && !isset($auditedColumns[$field]);
     }
 
     /**

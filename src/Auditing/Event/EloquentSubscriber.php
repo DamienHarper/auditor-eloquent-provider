@@ -144,12 +144,9 @@ final class EloquentSubscriber implements ResetInterface
             return;
         }
 
-        // a generated key (set by the INSERT) is not recorded as a change: the "source" of the diff holds it, as in
-        // the Doctrine provider; a natural key is part of the attributes
         $attributes = $this->pendingInserts[$model] ?? $model->getAttributes();
-        if ($model->getIncrementing()) {
-            unset($attributes[$model->getKeyName()]);
-        }
+        // the key is set by the INSERT: diff() leaves a generated key out unless "audited_columns" lists it
+        $attributes[$model->getKeyName()] = $model->getKey();
         unset($this->pendingInserts[$model]);
 
         $transaction = $this->getOrCreateTransaction($model->getConnection()->getName());

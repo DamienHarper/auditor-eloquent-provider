@@ -54,6 +54,16 @@ final class FullSnapshotOnRemoveTest extends TestCase
         $this->assertSame((int) $id, $entry->getDiffSource()['id']);
     }
 
+    public function testAnAllowlistedGeneratedKeyIsPartOfTheSnapshot(): void
+    {
+        $this->configuration()->setEntities([Post::class => ['audited_columns' => ['id', 'title']]]);
+
+        $post = Post::findOrFail($this->createPost()->getKey());
+        $post->forceDelete();
+
+        $this->assertSame(['id', 'title'], array_keys($this->normalized($this->removal(Post::class, $post)->getDiffs())));
+    }
+
     public function testANaturalKeyIsRecorded(): void
     {
         $this->configuration()->setEntities([Country::class => []]);

@@ -263,14 +263,15 @@ final class CategoryResolver implements DiffLabelResolverInterface
 | `field`    | `?string` | On the class only | Name of the field; leave it out on a property           |
 
 - The attribute is repeatable on the class, once per field. A property-level `#[DiffLabel]` wins over a class-level
-  one for the same field, and the attributes of a parent class are inherited.
+  one of the same class for the same field (leave `field` out on a property: naming it throws an
+  `InvalidArgumentException`), and the attributes of a class win over the ones it inherits.
 - The `diff_label_resolvers` model option sets resolvers without attributes
   (`'diff_label_resolvers' => ['category_id' => CategoryResolver::class]`); it is merged field by field with the
   attributes.
 - Labels apply to the field diffs of `insert` and `update` entries, not to JSON deep diffs nor to the
   `full_snapshot_on_remove` snapshot. A null value gets no label.
 - A resolver runs when the entries are written (at the commit, or right after the change in auto-commit mode): it
-  must not write to the audited connection.
+  must not write to the audited connection, and an exception it throws rolls the transaction back.
 
 ### Wiring resolvers
 

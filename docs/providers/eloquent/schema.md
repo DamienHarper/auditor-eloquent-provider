@@ -63,7 +63,7 @@ CREATE TABLE posts_audit (
 ```
 
 - `old` and `new` are always both present (an insert has `old: null`, a field set to null has `new: null`).
-- A generated (incrementing) key is not a change: the `source` block holds it. A natural key is recorded.
+- A generated (incrementing) key is not a change, unless the `audited_columns` of the model list it: the `source` block holds it. A natural key is recorded.
 - A removal has empty `changes`, unless `full_snapshot_on_remove` is on: it then records every audited attribute as `old`, with a null `new` (see [Configuration](configuration.md#-full-snapshot-on-remove)).
 - Associations and dissociations (pivot models) carry `source`, `target`, `is_owning_side` and `join_table` instead of `changes`.
 - `source.label` is the label given by the `entity_label_resolver`, or else the string representation of the model when its class defines `__toString()`, or else `Class#id`.

@@ -255,6 +255,16 @@ final class DiffFormatTest extends TestCase
         $this->assertNull($update->getDiffs()['category_id']['new']);
     }
 
+    public function testKeysOnlyReorderedAreNotAChange(): void
+    {
+        $product = $this->createProduct(['options' => ['a' => 1, 'b' => 2]]);
+        $product->options = ['b' => 2, 'a' => 1];
+        $product->save();
+
+        // Eloquent takes the field for changed, the audit records no update
+        $this->assertCount(1, $this->entries($product));
+    }
+
     public function testTheSameJsonWrittenDifferentlyIsNotAChange(): void
     {
         Manager::table('products')->insert(['options' => '{"color": "red"}']);
