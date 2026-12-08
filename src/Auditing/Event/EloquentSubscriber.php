@@ -476,11 +476,8 @@ final class EloquentSubscriber implements ResetInterface
         try {
             $this->provider->getTransactionManager()->process($transaction);
             $buffer->flush();
-        } catch (\Throwable $throwable) {
-            $buffer->discard();
-
-            throw $throwable;
         } finally {
+            // on failure, the buffered entries are dropped with the buffer
             $this->provider->useInsertBuffer($previous);
         }
     }
