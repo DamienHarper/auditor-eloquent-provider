@@ -173,7 +173,8 @@ final class RootIndexRebuilder
             ++$entries;
             $version = $this->schemaVersion($row);
             $diffs = $this->diffs($row['diffs'] ?? null);
-            $transactionId = \is_scalar($row['transaction_id'] ?? null) ? (string) $row['transaction_id'] : '';
+            // a CHAR column comes back padded with spaces on PostgreSQL
+            $transactionId = \is_scalar($row['transaction_id'] ?? null) ? mb_trim((string) $row['transaction_id']) : '';
             $isLegacy = 2 > $version || '' === $transactionId;
             if (null === $diffs) {
                 if ($isLegacy) {
