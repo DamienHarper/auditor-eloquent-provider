@@ -30,7 +30,8 @@ final class ColumnFilterTest extends TestCase
     {
         $diffs = $this->entries($this->createPost())[0]->getDiffs();
 
-        $this->assertSame(['author_id', 'body', 'id', 'title'], $this->sortedKeys($diffs));
+        // the generated key is in the "source", not in the changes
+        $this->assertSame(['author_id', 'body', 'title'], $this->sortedKeys($diffs));
     }
 
     public function testOnlyTheAllowlistedAttributesAreAudited(): void
@@ -97,8 +98,8 @@ final class ColumnFilterTest extends TestCase
         $draft = $this->createPost('Draft');
         $published = $this->createPost('Published');
 
-        $this->assertSame(['author_id', 'id', 'title'], $this->sortedKeys($this->entries($draft)[0]->getDiffs()));
-        $this->assertSame(['author_id', 'body', 'id', 'title'], $this->sortedKeys($this->entries($published)[0]->getDiffs()));
+        $this->assertSame(['author_id', 'title'], $this->sortedKeys($this->entries($draft)[0]->getDiffs()));
+        $this->assertSame(['author_id', 'body', 'title'], $this->sortedKeys($this->entries($published)[0]->getDiffs()));
         $this->assertContains($draft, $seen);
         $this->assertContains($published, $seen);
     }
@@ -108,7 +109,7 @@ final class ColumnFilterTest extends TestCase
         $this->configuration()->setIgnoredColumnsResolver(new class implements IgnoredColumnsResolverInterface {
             public function __invoke(Model $model): array
             {
-                return ['id', 'body', 'author_id'];
+                return ['body', 'author_id'];
             }
         });
 

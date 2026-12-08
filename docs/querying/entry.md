@@ -96,7 +96,7 @@ With `full_snapshot_on_remove`, `changes` holds every audited attribute before t
 ```json
 {
   "source":  { "id": 42, "class": "App\\Model\\Post", "label": "Hello auditor!", "table": "posts" },
-  "changes": { "id": { "new": null, "old": 42 }, "title": { "new": null, "old": "Hello auditor!" } }
+  "changes": { "title": { "new": null, "old": "Hello auditor!" }, "body": { "new": null, "old": "Some text" } }
 }
 ```
 

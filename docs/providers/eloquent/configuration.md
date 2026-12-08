@@ -119,8 +119,8 @@ $configuration = new Configuration([
   entry. Inserts and removals are still audited.
 - `null` or no `audited_columns` (the default) audits every attribute; `[]` audits no attribute, so only inserts and
   removals are recorded (with empty diffs, or the allowlisted attributes with `full_snapshot_on_remove`).
-- The key of the model appears in the diffs only when it is listed, but every entry still records it (`object_id`
-  and the diff `source`).
+- A natural key (not incrementing) appears in the diffs only when it is listed; a generated key never does. Every
+  entry still records the key (`object_id` and the diff `source`).
 - An allowlist cannot audit an ignored attribute: global and per-model `ignored_columns`, `#[Ignore]` and the
   `ignored_columns_resolver` always win (see [Which columns are audited](#which-columns-are-audited)).
 - There is no attribute for it: the allowlist only exists in the configuration.
@@ -315,10 +315,11 @@ $configuration = new Configuration([
   are left out. A model soft deleted then force deleted in the same transaction has one `remove` entry, with the
   snapshot of its first removal.
 - It holds the attributes the model holds: all the columns of a model read from the database, but only the
-  attributes given to a model created in the same process (and its key), not the columns left to their default value.
+  attributes given to a model created in the same process, not the columns left to their default value.
 - The values are recorded as the model holds them (as in an `insert` entry), masked by `#[Mask]`, and filtered by
-  the rules of [Which columns are audited](#which-columns-are-audited). Unlike Doctrine, foreign keys are recorded as
-  raw values, not as the summary of the related model, and the key of the model is recorded too.
+  the rules of [Which columns are audited](#which-columns-are-audited). A generated key is left out, as in an
+  `insert` entry (the `source` block holds it); a natural key is recorded. Unlike Doctrine, foreign keys are recorded
+  as raw values, not as the summary of the related model.
 
 The snapshot makes `remove` entries larger.
 

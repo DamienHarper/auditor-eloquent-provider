@@ -296,8 +296,8 @@ trait AuditTrait
 
     /**
      * Builds the diff envelope of a removal when "full_snapshot_on_remove" is on: every audited attribute of the model,
-     * as it was before the removal, with its value as "old" and a null "new" (null values included). The key of the
-     * model is recorded, as in an insert. The values of a #[Mask] field are masked.
+     * as it was before the removal, with its value as "old" and a null "new" (null values included). A generated key
+     * is left out, as in an insert (a natural key is recorded). The values of a #[Mask] field are masked.
      *
      * @param array<string, mixed> $attributes the attributes of the model before the removal
      *
@@ -312,6 +312,11 @@ trait AuditTrait
 
         foreach ($attributes as $field => $value) {
             $field = (string) $field;
+            // a generated key is left out, as in an insert: the "source" holds it
+            if ($model->getIncrementing() && $field === $model->getKeyName()) {
+                continue;
+            }
+
             if (!self::isAuditedColumn($field, $ignoredColumns, $auditedColumns)) {
                 continue;
             }
