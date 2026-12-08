@@ -203,7 +203,7 @@ final class RootIndexRebuilderTest extends TestCase
     public function testALabelledForeignKeyIsReplayed(): void
     {
         $entry = Manager::table('comments_audit')->where('object_id', '1')->where('type', 'update')->first();
-        $this->assertNotNull($entry);
+        $this->assertInstanceOf(\stdClass::class, $entry);
         $diffs = json_decode((string) $entry->diffs, true);
         $diffs['changes']['post_id']['new'] = ['value' => 1, 'label' => 'First post'];
         Manager::table('comments_audit')->where('id', $entry->id)->update(['diffs' => json_encode($diffs)]);
@@ -310,7 +310,7 @@ final class RootIndexRebuilderTest extends TestCase
     public function testAnEntryWithoutSourceIsReadAsTheOnlyModelOfItsTable(): void
     {
         $entry = Manager::table('comments_audit')->where('object_id', '1')->where('type', 'update')->first();
-        $this->assertNotNull($entry);
+        $this->assertInstanceOf(\stdClass::class, $entry);
         $diffs = json_decode((string) $entry->diffs, true);
         unset($diffs['source']);
         Manager::table('comments_audit')->where('id', $entry->id)->update(['diffs' => json_encode($diffs)]);
@@ -355,7 +355,7 @@ final class RootIndexRebuilderTest extends TestCase
         Note::create(['body' => 'On a post', 'notable_type' => Post::class, 'notable_id' => 1]);
 
         $entry = Manager::table('notes_audit')->first();
-        $this->assertNotNull($entry);
+        $this->assertInstanceOf(\stdClass::class, $entry);
         $diffs = json_decode((string) $entry->diffs, true);
         $diffs['changes']['notable_type']['new'] = 'App\Models\Gone';
         Manager::table('notes_audit')->where('id', $entry->id)->update(['diffs' => json_encode($diffs)]);

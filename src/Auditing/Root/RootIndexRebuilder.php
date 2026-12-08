@@ -176,7 +176,11 @@ final class RootIndexRebuilder
             $transactionId = \is_scalar($row['transaction_id'] ?? null) ? (string) $row['transaction_id'] : '';
             $isLegacy = 2 > $version || '' === $transactionId;
             if (null === $diffs) {
-                $isLegacy ? ++$legacy : ++$unreadable;
+                if ($isLegacy) {
+                    ++$legacy;
+                } else {
+                    ++$unreadable;
+                }
 
                 continue;
             }
@@ -184,7 +188,9 @@ final class RootIndexRebuilder
             // several models may share an audit table: the class of an entry is read from the source of its diffs
             $entity = $this->entryClass($diffs, $version) ?? $single;
             if (null === $entity || !isset($entities[$entity])) {
-                $isLegacy && ++$legacy;
+                if ($isLegacy) {
+                    ++$legacy;
+                }
 
                 continue;
             }
