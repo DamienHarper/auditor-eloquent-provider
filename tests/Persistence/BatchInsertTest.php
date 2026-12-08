@@ -5,8 +5,12 @@ declare(strict_types=1);
 namespace DH\Auditor\Provider\Eloquent\Tests\Persistence;
 
 use DH\Auditor\Event\LifecycleEvent;
+use DH\Auditor\Provider\AbstractProvider;
+use DH\Auditor\Provider\ConfigurationInterface;
 use DH\Auditor\Provider\Eloquent\Configuration;
+use DH\Auditor\Provider\Eloquent\Persistence\AuditInsertBuffer;
 use DH\Auditor\Provider\Eloquent\Persistence\Schema\SchemaManager;
+use DH\Auditor\Provider\Eloquent\Service\StorageService;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Comment;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Post;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Tag;
@@ -213,6 +217,112 @@ final class BatchInsertTest extends TestCase
         $this->assertIsInt($event->getPayload()['id'] ?? null);
     }
 
+    public function testWithoutTheOptionTheIdOfTheEntryIsInThePayload(): void
+    {
+        $this->useBatchSize(0);
+        $payloads = $this->recordPayloads();
+
+        $this->getDefaultConnection()->transaction(static function (): void {
+            $post = Post::findOrFail(1);
+            $post->title = 'Not batched';
+            $post->save();
+        });
+
+        $this->assertCount(1, $payloads);
+        $this->assertIsInt($payloads[0]['id'] ?? null);
+    }
+
+    public function testAFailedWriteInAutoCommitModeIsNotReplayed(): void
+    {
+        Manager::schema()->drop('posts_audit');
+
+        try {
+            $post = Post::findOrFail(1);
+            $post->title = 'Auto-commit';
+            $post->save();
+            $this->fail('The write fails.');
+        } catch (\PDOException $pdoException) {
+            $this->assertStringContainsString('posts_audit', $pdoException->getMessage());
+        }
+
+        new SchemaManager($this->provider)->updateAuditSchema();
+        $tag = Tag::findOrFail(1);
+        $tag->title = 'Auto-commit';
+        $tag->save();
+
+        // the change of the failed write is not written with the next one
+        $this->assertSame(0, Manager::table('posts_audit')->count());
+        $this->assertSame(1, Manager::table('tags_audit')->where('object_id', '1')->where('type', 'update')->count());
+    }
+
+    public function testTheBufferOfAnotherCommitIsRestored(): void
+    {
+        $before = Manager::table('posts_audit')->count();
+        $outer = new AuditInsertBuffer(self::BATCH_SIZE);
+        $this->provider->useInsertBuffer($outer);
+
+        $this->getDefaultConnection()->transaction(static function (): void {
+            $post = Post::findOrFail(1);
+            $post->title = 'Inner commit';
+            $post->save();
+        });
+
+        $this->assertSame($outer, $this->provider->useInsertBuffer(null));
+        // the entries of the inner commit are written by it
+        $this->assertCount(0, $outer);
+        $this->assertSame($before + 1, Manager::table('posts_audit')->count());
+    }
+
+    public function testResetForgetsTheBuffer(): void
+    {
+        $this->provider->useInsertBuffer(new AuditInsertBuffer(self::BATCH_SIZE));
+        $this->provider->reset();
+
+        $this->assertNull($this->provider->useInsertBuffer(null));
+    }
+
+    /**
+     * The auditor ignores the exception of a storage provider when another one persisted the entry: the failure to
+     * buffer an entry must still fail the commit, as the failure to write it does.
+     */
+    public function testAFailureToBufferAnEntryFailsTheCommit(): void
+    {
+        $other = new class extends AbstractProvider {
+            public function __construct()
+            {
+                $this->configuration = new class implements ConfigurationInterface {};
+            }
+
+            public function persist(LifecycleEvent $event): void {}
+
+            public function supportsStorage(): bool
+            {
+                return true;
+            }
+
+            public function supportsAuditing(): bool
+            {
+                return false;
+            }
+        };
+        $this->provider->getAuditor()->registerProvider($other);
+        $this->provider->registerStorageService(new StorageService('other', $this->getDefaultConnection()));
+        $this->configuration()->setStorageMapper(static fn (): never => throw new \RuntimeException('No storage.'));
+
+        try {
+            $this->getDefaultConnection()->transaction(static function (): void {
+                $post = Post::findOrFail(1);
+                $post->title = 'Never committed';
+                $post->save();
+            });
+            $this->fail('The commit fails.');
+        } catch (\RuntimeException $runtimeException) {
+            $this->assertSame('No storage.', $runtimeException->getMessage());
+        }
+
+        $this->assertSame('First post', Post::findOrFail(1)->title);
+    }
+
     /**
      * @return \ArrayObject<int, array<string, mixed>>
      */
@@ -242,7 +352,7 @@ final class BatchInsertTest extends TestCase
      * Replaces the provider by one with another batch size, on a new event dispatcher so that the changes are not
      * audited twice.
      *
-     * @param positive-int $batchSize
+     * @param int<0, max> $batchSize
      */
     private function useBatchSize(int $batchSize): void
     {

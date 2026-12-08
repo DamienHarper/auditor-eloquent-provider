@@ -117,6 +117,23 @@ final class AuditInsertBufferTest extends TestCase
         $buffer->flush();
     }
 
+    public function testAFailureDropsTheBufferedRows(): void
+    {
+        $buffer = new AuditInsertBuffer(1_000);
+        $buffer->add($this->pdo, 'others', ['a'], ['name']);
+        $buffer->fail(new \RuntimeException('failure'));
+
+        $this->assertCount(0, $buffer);
+
+        try {
+            $buffer->flush();
+            $this->fail('The failure is thrown.');
+        } catch (\RuntimeException) {
+        }
+
+        $this->assertSame(0, $this->rows('others'));
+    }
+
     public function testDiscardForgetsTheRowsAndTheFailure(): void
     {
         $buffer = new AuditInsertBuffer(1_000);
