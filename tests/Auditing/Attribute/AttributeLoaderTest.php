@@ -13,8 +13,8 @@ use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\ClassDiffLabelWithoutField
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\ClassIgnoreWithoutField;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\ClassMaskWithoutField;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\ClassRelabelledProduct;
-use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\PropertyDiffLabelWithField;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Product;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\PropertyDiffLabelWithField;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\RelabelledProduct;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\RootedComment;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\UnmarkedAccount;
