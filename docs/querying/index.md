@@ -99,7 +99,9 @@ foreach ($result['results'] as $entry) {
 ## 🔎 Querying by Transaction
 
 Every entry written in the same database transaction (or by the same auto-committed save) carries the same
-`transaction_id`, a ULID. Retrieve all of them across all configured models:
+`transaction_id`, a ULID. Nested transactions (savepoints) belong to the outermost one: the entries are written just
+before it is committed, and the changes made inside a nested transaction that is rolled back are not audited. Retrieve all of
+them across all configured models:
 
 ```php
 <?php

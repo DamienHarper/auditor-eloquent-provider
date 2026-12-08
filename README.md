@@ -29,8 +29,8 @@ It creates audit logs for all Eloquent model lifecycle changes:
   blame context (an import, a scheduled job…) are recorded.
 - sensitive fields can be masked (`#[Mask]`): the change is recorded without its values.
 - the entries of related models can be gathered in the history of a root model (`#[AuditRoot]`).
-- audit entries are inserted within the same database transaction as the originating change, when the outermost
-  transaction is committed.
+- inside a database transaction, audit entries are inserted in that same transaction, just before it is committed:
+  if they cannot be written, the transaction is rolled back.
 
 `EloquentProvider` supports the following RDBMS:
 * MySQL
