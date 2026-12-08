@@ -16,19 +16,19 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout auditor-eloquent-provider
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           ref: ${{ inputs.tag || github.ref }}
 
       - name: Checkout auditor-docs
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           repository: DamienHarper/auditor-docs
           path: auditor-docs
           token: ${{ secrets.AUDITOR_DOCS_PAT }}
 
       - name: Setup Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@v7
         with:
           node-version: '20'
           cache: 'npm'
@@ -42,40 +42,71 @@ jobs:
         id: versions
         env:
           TAG: ${{ inputs.tag || github.ref_name }}
+          VERSIONS_FILE: auditor-docs/auditor-eloquent-provider_versions.json
         run: |
-          MAJOR=$(echo "$TAG" | cut -d. -f1)
-          MINOR=$(echo "$TAG" | cut -d. -f2)
-          PATCH=$(echo "$TAG" | cut -d. -f3)
-          NEW_LABEL="${MAJOR}.x"
-          VERSIONS_FILE="./auditor-docs/auditor-eloquent-provider_versions.json"
-          LATEST_FROZEN=$(node -e "const v=require('${VERSIONS_FILE}'); console.log(v[0] || '')")
-          LATEST_FROZEN_MAJOR=$(echo "$LATEST_FROZEN" | cut -d. -f1)
-          echo "tag=$TAG" >> $GITHUB_OUTPUT
-          echo "new_label=$NEW_LABEL" >> $GITHUB_OUTPUT
-          echo "latest_frozen=$LATEST_FROZEN" >> $GITHUB_OUTPUT
-          echo "latest_frozen_major=$LATEST_FROZEN_MAJOR" >> $GITHUB_OUTPUT
-          if [ -n "$LATEST_FROZEN" ] && [ "$MAJOR" -gt "$LATEST_FROZEN_MAJOR" ] && [ "$MINOR" -eq "0" ] && [ "$PATCH" -eq "0" ]; then
-            echo "freeze=true" >> $GITHUB_OUTPUT
+          # A manual run can be given any string: only a release tag is synced.
+          if ! [[ "$TAG" =~ ^([0-9]+)\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::$TAG is not a release tag (X.Y.Z)."
+            exit 1
+          fi
+          MAJOR="${BASH_REMATCH[1]}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          skip() {
+            echo "::notice::$1"
+            echo "sync=false" >> "$GITHUB_OUTPUT"
+            echo "freeze=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+          # Only the highest release tag of a major is synced: a tag of an older minor (maintenance branch), or a run
+          # that starts after a newer tag was pushed, would replace newer docs.
+          HIGHEST=$(git ls-remote --tags --refs origin "refs/tags/${MAJOR}.*" | sed 's#.*refs/tags/##' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)
+          if [ "$TAG" != "$HIGHEST" ]; then
+            skip "$HIGHEST is the latest ${MAJOR}.x release, tag $TAG is not synced."
+          fi
+          # Frozen versions: the step fails if the file cannot be read.
+          FROZEN=$(node -e 'const v = require(require("path").resolve(process.argv[1])); if (!Array.isArray(v)) throw new Error(process.argv[1] + " is not a list"); console.log(v.join(" "))' "$VERSIONS_FILE")
+          # Major of the published docs: the one after the latest frozen version (currentVersionLabel() in
+          # auditor-docs/docusaurus.config.mjs), 1 when none is frozen.
+          LATEST_FROZEN=$(printf '%s\n' $FROZEN | sort -V | tail -n 1)
+          if [ -n "$LATEST_FROZEN" ]; then
+            PUBLISHED=$(( ${LATEST_FROZEN%%.*} + 1 ))
           else
-            echo "freeze=false" >> $GITHUB_OUTPUT
+            PUBLISHED=1
+          fi
+          if [[ " $FROZEN " == *" ${MAJOR}.x "* ]] || [ "$MAJOR" -lt "$PUBLISHED" ]; then
+            # A tag of an older major comes from a maintenance branch: syncing it would overwrite the published docs.
+            skip "The published docs are ${PUBLISHED}.x, tag $TAG is not synced."
+          fi
+          if [ "$MAJOR" -gt $(( PUBLISHED + 1 )) ]; then
+            # Freezing the published docs would label the new ones (PUBLISHED+1).x.
+            echo "::error::The published docs are ${PUBLISHED}.x: tag $TAG skips a major, freeze and label the docs by hand."
+            exit 1
+          fi
+          echo "sync=true" >> "$GITHUB_OUTPUT"
+          echo "frozen=$FROZEN" >> "$GITHUB_OUTPUT"
+          if [ "$MAJOR" -gt "$PUBLISHED" ]; then
+            # A new major: freeze the published docs before replacing them, also when the X.0.0 run did not sync.
+            echo "freeze=true" >> "$GITHUB_OUTPUT"
+            echo "freeze_label=${PUBLISHED}.x" >> "$GITHUB_OUTPUT"
+          else
+            echo "freeze=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Freeze current version (on major bump x.0.0 only)
+      - name: Freeze the published major
         if: steps.versions.outputs.freeze == 'true'
-        run: |
-          cd auditor-docs
-          PREV_MAJOR=$(( ${{ steps.versions.outputs.latest_frozen_major }} + 0 ))
-          FREEZE_LABEL="${PREV_MAJOR}.x"
-          if ! node -e "process.exit(require('./auditor-eloquent-provider_versions.json').includes('${FREEZE_LABEL}') ? 0 : 1)"; then
-            npm run docusaurus -- docs:version:auditor-eloquent-provider "${FREEZE_LABEL}"
-          fi
+        working-directory: auditor-docs
+        env:
+          FREEZE_LABEL: ${{ steps.versions.outputs.freeze_label }}
+        run: npm run docusaurus -- docs:version:auditor-eloquent-provider "$FREEZE_LABEL"
 
       - name: Sync docs
+        if: steps.versions.outputs.sync == 'true'
         run: |
           rm -rf auditor-docs/docs/auditor-eloquent-provider
           cp -r docs/ auditor-docs/docs/auditor-eloquent-provider
 
       - name: Inject Docusaurus front matter into index.md
+        if: steps.versions.outputs.sync == 'true'
         run: |
           INDEX="auditor-docs/docs/auditor-eloquent-provider/index.md"
           if ! head -1 "$INDEX" | grep -q '^---'; then
@@ -84,12 +115,35 @@ jobs:
           fi
 
       - name: Commit and push
+        if: steps.versions.outputs.sync == 'true'
         env:
           TAG: ${{ steps.versions.outputs.tag }}
+          FROZEN: ${{ steps.versions.outputs.frozen }}
+          VERSIONS_FILE: auditor-eloquent-provider_versions.json
         run: |
           cd auditor-docs
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add -A
           git diff --staged --quiet || git commit -m "chore: sync auditor-eloquent-provider docs from tag $TAG"
-          git push
+          # The other packages push to auditor-docs too: rebase on their commits and retry.
+          for attempt in 1 2 3 4 5; do
+            if git push; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 5 ]; then
+              break
+            fi
+            sleep $(( attempt * 5 ))
+            if ! git pull --rebase; then
+              git rebase --abort || true
+              break
+            fi
+            # Another run of this package froze a version meanwhile: the docs computed here are stale.
+            if [ "$(git show "@{u}:$VERSIONS_FILE" | node -e 'let s = ""; process.stdin.on("data", (d) => s += d).on("end", () => console.log(JSON.parse(s).join(" ")))')" != "$FROZEN" ]; then
+              echo "::error::The frozen versions of auditor-docs changed during the sync: run it again."
+              exit 1
+            fi
+          done
+          echo "::error::Could not push to auditor-docs."
+          exit 1
