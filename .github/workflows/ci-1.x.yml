@@ -92,6 +92,7 @@ jobs:
         illuminate:
           - '11.*'
           - '12.*'
+          - '13.*'
         db:
           - sqlite
           - mysql

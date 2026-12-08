@@ -103,7 +103,8 @@ final class Query
 
     public function count(): int
     {
-        $builder = $this->buildQueryBuilder();
+        // all the matching entries, whatever page the query reads (as the Doctrine provider counts them)
+        $builder = $this->buildQueryBuilder()->cloneWithout(['limit', 'offset', 'orders']);
 
         try {
             return (int) $builder->count('id');

@@ -183,17 +183,24 @@ final class Reader
      * Paginates query results.
      *
      * @return array{results: \ArrayIterator<int|string, Entry>, currentPage: int, hasPreviousPage: bool, hasNextPage: bool, previousPage: null|int, nextPage: null|int, numPages: int, haveToPaginate: bool, numResults: int, pageSize: int}
+     *
+     * @throws InvalidArgumentException when the page size is below 1
      */
     public function paginate(Query $query, int $page = 1, ?int $pageSize = null): array
     {
         $pageSize ??= $this->provider->getConfiguration()->getViewerPageSize();
+
+        if ($pageSize < 1) {
+            throw new InvalidArgumentException(\sprintf('The page size must be at least 1, %d given.', $pageSize));
+        }
+
         $numResults = $query->count();
         $currentPage = max(1, $page);
         $hasPreviousPage = $currentPage > 1;
         $hasNextPage = ($currentPage * $pageSize) < $numResults;
 
         return [
-            'results' => new \ArrayIterator($query->execute()),
+            'results' => new \ArrayIterator($query->limit($pageSize, ($currentPage - 1) * $pageSize)->execute()),
             'currentPage' => $currentPage,
             'hasPreviousPage' => $hasPreviousPage,
             'hasNextPage' => $hasNextPage,
