@@ -293,7 +293,8 @@ diff when its old and new values are JSON objects or arrays: only the keys that 
 ```
 
 - `Entry::isDeepDiff('options')` tells a deep diff from a field diff.
-- The same JSON written differently (spaces, escaping) is not a change.
+- The same JSON written differently (spaces, escaping) is not a change: Eloquent compares the decoded values.
+- An empty JSON array or object inserted gives an empty deep diff (`"options": []`), as in the Doctrine provider.
 - A masked field, an encrypted cast (`encrypted:array`, `AsEncryptedArrayObject`…) and a JSON scalar (`"text"`, `42`)
   are recorded as field diffs, with the raw JSON as their values.
 

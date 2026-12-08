@@ -8,7 +8,9 @@ use DH\Auditor\Masking\Masker;
 use DH\Auditor\Model\Entry;
 use DH\Auditor\Provider\Eloquent\Configuration;
 use DH\Auditor\Provider\Eloquent\Persistence\Reader\Reader;
+use DH\Auditor\Provider\Eloquent\Persistence\Schema\SchemaManager;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Product;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Tag;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Resolver\CategoryLabelResolver;
 use DH\Auditor\Provider\Eloquent\Tests\Traits\Schema\SchemaSetupTrait;
 use Illuminate\Container\Container;
@@ -118,8 +120,8 @@ final class DiffFormatTest extends TestCase
 
     public function testAJsonCastGivesADeepDiff(): void
     {
-        $product = $this->createProduct(['options' => ['color' => 'red', 'size' => ['w' => 1, 'h' => 2], 'gone' => true]]);
-        $product->options = ['color' => 'blue', 'size' => ['w' => 1, 'h' => 3], 'added' => ['x' => 1]];
+        $product = $this->createProduct(['options' => ['color' => 'red', 'size' => ['w' => 1, 'h' => 2], 'gone' => true, 'same' => ['a' => 1]]]);
+        $product->options = ['color' => 'blue', 'size' => ['w' => 1, 'h' => 3], 'added' => ['x' => 1], 'same' => ['a' => 1]];
         $product->save();
 
         [$update, $insert] = $this->entries($product);
@@ -138,6 +140,7 @@ final class DiffFormatTest extends TestCase
             'color' => ['new' => 'red'],
             'size' => ['w' => ['new' => 1], 'h' => ['new' => 2]],
             'gone' => ['new' => true],
+            'same' => ['a' => ['new' => 1]],
         ], $this->sorted($insert->getDiffs()['options']));
     }
 
@@ -192,6 +195,64 @@ final class DiffFormatTest extends TestCase
         $product->save();
 
         $this->assertSame(['new' => '{"color":"red"}', 'old' => '"plain"'], $this->entries($product)[0]->getDiffs()['options']);
+    }
+
+    public function testAnEmptyJsonValueGivesAnEmptyDeepDiff(): void
+    {
+        $product = $this->createProduct(['options' => []]);
+
+        $insert = $this->entries($product)[0];
+
+        $this->assertSame([], $insert->getDiffs()['options']);
+        $this->assertSame(['options'], $this->deepDiffs($insert));
+    }
+
+    public function testARawValueThatIsNotJsonIsRecordedAsAFieldDiff(): void
+    {
+        $product = new Product();
+        $product->setRawAttributes(['options' => 5]);
+        $product->save();
+
+        $this->assertSame(['new' => 5, 'old' => null], $this->normalized($this->entries($product)[0]->getDiffs()['options']));
+    }
+
+    public function testTheEntityLabelResolverWinsOverToString(): void
+    {
+        $this->configuration()->setEntities([Product::class => [], Tag::class => []]);
+        new SchemaManager($this->provider)->updateAuditSchema();
+        $this->configuration()->setEntityLabelResolver(static fn (Model $model): string => 'resolved');
+
+        $tag = new Tag();
+        $tag->title = 'php';
+        $tag->save();
+
+        $entries = new Reader($this->provider)->createQuery(Tag::class, ['object_id' => (string) $tag->getKey()])->execute();
+        $this->assertSame('resolved', $entries[0]->getDiffSource()['label']);
+    }
+
+    public function testANullValueGetsNoLabel(): void
+    {
+        $this->provider->setDiffLabelResolverLocator(new class implements ContainerInterface {
+            public function get(string $id): mixed
+            {
+                return static fn (mixed $value): string => 'always';
+            }
+
+            public function has(string $id): bool
+            {
+                return true;
+            }
+        });
+
+        $product = $this->createProduct(['category_id' => 1]);
+        $product->category_id = null;
+        $product->save();
+
+        [$update, $insert] = $this->entries($product);
+
+        $this->assertSame(['label' => 'always', 'value' => 1], $this->normalized($insert->getDiffs()['category_id']['new']));
+        $this->assertNull($insert->getDiffs()['category_id']['old']);
+        $this->assertNull($update->getDiffs()['category_id']['new']);
     }
 
     public function testTheSameJsonWrittenDifferentlyIsNotAChange(): void
@@ -290,7 +351,7 @@ final class DiffFormatTest extends TestCase
      */
     private function sorted(array $diff): array
     {
-        $expectedOrder = ['color', 'size', 'w', 'h', 'gone', 'added', 'x'];
+        $expectedOrder = ['color', 'size', 'w', 'h', 'gone', 'added', 'x', 'same', 'a'];
         $rank = static fn (int|string $key): int => \is_int($position = array_search($key, $expectedOrder, true)) ? $position : 99;
         uksort($diff, static fn (int|string $a, int|string $b): int => $rank($a) <=> $rank($b));
 
@@ -315,6 +376,10 @@ final class DiffFormatTest extends TestCase
             $table->text('tags')->nullable();
             $table->text('secret_options')->nullable();
             $table->text('encrypted_options')->nullable();
+        });
+        Manager::schema()->create('tags', static function (Blueprint $table): void {
+            $table->increments('id');
+            $table->string('title', 255);
         });
     }
 }

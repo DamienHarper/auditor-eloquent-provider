@@ -102,7 +102,8 @@ trait AuditTrait
      * A field cast to JSON (array, json, object, collection, AsArrayObject, AsCollection), not masked, whose old and
      * new values are JSON objects or arrays (or null), is recorded as a deep diff: only the keys that changed, each
      * with its "old" and/or "new" value, nested like the value. A deep diff shaped like a field diff (a JSON object
-     * whose own keys are "old"/"new") is told apart by "deep_diffs", which lists the fields recorded as deep diffs.
+     * whose own keys are "old"/"new") is told apart by "deep_diffs", which lists the fields recorded as deep diffs. An
+     * empty JSON array or object inserted (or set to null) gives an empty deep diff, as in the Doctrine provider.
      *
      * @param array<string, array{0: mixed, 1: mixed}> $changeset field => [old value, new value]
      *
@@ -142,12 +143,8 @@ trait AuditTrait
                 $decodedOld = self::decodeJson($o);
                 $decodedNew = self::decodeJson($n);
                 if (false !== $decodedOld && false !== $decodedNew) {
-                    $deep = $this->deepDiff($decodedOld, $decodedNew);
-                    // the same JSON written differently (spaces, escaping) is not a change
-                    if ([] !== $deep) {
-                        $changes[$field] = $deep;
-                        $deepDiffs[] = $field;
-                    }
+                    $changes[$field] = $this->deepDiff($decodedOld, $decodedNew);
+                    $deepDiffs[] = $field;
 
                     continue;
                 }
