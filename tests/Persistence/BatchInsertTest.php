@@ -66,8 +66,9 @@ final class BatchInsertTest extends TestCase
                 ->first()
             ;
             $this->assertNotNull($row, \sprintf('The %s entry of %s#%s is written.', $payload['type'], $payload['entity'], $payload['object_id']));
-            $this->assertSame(json_decode($payload['diffs'], true), json_decode((string) $row->diffs, true));
-            $this->assertSame(json_decode((string) $payload['blame'], true), json_decode((string) $row->blame, true));
+            // MySQL does not keep the order of the keys of JSON columns
+            $this->assertSame(self::decoded($payload['diffs']), self::decoded($row->diffs));
+            $this->assertSame(self::decoded($payload['blame']), self::decoded($row->blame));
             $this->assertSame(2, (int) $row->schema_version);
             // the entry is not written yet when it is persisted
             $this->assertArrayNotHasKey('id', $payload);
@@ -255,5 +256,23 @@ final class BatchInsertTest extends TestCase
     private function createAndInitEloquentProvider(): void
     {
         $this->provider = $this->createEloquentProvider($this->createProviderConfiguration(['batch_size' => self::BATCH_SIZE]));
+    }
+
+    /**
+     * Decoded JSON value, keys sorted at every level.
+     */
+    private static function decoded(mixed $json): mixed
+    {
+        $sort = static function (mixed $value) use (&$sort): mixed {
+            if (!\is_array($value)) {
+                return $value;
+            }
+
+            ksort($value);
+
+            return array_map($sort, $value);
+        };
+
+        return $sort(json_decode((string) $json, true));
     }
 }
