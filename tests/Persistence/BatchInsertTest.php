@@ -65,10 +65,10 @@ final class BatchInsertTest extends TestCase
                 ->where('type', $payload['type'])
                 ->first()
             ;
-            $this->assertNotNull($row, \sprintf('The %s entry of %s#%s is written.', $payload['type'], $payload['entity'], $payload['object_id']));
+            $this->assertInstanceOf(\stdClass::class, $row, \sprintf('The %s entry of %s#%s is written.', $payload['type'], $payload['entity'], $payload['object_id']));
             // MySQL does not keep the order of the keys of JSON columns
-            $this->assertSame(self::decoded($payload['diffs']), self::decoded($row->diffs));
-            $this->assertSame(self::decoded($payload['blame']), self::decoded($row->blame));
+            $this->assertSame($this->decoded($payload['diffs']), $this->decoded($row->diffs));
+            $this->assertSame($this->decoded($payload['blame']), $this->decoded($row->blame));
             $this->assertSame(2, (int) $row->schema_version);
             // the entry is not written yet when it is persisted
             $this->assertArrayNotHasKey('id', $payload);
@@ -165,8 +165,8 @@ final class BatchInsertTest extends TestCase
                 $post->save();
             });
             $this->fail('The commit fails.');
-        } catch (\PDOException $exception) {
-            $this->assertStringContainsString('posts_audit', $exception->getMessage());
+        } catch (\PDOException $pdoException) {
+            $this->assertStringContainsString('posts_audit', $pdoException->getMessage());
         }
 
         $this->assertSame(0, $this->getDefaultConnection()->transactionLevel());
@@ -189,8 +189,8 @@ final class BatchInsertTest extends TestCase
                 $tag->save();
             });
             $this->fail('The commit fails.');
-        } catch (\PDOException $exception) {
-            $this->assertStringContainsString('posts_audit', $exception->getMessage());
+        } catch (\PDOException $pdoException) {
+            $this->assertStringContainsString('posts_audit', $pdoException->getMessage());
         }
 
         $this->assertSame('First post', Post::findOrFail(1)->title);
@@ -261,7 +261,7 @@ final class BatchInsertTest extends TestCase
     /**
      * Decoded JSON value, keys sorted at every level.
      */
-    private static function decoded(mixed $json): mixed
+    private function decoded(mixed $json): mixed
     {
         $sort = static function (mixed $value) use (&$sort): mixed {
             if (!\is_array($value)) {

@@ -97,8 +97,8 @@ final class AuditInsertBufferTest extends TestCase
         try {
             $buffer->flush();
             $this->fail('The failure of the early flush is thrown.');
-        } catch (\PDOException $exception) {
-            $this->assertStringContainsString('missing', $exception->getMessage());
+        } catch (\PDOException $pdoException) {
+            $this->assertStringContainsString('missing', $pdoException->getMessage());
         }
 
         // the failure is reported once

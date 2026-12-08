@@ -218,6 +218,7 @@ final class EloquentProvider extends AbstractProvider implements ResetInterface
 
         $statement = $this->prepare($pdo, $auditTable, self::COLUMNS);
         $statement->execute($values);
+
         $id = $pdo->lastInsertId();
 
         $rootRows = $this->rootRows($roots, $auditTable, $payload);
