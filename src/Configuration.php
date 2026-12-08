@@ -61,6 +61,11 @@ final class Configuration implements ConfigurationInterface
      */
     private $ignoredColumnsResolver;
 
+    /**
+     * @var null|callable(Model): (null|string|\Stringable)
+     */
+    private $entityLabelResolver;
+
     public function __construct(array $options)
     {
         $resolver = new OptionsResolver();
@@ -84,6 +89,7 @@ final class Configuration implements ConfigurationInterface
         $this->fullSnapshotOnRemove = $config['full_snapshot_on_remove'];
         $this->skipDisabledEntities = $config['skip_disabled_entities'];
         $this->ignoredColumnsResolver = $config['ignored_columns_resolver'];
+        $this->entityLabelResolver = $config['entity_label_resolver'];
     }
 
     public static function isViewerEnabledInConfig(mixed $config): bool
@@ -222,6 +228,24 @@ final class Configuration implements ConfigurationInterface
         }
 
         return $columns;
+    }
+
+    /**
+     * Sets the callable that builds the label of a model written in the "source" and "target" blocks of the diffs
+     * (see EntityLabelResolverInterface), or removes it with null.
+     *
+     * @param null|callable(Model): (null|string|\Stringable) $resolver
+     */
+    public function setEntityLabelResolver(?callable $resolver): self
+    {
+        $this->entityLabelResolver = $resolver;
+
+        return $this;
+    }
+
+    public function getEntityLabelResolver(): ?callable
+    {
+        return $this->entityLabelResolver;
     }
 
     /**
@@ -486,6 +510,7 @@ final class Configuration implements ConfigurationInterface
                 'full_snapshot_on_remove' => false,
                 'skip_disabled_entities' => false,
                 'ignored_columns_resolver' => null,
+                'entity_label_resolver' => null,
             ])
             ->setAllowedTypes('table_prefix', 'string')
             ->setAllowedTypes('table_suffix', 'string')
@@ -497,6 +522,7 @@ final class Configuration implements ConfigurationInterface
             ->setAllowedTypes('full_snapshot_on_remove', 'bool')
             ->setAllowedTypes('skip_disabled_entities', 'bool')
             ->setAllowedTypes('ignored_columns_resolver', ['null', 'callable'])
+            ->setAllowedTypes('entity_label_resolver', ['null', 'callable'])
         ;
     }
 

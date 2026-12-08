@@ -33,10 +33,10 @@ final class CastTest extends TestCase
         $preference->options = ['theme' => 'light'];
         $preference->save();
 
-        $this->assertSame(
-            ['new' => '{"theme":"light"}', 'old' => '{"theme":"dark"}'],
-            $this->lastUpdate($preference)->getDiffs()['options']
-        );
+        // the old raw JSON is decoded like the new one: the JSON cast gives a deep diff
+        $entry = $this->lastUpdate($preference);
+        $this->assertSame(['theme' => ['new' => 'light', 'old' => 'dark']], $entry->getDiffs()['options']);
+        $this->assertTrue($entry->isDeepDiff('options'));
     }
 
     public function testOldValueOfARestoreIsTheRawValue(): void

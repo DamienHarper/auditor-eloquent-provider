@@ -11,6 +11,9 @@ Auditor uses PHP 8 attributes to configure Eloquent model auditing. These attrib
 | `#[Auditable]`  | Class    | Marks a model for auditing                |
 | `#[Ignore]`     | Property | Excludes a property from auditing         |
 | `#[Security]`   | Class    | Defines who can view model audits         |
+| `#[Mask]`       | Property or class | Records a change without its values |
+| `#[DiffLabel]`  | Property or class | Records the values of a field with a readable label |
+| `#[AuditRoot]`  | Class    | Indexes the entries under a root model    |
 
 ## 📝 #[Auditable]
 
@@ -200,9 +203,89 @@ class User extends Model {}
 - The masks are checked when the configuration is loaded, at the first event of an audited model and before anything
   is written: an unknown strategy, or a `keyed_hash` mask without a secret, throws an `InvalidArgumentException`.
 - Only the values in the diffs are masked: a value written elsewhere, such as in the label of the model (its own
-  `__toString()`), is not.
+  `__toString()` or the `entity_label_resolver`), is not.
+- A masked field gets no `#[DiffLabel]` label, and a masked JSON field no deep diff.
 - The `masks` model option sets masks without attributes (`'masks' => ['email' => 'keyed_hash']`); it is merged
   field by field with the attributes.
+
+## 🏷️ #[DiffLabel]
+
+Without `#[DiffLabel]`, a change from category 1 to category 2 stores:
+
+```json
+{"category_id": {"new": 2, "old": 1}}
+```
+
+With `#[DiffLabel]`, the same change stores:
+
+```json
+{"category_id": {"new": {"value": 2, "label": "Electronics"}, "old": {"value": 1, "label": "Books"}}}
+```
+
+Labels are resolved when the entries are written and stored in the JSON: they stay accurate even if the referenced
+record is later renamed or deleted.
+
+### Namespace
+
+```php
+use DH\Auditor\Attribute\DiffLabel;
+```
+
+### Usage
+
+```php
+#[Auditable]
+#[DiffLabel(resolver: CategoryResolver::class, field: 'category_id')]
+class Product extends Model {}
+```
+
+The resolver must implement `DiffLabelResolverInterface`. Return `null` to store the plain value:
+
+```php
+use DH\Auditor\Contract\DiffLabelResolverInterface;
+
+final class CategoryResolver implements DiffLabelResolverInterface
+{
+    private const array LABELS = [1 => 'Books', 2 => 'Electronics', 3 => 'Clothing'];
+
+    public function __invoke(mixed $value): ?string
+    {
+        return self::LABELS[$value] ?? null;
+    }
+}
+```
+
+### Parameters
+
+| Parameter  | Type      | Required          | Description                                             |
+|------------|-----------|-------------------|---------------------------------------------------------|
+| `resolver` | `string`  | Yes               | FQCN of the `DiffLabelResolverInterface` implementation |
+| `field`    | `?string` | On the class only | Name of the field; leave it out on a property           |
+
+- The attribute is repeatable on the class, once per field. A property-level `#[DiffLabel]` wins over a class-level
+  one of the same class for the same field (leave `field` out on a property: naming it throws an
+  `InvalidArgumentException`), and the attributes of a class win over the ones it inherits.
+- The `diff_label_resolvers` model option sets resolvers without attributes
+  (`'diff_label_resolvers' => ['category_id' => CategoryResolver::class]`); it is merged field by field with the
+  attributes.
+- Labels apply to the field diffs of `insert` and `update` entries, not to JSON deep diffs nor to the
+  `full_snapshot_on_remove` snapshot. A null value gets no label.
+- A resolver runs when the entries are written (at the commit, or right after the change in auto-commit mode): it
+  must not write to the audited connection, and an exception it throws rolls the transaction back.
+
+### Wiring resolvers
+
+Resolvers are looked up through a PSR-11 container, by the FQCN given to the attribute. Set it on the provider:
+
+```php
+use Psr\Container\ContainerInterface;
+
+$provider->setDiffLabelResolverLocator($container); // any ContainerInterface keyed by the resolver FQCN
+```
+
+Without a container, or when `has()` returns false for a resolver, the values are stored without label. Note that
+the `has()` of the Laravel container only knows the bound services: bind the resolvers, or give a container of your
+own.
 
 ## 🌳 #[AuditRoot]
 

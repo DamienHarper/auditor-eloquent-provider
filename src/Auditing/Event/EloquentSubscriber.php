@@ -145,7 +145,7 @@ final class EloquentSubscriber implements ResetInterface
         }
 
         $attributes = $this->pendingInserts[$model] ?? $model->getAttributes();
-        // Ensure the PK is included (it's set after the actual INSERT)
+        // the key is set by the INSERT: diff() leaves a generated key out unless "audited_columns" lists it
         $attributes[$model->getKeyName()] = $model->getKey();
         unset($this->pendingInserts[$model]);
 

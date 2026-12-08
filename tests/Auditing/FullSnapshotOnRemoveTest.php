@@ -10,6 +10,7 @@ use DH\Auditor\Provider\Eloquent\Configuration;
 use DH\Auditor\Provider\Eloquent\Persistence\Reader\Reader;
 use DH\Auditor\Provider\Eloquent\Persistence\Schema\SchemaManager;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Account;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Country;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Post;
 use DH\Auditor\Provider\Eloquent\Tests\Traits\Schema\SchemaSetupTrait;
 use Illuminate\Database\Capsule\Manager;
@@ -48,10 +49,38 @@ final class FullSnapshotOnRemoveTest extends TestCase
             'body' => ['new' => null, 'old' => 'A body'],
             'created_at' => ['new' => null, 'old' => '2026-12-08 10:00:00'],
             'deleted_at' => ['new' => null, 'old' => null],
-            'id' => ['new' => null, 'old' => $id],
             'title' => ['new' => null, 'old' => 'A post'],
         ], $this->normalized($diffs));
         $this->assertSame((int) $id, $entry->getDiffSource()['id']);
+    }
+
+    public function testAnAllowlistedGeneratedKeyIsPartOfTheSnapshot(): void
+    {
+        $this->configuration()->setEntities([Post::class => ['audited_columns' => ['id', 'title']]]);
+
+        $post = Post::findOrFail($this->createPost()->getKey());
+        $post->forceDelete();
+
+        $this->assertSame(['id', 'title'], array_keys($this->normalized($this->removal(Post::class, $post)->getDiffs())));
+    }
+
+    public function testANaturalKeyIsRecorded(): void
+    {
+        $this->configuration()->setEntities([Country::class => []]);
+
+        $country = new Country();
+        $country->code = 'FR';
+        $country->name = 'France';
+        $country->save();
+        $country->delete();
+
+        $entries = new Reader($this->provider)->createQuery(Country::class, ['object_id' => 'FR', 'page_size' => null])->execute();
+        [$removal, $insert] = $entries;
+
+        // a natural key is not generated: it is a change of the insert, and part of the snapshot
+        $this->assertSame(['new' => 'FR', 'old' => null], $insert->getDiffs()['code']);
+        $this->assertSame(['new' => null, 'old' => 'FR'], $removal->getDiffs()['code']);
+        $this->assertSame(['new' => null, 'old' => 'France'], $removal->getDiffs()['name']);
     }
 
     public function testTheSnapshotHoldsTheStoredValues(): void
@@ -215,6 +244,10 @@ final class FullSnapshotOnRemoveTest extends TestCase
             $table->unsignedInteger('author_id')->nullable();
             $table->softDeletes();
         });
+        $schema->create('countries', static function (Blueprint $table): void {
+            $table->string('code', 2)->primary();
+            $table->string('name');
+        });
         $schema->create('accounts', static function (Blueprint $table): void {
             $table->increments('id');
             $table->string('username');
@@ -226,9 +259,9 @@ final class FullSnapshotOnRemoveTest extends TestCase
 
     private function setupAuditSchemas(): void
     {
-        // Account is only audited by one test: its audit table is created up front
+        // Account and Country are only audited by one test: their audit tables are created up front
         $this->configuration()->setMaskSecret('s3cr3t');
-        $this->configuration()->setEntities([Post::class => [], Account::class => []]);
+        $this->configuration()->setEntities([Post::class => [], Account::class => [], Country::class => []]);
         new SchemaManager($this->provider)->updateAuditSchema();
         $this->configuration()->setEntities([Post::class => []]);
     }

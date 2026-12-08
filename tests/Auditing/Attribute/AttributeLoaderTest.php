@@ -9,10 +9,16 @@ use DH\Auditor\Provider\Eloquent\Auditing\Attribute\AttributeLoader;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Account;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\AuditableModel;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Author;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\ClassDiffLabelWithoutField;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\ClassIgnoreWithoutField;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\ClassMaskWithoutField;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\ClassRelabelledProduct;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Product;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\PropertyDiffLabelWithField;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\RelabelledProduct;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\RootedComment;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\UnmarkedAccount;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Resolver\CategoryLabelResolver;
 use PHPUnit\Framework\Attributes\Small;
 use PHPUnit\Framework\TestCase;
 
@@ -114,6 +120,51 @@ final class AttributeLoaderTest extends TestCase
         new AttributeLoader()->load([ClassMaskWithoutField::class]);
     }
 
+    public function testLoadReadsDiffLabelsOnTheClassAndTheProperties(): void
+    {
+        $existing = [Product::class => [], RelabelledProduct::class => []];
+        $result = new AttributeLoader()->load([Product::class, RelabelledProduct::class], $existing);
+
+        $this->assertSame(['category_id' => CategoryLabelResolver::class, 'secret_category_id' => CategoryLabelResolver::class], $result[Product::class]['diff_label_resolvers']);
+        // inherited, and a property-level attribute wins over a class-level one
+        $this->assertSame(['category_id' => 'App\Resolver\OtherLabelResolver', 'secret_category_id' => CategoryLabelResolver::class], $result[RelabelledProduct::class]['diff_label_resolvers']);
+    }
+
+    public function testExplicitDiffLabelResolversAreMergedFieldByField(): void
+    {
+        $existing = [Product::class => ['diff_label_resolvers' => ['category_id' => 'App\Resolver\OtherLabelResolver', 'price' => 'App\Resolver\PriceLabelResolver']]];
+        $result = new AttributeLoader()->load([Product::class], $existing);
+
+        $this->assertSame([
+            'category_id' => 'App\Resolver\OtherLabelResolver',
+            'secret_category_id' => CategoryLabelResolver::class,
+            'price' => 'App\Resolver\PriceLabelResolver',
+        ], $result[Product::class]['diff_label_resolvers']);
+    }
+
+    public function testAClassLevelDiffLabelWinsOverAnInheritedPropertyLevelOne(): void
+    {
+        $result = new AttributeLoader()->load([ClassRelabelledProduct::class], [ClassRelabelledProduct::class => []]);
+
+        $this->assertSame('App\Resolver\ChildLabelResolver', $result[ClassRelabelledProduct::class]['diff_label_resolvers']['category_id']);
+    }
+
+    public function testDiffLabelOnAPropertyCannotNameAField(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('Invalid #[DiffLabel] attribute on "'.PropertyDiffLabelWithField::class.'::$category": leave "field" out on a property, the property is the field.');
+
+        new AttributeLoader()->load([PropertyDiffLabelWithField::class]);
+    }
+
+    public function testDiffLabelOnTheClassMustNameItsField(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('A #[DiffLabel] attribute on the class "'.ClassDiffLabelWithoutField::class.'" must name its field.');
+
+        new AttributeLoader()->load([ClassDiffLabelWithoutField::class]);
+    }
+
     public function testLoadReadsAuditRoots(): void
     {
         $result = new AttributeLoader()->load([RootedComment::class]);
@@ -127,6 +178,7 @@ final class AttributeLoaderTest extends TestCase
 
         $this->assertArrayNotHasKey('masks', $result[AuditableModel::class]);
         $this->assertArrayNotHasKey('roots', $result[AuditableModel::class]);
+        $this->assertArrayNotHasKey('diff_label_resolvers', $result[AuditableModel::class]);
     }
 
     public function testAttributesOfAConfiguredClassApplyWithoutAuditable(): void
