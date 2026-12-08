@@ -360,6 +360,6 @@ final class TransactionProcessor implements TransactionProcessorInterface
             $references = $this->rootResolver->resolve($model);
         }
 
-        return array_map(static fn (RootReference $reference): array => $reference->toArray(), $references);
+        return array_values(array_filter(array_map(static fn (RootReference $reference): ?array => $reference->toArray(), $references)));
     }
 }

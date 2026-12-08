@@ -23,6 +23,7 @@ $configuration = new Configuration([
     'skip_disabled_entities' => false,
     'ignored_columns_resolver' => null,
     'entity_label_resolver' => null,
+    'root_resolver' => null,
 ]);
 ```
 
@@ -41,6 +42,7 @@ $configuration = new Configuration([
 | `skip_disabled_entities` | `bool`    | `false`    | No audit table for models disabled by their configuration (see below) |
 | `ignored_columns_resolver` | `callable\|null` | `null` | Returns the attributes to ignore for a given model (see below) |
 | `entity_label_resolver` | `callable\|null` | `null` | Builds the label of a model written in the diffs (see below) |
+| `root_resolver` | `callable\|null` | `null` | Returns extra audit roots of a model (see [`#[AuditRoot]`](attributes.md#-auditroot)) |
 
 ## 📛 Table Naming
 
