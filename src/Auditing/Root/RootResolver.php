@@ -18,7 +18,8 @@ use Illuminate\Database\Eloquent\Relations\MorphTo;
 use Illuminate\Database\Eloquent\Relations\Relation;
 
 /**
- * Finds the audit roots of a model by following its root paths (#[AuditRoot] and the "roots" entity option).
+ * Finds the audit roots of a model by following its root paths (#[AuditRoot] and the "roots" entity option), then
+ * adds the roots of the "root_resolver" option.
  *
  * A root path is a chain of single-valued relation methods (belongsTo, hasOne, morphOne, morphTo, hasOneThrough),
  * such as "post" or "comment.post".
@@ -54,17 +55,25 @@ final class RootResolver
         $references = [];
         foreach ($configuration->getRoots($model::class) as $path) {
             foreach ($this->follow($model, $path, $originals) as $root) {
-                $id = $root->getKey();
-                if (null === $id || '' === $id || !\is_scalar($id) && !$id instanceof \Stringable) {
-                    continue;
-                }
-
-                $reference = new RootReference($path, $root::class, (string) $id);
+                $reference = $this->reference($path, $root);
                 $references[$reference->key()] = $reference;
             }
         }
 
+        foreach ($configuration->resolveRoots($model) as $path => $root) {
+            $reference = $this->reference($path, $root);
+            $references[$reference->key()] = $reference;
+        }
+
         return array_values($references);
+    }
+
+    private function reference(string $path, Model $root): RootReference
+    {
+        $id = RootReference::identify($root);
+
+        // a root that is not saved yet gets its key when the entries are written
+        return new RootReference($path, $root::class, $id, null === $id ? $root : null);
     }
 
     /**

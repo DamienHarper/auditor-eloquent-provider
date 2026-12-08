@@ -293,6 +293,88 @@ final class RootIndexTest extends TestCase
         $post->save();
     }
 
+    public function testTheRootResolverAddsRoots(): void
+    {
+        $this->configuration()->setRootResolver(static fn (Model $model): array => $model instanceof Tag ? ['curator' => Author::findOrFail(2), 'none' => null] : []);
+
+        $tag = Tag::findOrFail(1);
+        $tag->title = 'changed';
+        $tag->save();
+
+        $entries = $this->reader()->getAuditsByRoot(Author::class, 2, ['curator']);
+        $this->assertCount(1, $entries);
+        $this->assertSame(Tag::class, $entries[0]->entity);
+        $this->assertSame(0, Manager::table('audit_root')->where('root_path', 'none')->count());
+    }
+
+    public function testTheRootResolverAddsRootsToTheRootPaths(): void
+    {
+        $this->configuration()->setRootResolver(static fn (): array => ['curator' => Author::findOrFail(2)]);
+
+        $comment = Comment::findOrFail(1);
+        $comment->body = 'changed';
+        $comment->save();
+
+        $paths = Manager::table('audit_root')->where('audit_table', 'comments_audit')->where('object_id', '1')->orderBy('root_path')->pluck('root_path')->unique()->values()->all();
+        $this->assertSame(['curator', 'post', 'post.author'], $paths);
+    }
+
+    public function testARootOfTheResolverSavedLaterInTheTransactionIsIndexed(): void
+    {
+        $curator = new Author();
+        $curator->fullname = 'Saved later';
+        $curator->email = 'later@example.com';
+        $this->configuration()->setRootResolver(static fn (Model $model): array => $model instanceof Tag ? ['curator' => $curator] : []);
+
+        $this->getDefaultConnection()->transaction(static function () use ($curator): void {
+            $tag = Tag::findOrFail(1);
+            $tag->title = 'changed';
+            $tag->save();
+
+            $curator->save();
+        });
+
+        $this->assertCount(1, $this->reader()->getAuditsByRoot(Author::class, (int) $curator->getKey(), ['curator']));
+    }
+
+    public function testARootOfTheResolverThatIsNeverSavedIsSkipped(): void
+    {
+        $this->configuration()->setRootResolver(static fn (Model $model): array => $model instanceof Tag ? ['curator' => new Author()] : []);
+        $payload = null;
+        $this->provider->getAuditor()->getEventDispatcher()->addListener(
+            LifecycleEvent::class,
+            static function (LifecycleEvent $event) use (&$payload): void {
+                $payload = $event->getPayload();
+            },
+            1_000,
+        );
+
+        $tag = Tag::findOrFail(1);
+        $tag->title = 'changed';
+        $tag->save();
+
+        $this->assertIsArray($payload);
+        $this->assertArrayNotHasKey('roots', $payload);
+        $this->assertSame(0, Manager::table('audit_root')->where('root_path', 'curator')->count());
+        $this->assertSame('changed', $this->reader()->createQuery(Tag::class, ['object_id' => 1])->execute()[0]->getDiffs()['title']['new']);
+    }
+
+    public function testTheRootResolverRunsBeforeARemoval(): void
+    {
+        $this->configuration()->setRootResolver(static fn (Model $model): array => $model instanceof Tag ? ['self' => Tag::find($model->getKey())] : []);
+
+        Tag::findOrFail(2)->delete();
+
+        $entries = $this->reader()->getAuditsByRoot(Tag::class, 2, ['self']);
+        $this->assertSame(TransactionType::REMOVE, $entries[0]->type);
+
+        // the entries of the root itself are listed once, though they are also indexed under it
+        $history = $this->reader()->getAuditsByRoot(Tag::class, 2);
+        $ids = array_map(static fn (Entry $entry): ?int => $entry->id, $history);
+        $this->assertSame(array_values(array_unique($ids)), $ids);
+        $this->assertSame([TransactionType::REMOVE, TransactionType::INSERT], array_map(static fn (Entry $entry): string => $entry->type, $history));
+    }
+
     /**
      * @return list<array{type: string, post: string}>
      */
@@ -309,11 +391,17 @@ final class RootIndexTest extends TestCase
      */
     private function setRoots(string $entity, array $roots): void
     {
+        $entities = $this->configuration()->getEntities();
+        $entities[$entity]['roots'] = $roots;
+        $this->configuration()->setEntities($entities);
+    }
+
+    private function configuration(): Configuration
+    {
         $configuration = $this->provider->getConfiguration();
         $this->assertInstanceOf(Configuration::class, $configuration);
-        $entities = $configuration->getEntities();
-        $entities[$entity]['roots'] = $roots;
-        $configuration->setEntities($entities);
+
+        return $configuration;
     }
 
     private function reader(): Reader

@@ -66,6 +66,11 @@ final class Configuration implements ConfigurationInterface
      */
     private $entityLabelResolver;
 
+    /**
+     * @var null|callable(Model): mixed
+     */
+    private $rootResolver;
+
     public function __construct(array $options)
     {
         $resolver = new OptionsResolver();
@@ -90,6 +95,7 @@ final class Configuration implements ConfigurationInterface
         $this->skipDisabledEntities = $config['skip_disabled_entities'];
         $this->ignoredColumnsResolver = $config['ignored_columns_resolver'];
         $this->entityLabelResolver = $config['entity_label_resolver'];
+        $this->rootResolver = $config['root_resolver'];
     }
 
     public static function isViewerEnabledInConfig(mixed $config): bool
@@ -346,10 +352,15 @@ final class Configuration implements ConfigurationInterface
     }
 
     /**
-     * Tells whether an entity declares audit roots, or whether any entity does when $entity is null.
+     * Tells whether an entity declares audit roots, or whether any entity does when $entity is null. A root resolver
+     * counts for every entity.
      */
     public function hasRoots(?string $entity = null): bool
     {
+        if (null !== $this->rootResolver) {
+            return true;
+        }
+
         if (null !== $entity) {
             return [] !== $this->getRoots($entity);
         }
@@ -363,6 +374,58 @@ final class Configuration implements ConfigurationInterface
     public function getRootIndexTableName(): string
     {
         return $this->tablePrefix.'audit_root';
+    }
+
+    /**
+     * Sets the callable that returns extra audit roots of a model, as path or role => root model (null roots are
+     * skipped), or removes it with null.
+     *
+     * @param null|callable(Model): mixed $resolver
+     */
+    public function setRootResolver(?callable $resolver): self
+    {
+        $this->rootResolver = $resolver;
+
+        return $this;
+    }
+
+    public function getRootResolver(): ?callable
+    {
+        return $this->rootResolver;
+    }
+
+    /**
+     * Returns the roots the "root_resolver" gives for $model, as path or role => root model.
+     *
+     * @return array<string, Model>
+     *
+     * @throws \UnexpectedValueException when the resolver does not return an array of models keyed by string
+     */
+    public function resolveRoots(Model $model): array
+    {
+        if (null === $this->rootResolver) {
+            return [];
+        }
+
+        $resolved = ($this->rootResolver)($model);
+        if (!\is_array($resolved)) {
+            throw new \UnexpectedValueException(\sprintf('The root resolver must return an array of root models keyed by path, %s returned for "%s".', get_debug_type($resolved), $model::class));
+        }
+
+        $roots = [];
+        foreach ($resolved as $path => $root) {
+            if (null === $root) {
+                continue;
+            }
+
+            if (!\is_string($path) || '' === $path || !$root instanceof Model) {
+                throw new \UnexpectedValueException(\sprintf('The root resolver must return an array of root models keyed by path, an entry %s => %s returned for "%s".', get_debug_type($path), get_debug_type($root), $model::class));
+            }
+
+            $roots[$path] = $root;
+        }
+
+        return $roots;
     }
 
     /**
@@ -511,6 +574,7 @@ final class Configuration implements ConfigurationInterface
                 'skip_disabled_entities' => false,
                 'ignored_columns_resolver' => null,
                 'entity_label_resolver' => null,
+                'root_resolver' => null,
             ])
             ->setAllowedTypes('table_prefix', 'string')
             ->setAllowedTypes('table_suffix', 'string')
@@ -523,6 +587,7 @@ final class Configuration implements ConfigurationInterface
             ->setAllowedTypes('skip_disabled_entities', 'bool')
             ->setAllowedTypes('ignored_columns_resolver', ['null', 'callable'])
             ->setAllowedTypes('entity_label_resolver', ['null', 'callable'])
+            ->setAllowedTypes('root_resolver', ['null', 'callable'])
         ;
     }
 

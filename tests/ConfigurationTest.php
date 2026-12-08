@@ -132,4 +132,60 @@ final class ConfigurationTest extends TestCase
         $config->setStorageMapper($mapper);
         $this->assertSame($mapper, $config->getStorageMapper());
     }
+
+    public function testRootResolverOption(): void
+    {
+        $resolver = static fn (): array => [];
+        $config = new Configuration(['root_resolver' => $resolver]);
+        $this->assertSame($resolver, $config->getRootResolver());
+
+        // a root resolver counts for every model, with or without root paths
+        $this->assertTrue($config->hasRoots());
+        $this->assertTrue($config->hasRoots(Post::class));
+
+        $config->setRootResolver(null);
+        $this->assertNull($config->getRootResolver());
+        $this->assertFalse($config->hasRoots(Post::class));
+        $this->assertSame([], $config->resolveRoots(new Post()));
+    }
+
+    public function testResolveRootsSkipsNullRoots(): void
+    {
+        $author = new Author();
+        $config = new Configuration(['root_resolver' => static fn (): array => ['author' => $author, 'none' => null]]);
+
+        $this->assertSame(['author' => $author], $config->resolveRoots(new Post()));
+    }
+
+    public function testRootResolverMustReturnAnArray(): void
+    {
+        $config = new Configuration(['root_resolver' => static fn (): string => 'author']);
+
+        $this->expectException(\UnexpectedValueException::class);
+        $this->expectExceptionMessage(\sprintf('The root resolver must return an array of root models keyed by path, string returned for "%s".', Post::class));
+
+        $config->resolveRoots(new Post());
+    }
+
+    /**
+     * @param array<mixed> $roots
+     */
+    #[TestWith([[0 => 'model'], 'int', 'Author'])]
+    #[TestWith([['' => 'model'], 'string', 'Author'])]
+    #[TestWith([['author' => 'nope'], 'string', 'string'])]
+    #[TestWith([['author' => 'object'], 'string', 'stdClass'])]
+    public function testRootResolverMustReturnModelsKeyedByPath(array $roots, string $keyType, string $valueType): void
+    {
+        $roots = array_map(static fn (string $value): mixed => match ($value) {
+            'model' => new Author(),
+            'object' => new \stdClass(),
+            default => $value,
+        }, $roots);
+        $config = new Configuration(['root_resolver' => static fn (): array => $roots]);
+
+        $this->expectException(\UnexpectedValueException::class);
+        $this->expectExceptionMessage(\sprintf('an entry %s => %s returned for "%s".', $keyType, 'Author' === $valueType ? Author::class : $valueType, Post::class));
+
+        $config->resolveRoots(new Post());
+    }
 }

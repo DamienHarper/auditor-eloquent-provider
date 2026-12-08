@@ -90,7 +90,7 @@ neither user, IP, firewall nor blame context.
 
 ### The audit root index
 
-When an audited model declares audit roots (`#[AuditRoot]` or the `roots` entity option), `updateAuditSchema()` also
+When an audited model declares audit roots (`#[AuditRoot]`, the `roots` entity option or a `root_resolver`), `updateAuditSchema()` also
 creates a `{table_prefix}audit_root` table in each storage. It indexes the entries under their roots, so that the
 history of a root also shows the changes made to its satellites:
 
@@ -105,6 +105,7 @@ history of a root also shows the changes made to its satellites:
 | `created_at`     | DATETIME(6)   | When the entry was created                               |
 
 A root is indexed once per model and transaction, however many entries the model has in that transaction.
+`RootIndexRebuilder` indexes existing entries (see [Rebuilding the index](attributes.md#rebuilding-the-index)).
 
 ### Upgrading a legacy audit table
 

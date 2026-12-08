@@ -327,6 +327,71 @@ class Comment extends Model
 - `updateAuditSchema()` creates the `audit_root` index table (see [Schema Management](schema.md#the-audit-root-index)),
   and `Reader::getAuditsByRoot()` reads the history of a root (see [Querying](../../querying/index.md)).
 
+### Roots without a path: `root_resolver`
+
+When a root cannot be reached by a chain of relations (a root computed from several columns, a model of another
+connection…), the `root_resolver` option of the provider returns extra roots of a model, keyed by a path or a role
+of your choice:
+
+```php
+use Illuminate\Database\Eloquent\Model;
+
+$configuration = new Configuration([
+    'root_resolver' => static fn (Model $model): array => $model instanceof App\Models\Payment
+        ? ['customer' => App\Models\Customer::find($model->meta['customer_id'] ?? null)]
+        : [],
+]);
+
+// or later (null removes it)
+$configuration->setRootResolver(null);
+```
+
+- It is called for every change of every audited model, when the change is recorded (before the row is deleted, for
+  a removal), and its roots are added to those of the paths. Return an empty array for a model without extra roots;
+  a null root is skipped. Anything else than an array of models keyed by a non-empty string throws an
+  `\UnexpectedValueException` from the model event: inside a transaction it rolls the transaction back, in
+  auto-commit mode the row is already written (removals excepted) and has no audit entry.
+- The key of a root that is not saved yet is read when the entries are written: a root saved later in the same
+  transaction is indexed, one that is never saved is not.
+- With a root resolver, every audited model counts as having roots: `updateAuditSchema()` creates the index table and
+  `getAuditsByRoot()` reads every audit table. Run `updateAuditSchema()` again after setting a resolver on an
+  application that had no root yet: until the index table exists, writing an entry with resolver roots fails.
+- Use names as keys: PHP turns a numeric string key such as `'2024'` into an integer, which is refused.
+
+### Rebuilding the index
+
+`RootIndexRebuilder` indexes existing entries under their roots, for instance after adding a root path to a model
+whose entries already exist, or after upgrading legacy audit tables:
+
+```php
+use DH\Auditor\Provider\Eloquent\Auditing\Root\RootIndexRebuilder;
+
+$results = new RootIndexRebuilder($provider)->rebuild();                    // every model with root paths
+$results = new RootIndexRebuilder($provider)->rebuild([Comment::class], dryRun: true);
+
+// ['comments_audit' => ['entries' => 120, 'rows' => 42, 'legacy' => 0, 'unreadable' => 0]]
+```
+
+- The diffs are replayed: the foreign key of the first relation of a path is read from the diffs of the model, the
+  next relations from the audit history of the models the path goes through, as they were when each entry was
+  written. Within a transaction, the next relations take the last value the transaction gave them: the entries do
+  not tell in which order the changes of a transaction were made, whereas the roots written at the time follow that
+  order.
+- Legacy (schema v1) entries are not indexed, but their foreign keys are read, so that the entries that follow them
+  find their roots. A model whose foreign key was never recorded (it was created before it was audited, and the key
+  never changed since) has no root to replay.
+- Only `belongsTo` and `morphTo` relations can be replayed, since their foreign key is a column of the model. A path
+  through a `hasOne`, `morphOne` or `hasOneThrough` relation, through a model that is not audited, or whose foreign
+  key is ignored or masked is not indexed. A `belongsTo` relation with another owner key than the key of the related
+  model is resolved through its current row: a row that is gone is not indexed.
+- Only missing rows are written and no row is ever deleted, so a rebuild can be run again safely, and rows of a
+  `root_resolver` (which cannot be replayed) or written by hand are kept.
+- The rows are written by chunks of 500 while the audit table is read: the memory used grows with the number of
+  audited objects (their foreign keys), not with the number of entries.
+- The result gives, by audit table, the entries read, the rows written (to write, with `dryRun`), the entries skipped
+  because they are legacy (schema v1) or have no transaction id, and the entries whose diffs cannot be decoded.
+- An unknown model throws an `InvalidArgumentException`.
+
 ## 🔐 #[Security]
 
 Defines which roles are allowed to view audits for a model.
