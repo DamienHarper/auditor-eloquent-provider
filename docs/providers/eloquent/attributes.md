@@ -325,7 +325,7 @@ class Comment extends Model
 - The `roots` model option sets roots without attributes (`'roots' => ['post']`); its paths are added to those of the
   attributes.
 - `updateAuditSchema()` creates the `audit_root` index table (see [Schema Management](schema.md#the-audit-root-index)),
-  and `Reader::getAuditsByRoot()` reads the history of a root (see [Querying](../../querying/index.md)).
+  and `Reader::createRootQuery()` reads the history of a root (see [Querying](../../querying/index.md#-history-of-an-audit-root)).
 
 ### Roots without a path: `root_resolver`
 
@@ -354,7 +354,7 @@ $configuration->setRootResolver(null);
 - The key of a root that is not saved yet is read when the entries are written: a root saved later in the same
   transaction is indexed, one that is never saved is not.
 - With a root resolver, every audited model counts as having roots: `updateAuditSchema()` creates the index table and
-  `getAuditsByRoot()` reads every audit table. Run `updateAuditSchema()` again after setting a resolver on an
+  `createRootQuery()` reads every audit table. Run `updateAuditSchema()` again after setting a resolver on an
   application that had no root yet: until the index table exists, writing an entry with resolver roots fails.
 - Use names as keys: PHP turns a numeric string key such as `'2024'` into an integer, which is refused.
 

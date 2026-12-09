@@ -18,13 +18,20 @@ use DH\Auditor\Provider\Eloquent\EloquentProvider;
 use DH\Auditor\Provider\Eloquent\Persistence\Helper\JsonPlatformHelper;
 use DH\Auditor\Provider\Eloquent\Persistence\Reader\Filter\BlameOriginFilter;
 use DH\Auditor\Provider\Eloquent\Persistence\Reader\Filter\ChangedFieldFilter;
+use DH\Auditor\Provider\Eloquent\Persistence\Reader\Filter\CreatedAtFilter;
+use DH\Auditor\Provider\Eloquent\Persistence\Reader\Filter\ExcludedObjectFilter;
 use DH\Auditor\Provider\Eloquent\Persistence\Reader\Filter\NullFilter;
 use DH\Auditor\Provider\Eloquent\Persistence\Reader\Filter\RootFilter;
 use DH\Auditor\Provider\Eloquent\Persistence\Reader\Filter\SimpleFilter;
+use DH\Auditor\Provider\Eloquent\Persistence\Reader\Filter\TransactionIdFilter;
+use DH\Auditor\Reader\AuditReaderInterface;
+use DH\Auditor\Reader\EntryCriteria;
+use DH\Auditor\Reader\EntryPage;
+use Illuminate\Database\Eloquent\Model;
 use Symfony\Component\OptionsResolver\Options;
 use Symfony\Component\OptionsResolver\OptionsResolver;
 
-final class Reader
+final class Reader implements AuditReaderInterface
 {
     public const int PAGE_SIZE = 50;
 
@@ -50,72 +57,189 @@ final class Reader
      */
     public function createQuery(string $entity, array $options = []): Query
     {
-        $this->checkAuditable($entity);
-        $this->checkRoles($entity, Security::VIEW_SCOPE);
+        return $this->buildQuery($entity, $options, true);
+    }
+
+    /**
+     * FQCNs of the audited models (with an audit table) whose "view" role the current user has, sorted.
+     *
+     * @return list<string>
+     */
+    public function getReadableEntities(): array
+    {
+        $roleChecker = $this->provider->getAuditor()->getConfiguration()->getRoleChecker();
+
+        $entities = [];
+        foreach (array_keys($this->provider->getConfiguration()->getEntities()) as $entity) {
+            $entity = (string) $entity;
+            if (!$this->provider->isAuditable($entity) || !$this->provider->hasAuditTable($entity)) {
+                continue;
+            }
+
+            if (null !== $roleChecker && !$roleChecker($entity, Security::VIEW_SCOPE)) {
+                continue;
+            }
+
+            $entities[] = $entity;
+        }
+
+        sort($entities);
+
+        return $entities;
+    }
+
+    /**
+     * A page of the entries matching $criteria, across audit tables, most recent first (see AuditReaderInterface).
+     *
+     * The "changedFields" criterion needs a database that supports JSON search. Dates are compared to the microsecond.
+     */
+    public function find(EntryCriteria $criteria, int $limit = self::PAGE_SIZE, ?string $after = null): EntryPage
+    {
+        $configuration = $this->provider->getConfiguration();
+        $entities = null === $criteria->entities ? null : array_values(array_unique($criteria->entities));
+        foreach ($entities ?? [] as $entity) {
+            if (!\array_key_exists($entity, $configuration->getEntities())) {
+                throw new InvalidArgumentException(\sprintf('Entity %s is not audited.', $entity));
+            }
+
+            $this->checkRoles($entity, Security::VIEW_SCOPE);
+        }
+
+        // only the models the current user can read: a root history would read the others too
+        $entities ??= $this->getReadableEntities();
+        $options = [
+            'type' => [] === $criteria->types ? null : $criteria->types,
+            'blame_id' => [] === $criteria->blameIds ? null : $criteria->blameIds,
+            'changed_field' => [] === $criteria->changedFields ? null : $criteria->changedFields,
+        ];
+
+        if (null !== $criteria->rootClass && null !== $criteria->rootId) {
+            foreach ($entities as $entity) {
+                $this->checkSchemaV2($entity, $this->buildQuery($entity, ['page' => null, 'page_size' => null], false));
+            }
+
+            $query = $this->createRootQuery($criteria->rootClass, $criteria->rootId, [
+                'include' => $entities,
+                'paths' => $criteria->rootPaths,
+            ] + $options);
+        } else {
+            $sources = [];
+            foreach ($entities as $entity) {
+                $query = $this->buildQuery($entity, [
+                    'object_id' => $criteria->objectId,
+                    'page' => null,
+                    'page_size' => null,
+                ] + $options, true);
+                $this->checkSchemaV2($entity, $query);
+                $sources[] = ['entity' => $entity, 'query' => $query];
+            }
+
+            $query = new RootQuery('', '', $sources);
+        }
+
+        if (null !== $criteria->transactionId) {
+            $query->addFilter(new TransactionIdFilter($criteria->transactionId));
+        }
+
+        if ($criteria->since instanceof \DateTimeImmutable || $criteria->until instanceof \DateTimeImmutable) {
+            $query->addFilter(new CreatedAtFilter($criteria->since, $criteria->until));
+        }
+
+        $page = $query->fetch($limit, $after);
+
+        return new EntryPage($page->entries, $page->hasMore ? $page->lastCursor : null);
+    }
+
+    /**
+     * Creates the query of the history of an audit root: the entries of the root itself and of the models indexed
+     * under it (see #[AuditRoot]), most recent first.
+     *
+     * Only the "view" role of the root model is checked: reading the history of a root gives access to the entries of
+     * the models indexed under it.
+     *
+     * Options:
+     * - include: FQCNs of the models to read (all by default)
+     * - paths: root paths to keep (all by default; the entries of the root itself are then left out)
+     * - self: whether to read the entries of the root itself (true by default)
+     * - type, blame_id, changed_field, blame_origin: same as createQuery()
+     *
+     * @param array<string, mixed> $options
+     */
+    public function createRootQuery(string $rootClass, int|string $rootId, array $options = []): RootQuery
+    {
+        if (!is_a($rootClass, Model::class, true)) {
+            throw new InvalidArgumentException(\sprintf('"%s" is not an Eloquent model.', $rootClass));
+        }
+
+        $this->checkRoles($rootClass, Security::VIEW_SCOPE);
 
         $resolver = new OptionsResolver();
-        $this->configureOptions($resolver);
-        $config = $resolver->resolve($options);
+        $resolver
+            ->setDefaults([
+                'include' => null,
+                'paths' => [],
+                'self' => true,
+                'type' => null,
+                'blame_id' => null,
+                'changed_field' => null,
+                'blame_origin' => null,
+            ])
+            ->setAllowedTypes('include', ['null', 'string[]'])
+            ->setAllowedTypes('paths', 'string[]')
+            ->setAllowedTypes('self', 'bool')
+            ->setAllowedTypes('type', ['null', 'string', 'array'])
+            ->setAllowedTypes('blame_id', ['null', 'int', 'string', 'array'])
+            ->setAllowedTypes('changed_field', ['null', 'string', 'string[]'])
+            ->setAllowedTypes('blame_origin', ['null', 'string', BlameOrigin::class, 'array'])
+        ;
 
-        $storageService = $this->provider->getStorageServiceForEntity($entity);
-        $connection = $storageService->getConnection();
-        $timezone = $this->provider->getAuditor()->getConfiguration()->timezone;
+        /** @var array{include: null|list<string>, paths: list<string>, self: bool, type: mixed, blame_id: mixed, changed_field: mixed, blame_origin: mixed} $config */
+        $config = $resolver->resolve($options);
 
         $configuration = $this->provider->getConfiguration();
         \assert($configuration instanceof Configuration);
+        $this->checkRootQueryOptions($configuration, $config['include'], $config['paths']);
+        $queryOptions = [
+            'type' => $config['type'],
+            'blame_id' => $config['blame_id'],
+            'changed_field' => $config['changed_field'],
+            'blame_origin' => $config['blame_origin'],
+            'page' => null,
+            'page_size' => null,
+        ];
 
-        $query = new Query($this->getEntityAuditTableName($entity), $connection, $timezone);
-        $query
-            ->setEntity($entity)
-            ->setRootIndexTable($configuration->getRootIndexTableName())
-            ->addOrderBy(Query::CREATED_AT, 'DESC')
-            ->addOrderBy(Query::ID, 'DESC')
-        ;
+        $paths = array_values($config['paths']);
+        $sources = [];
+        foreach (array_keys($configuration->getEntities()) as $entity) {
+            $entity = (string) $entity;
+            if (!$this->provider->isAuditable($entity) || !$this->provider->hasAuditTable($entity)) {
+                continue;
+            }
 
-        if (null !== $config['type']) {
-            $query->addFilter(new SimpleFilter(Query::TYPE, $config['type']));
+            if (null !== $config['include'] && !\in_array($entity, $config['include'], true)) {
+                continue;
+            }
+
+            // entries of the root itself
+            $self = $config['self'] && [] === $paths && $entity === $rootClass;
+            if ($self) {
+                $sources[] = ['entity' => $entity, 'query' => $this->buildQuery($entity, ['object_id' => (string) $rootId] + $queryOptions, false)];
+            }
+
+            // entries indexed under the root
+            if ($configuration->hasRoots($entity)) {
+                $query = $this->buildQuery($entity, $queryOptions, false);
+                $query->setHistoryRoot(new RootFilter($rootClass, $rootId, $paths));
+                if ($self) {
+                    // the root itself may be indexed under itself (root_resolver): its entries are read above
+                    $query->addFilter(new ExcludedObjectFilter((string) $rootId));
+                }
+
+                $sources[] = ['entity' => $entity, 'query' => $query];
+            }
         }
 
-        if (null !== $config['object_id']) {
-            $query->addFilter(new SimpleFilter(Query::OBJECT_ID, $config['object_id']));
-        }
-
-        if (null !== $config['blame_id'] || null !== $config['user_id']) {
-            $blameId = $config['blame_id'] ?? $config['user_id'];
-            $query->addFilter(new SimpleFilter(Query::USER_ID, $blameId));
-        }
-
-        $transactionId = $config['transaction_id'] ?? $config['transaction_hash'];
-        if (null !== $transactionId) {
-            $query->addFilter(new SimpleFilter(Query::TRANSACTION_ID, $transactionId));
-        }
-
-        if (null !== $config['changed_field'] && [] !== $config['changed_field']) {
-            $query->addFilter(new ChangedFieldFilter($config['changed_field']));
-        }
-
-        if (null !== $config['blame_origin'] && [] !== $config['blame_origin']) {
-            $query->addFilter(new BlameOriginFilter($config['blame_origin']));
-        }
-
-        if (\is_array($config['root'])) {
-            /** @var array{0: string, 1: int|string, 2?: list<string>} $root */
-            $root = $config['root'];
-            $query->addFilter(new RootFilter($root[0], $root[1], $root[2] ?? []));
-        }
-
-        if (null !== $config['page'] && null !== $config['page_size']) {
-            $query->limit($config['page_size'], ($config['page'] - 1) * $config['page_size']);
-        }
-
-        $scope = $configuration->getReadScope();
-        if (null !== $scope) {
-            $query->constrain(static function (Query $query) use ($scope, $entity): void {
-                $scope($query, $entity);
-            });
-        }
-
-        return $query;
+        return new RootQuery($rootClass, (string) $rootId, $sources);
     }
 
     /**
@@ -234,55 +358,6 @@ final class Reader
     }
 
     /**
-     * Returns the history of an audit root (see #[AuditRoot]): the entries of the root itself and those of every model
-     * indexed under it, most recent first. Each entry tells its model (Entry::$entity) and the path it was indexed
-     * under (Entry::$rootPath, null for the entries of the root itself). The models the current user may not view are
-     * skipped.
-     *
-     * @param list<string> $paths root paths to keep, all when empty
-     *
-     * @return list<Entry>
-     */
-    public function getAuditsByRoot(string $rootClass, int|string $rootId, array $paths = [], ?int $limit = null): array
-    {
-        $configuration = $this->provider->getConfiguration();
-        \assert($configuration instanceof Configuration);
-
-        $entries = [];
-        if ([] === $paths && $this->provider->hasAuditTable($rootClass)) {
-            try {
-                $entries = $this->createQuery($rootClass, ['object_id' => (string) $rootId, 'page_size' => $limit])->execute();
-            } catch (AccessDeniedException) {
-                // access denied — skip
-            }
-        }
-
-        foreach (array_keys($configuration->getEntities()) as $entity) {
-            if (!$configuration->hasRoots((string) $entity) || !$this->provider->hasAuditTable((string) $entity)) {
-                continue;
-            }
-
-            try {
-                $query = $this->createQuery((string) $entity, ['root' => [$rootClass, $rootId, $paths], 'page_size' => $limit]);
-                $entries = [...$entries, ...$query->execute()];
-            } catch (AccessDeniedException) {
-                // access denied — skip
-            }
-        }
-
-        // an entry of the root itself may also be indexed under it (a "root_resolver" can return the model itself)
-        $unique = [];
-        foreach ($entries as $entry) {
-            $unique[$entry->entity."\0".$entry->id] ??= $entry;
-        }
-
-        $entries = array_values($unique);
-        usort($entries, static fn (Entry $a, Entry $b): int => strcmp($b->getSortKey(), $a->getSortKey()));
-
-        return null === $limit ? $entries : \array_slice($entries, 0, $limit);
-    }
-
-    /**
      * Paginates query results.
      *
      * @return array{results: \ArrayIterator<int|string, Entry>, currentPage: int, hasPreviousPage: bool, hasNextPage: bool, previousPage: null|int, nextPage: null|int, numPages: int, haveToPaginate: bool, numResults: int, pageSize: int}
@@ -332,6 +407,121 @@ final class Reader
     public function getEntityAuditTableName(string $entity): string
     {
         return $this->provider->getConfiguration()->getEntities()[$entity]['computed_audit_table_name'];
+    }
+
+    /**
+     * @param array<string, mixed> $options
+     */
+    private function buildQuery(string $entity, array $options, bool $checkRoles): Query
+    {
+        $this->checkAuditable($entity);
+        if ($checkRoles) {
+            $this->checkRoles($entity, Security::VIEW_SCOPE);
+        }
+
+        $resolver = new OptionsResolver();
+        $this->configureOptions($resolver);
+        $config = $resolver->resolve($options);
+
+        $storageService = $this->provider->getStorageServiceForEntity($entity);
+        $connection = $storageService->getConnection();
+        $timezone = $this->provider->getAuditor()->getConfiguration()->timezone;
+
+        $configuration = $this->provider->getConfiguration();
+        \assert($configuration instanceof Configuration);
+
+        $query = new Query($this->getEntityAuditTableName($entity), $connection, $timezone);
+        $query
+            ->setEntity($entity)
+            ->setRootIndexTable($configuration->getRootIndexTableName())
+            ->addOrderBy(Query::CREATED_AT, 'DESC')
+            ->addOrderBy(Query::ID, 'DESC')
+        ;
+
+        if (null !== $config['type']) {
+            $query->addFilter(new SimpleFilter(Query::TYPE, $config['type']));
+        }
+
+        if (null !== $config['object_id']) {
+            $query->addFilter(new SimpleFilter(Query::OBJECT_ID, $config['object_id']));
+        }
+
+        if (null !== $config['blame_id'] || null !== $config['user_id']) {
+            $blameId = $config['blame_id'] ?? $config['user_id'];
+            $query->addFilter(new SimpleFilter(Query::USER_ID, $blameId));
+        }
+
+        $transactionId = $config['transaction_id'] ?? $config['transaction_hash'];
+        if (null !== $transactionId) {
+            $query->addFilter(new SimpleFilter(Query::TRANSACTION_ID, $transactionId));
+        }
+
+        if (null !== $config['changed_field'] && [] !== $config['changed_field']) {
+            $query->addFilter(new ChangedFieldFilter($config['changed_field']));
+        }
+
+        if (null !== $config['blame_origin'] && [] !== $config['blame_origin']) {
+            $query->addFilter(new BlameOriginFilter($config['blame_origin']));
+        }
+
+        if (\is_array($config['root'])) {
+            /** @var array{0: string, 1: int|string, 2?: list<string>} $root */
+            $root = $config['root'];
+            $query->addFilter(new RootFilter($root[0], $root[1], $root[2] ?? []));
+        }
+
+        if (null !== $config['page'] && null !== $config['page_size']) {
+            $query->limit($config['page_size'], ($config['page'] - 1) * $config['page_size']);
+        }
+
+        $scope = $configuration->getReadScope();
+        if (null !== $scope) {
+            $query->constrain(static function (Query $query) use ($scope, $entity): void {
+                $scope($query, $entity);
+            });
+        }
+
+        return $query;
+    }
+
+    /**
+     * An unknown model in "include", or an unknown path in "paths", would silently read an empty history.
+     *
+     * @param null|list<string> $include
+     * @param list<string>      $paths
+     */
+    private function checkRootQueryOptions(Configuration $configuration, ?array $include, array $paths): void
+    {
+        $entities = array_map(strval(...), array_keys($configuration->getEntities()));
+        $unknown = array_diff($include ?? [], $entities);
+        if ([] !== $unknown) {
+            throw new InvalidArgumentException(\sprintf('Unknown audited models in "include": %s.', implode(', ', $unknown)));
+        }
+
+        // paths given by a root resolver are free keys: they cannot be checked
+        if ([] === $paths || null !== $configuration->getRootResolver()) {
+            return;
+        }
+
+        $declared = [];
+        foreach ($entities as $entity) {
+            $declared = [...$declared, ...$configuration->getRoots($entity)];
+        }
+
+        $unknown = array_diff($paths, $declared);
+        if ([] !== $unknown) {
+            throw new InvalidArgumentException(\sprintf('Unknown root paths in "paths": %s.', implode(', ', $unknown)));
+        }
+    }
+
+    /**
+     * find() merges audit tables by transaction id: a legacy table not upgraded yet has none.
+     */
+    private function checkSchemaV2(string $entity, Query $query): void
+    {
+        if (Query::LEGACY_TRANSACTION_HASH === $query->getTransactionColumn()) {
+            throw new InvalidArgumentException(\sprintf('The audit table of %s is not upgraded to schema v2: run EloquentProvider::updateAuditSchema() to read it with find().', $entity));
+        }
     }
 
     private function configureOptions(OptionsResolver $resolver): void

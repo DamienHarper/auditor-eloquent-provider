@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace DH\Auditor\Provider\Eloquent\Tests\Auditing\Root;
 
 use DH\Auditor\Event\LifecycleEvent;
+use DH\Auditor\Exception\AccessDeniedException;
 use DH\Auditor\Exception\InvalidArgumentException;
 use DH\Auditor\Model\Entry;
 use DH\Auditor\Model\TransactionType;
@@ -17,6 +18,7 @@ use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Comment;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Post;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Tag;
 use DH\Auditor\Provider\Eloquent\Tests\Traits\Schema\BlogSchemaSetupTrait;
+use DH\Auditor\Reader\EntryCriteria;
 use Illuminate\Database\Capsule\Manager;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
@@ -47,7 +49,7 @@ final class RootIndexTest extends TestCase
 
     public function testHistoryOfARootHoldsItsOwnEntriesAndThoseOfItsSatellites(): void
     {
-        $history = $this->reader()->getAuditsByRoot(Post::class, 1);
+        $history = $this->history(Post::class, 1);
 
         $byEntity = [];
         foreach ($history as $entry) {
@@ -62,7 +64,7 @@ final class RootIndexTest extends TestCase
 
     public function testHistoryIsSortedMostRecentFirst(): void
     {
-        $history = $this->reader()->getAuditsByRoot(Author::class, 1);
+        $history = $this->history(Author::class, 1);
         $keys = array_map(static fn (Entry $entry): string => $entry->getSortKey(), $history);
 
         $sorted = $keys;
@@ -70,20 +72,25 @@ final class RootIndexTest extends TestCase
         $this->assertSame($sorted, $keys);
     }
 
-    public function testModelsTheUserMayNotViewAreLeftOut(): void
+    public function testOnlyTheRoleOfTheRootIsChecked(): void
     {
         $this->provider->getAuditor()->getConfiguration()->setRoleChecker(
             static fn (string $entity): bool => Comment::class !== $entity
         );
 
-        $entities = array_unique(array_map(static fn (Entry $entry): ?string => $entry->entity, $this->reader()->getAuditsByRoot(Post::class, 1)));
+        $entities = array_unique(array_map(static fn (Entry $entry): ?string => $entry->entity, $this->history(Post::class, 1)));
+        $this->assertSame([Comment::class, Post::class], $this->sorted($entities), 'The history of a root reads the models indexed under it.');
 
-        $this->assertSame([Post::class], array_values($entities));
+        $found = $this->reader()->find(new EntryCriteria(rootClass: Post::class, rootId: '1'), 100)->entries;
+        $this->assertSame([Post::class], $this->sorted(array_map(static fn (Entry $entry): ?string => $entry->entity, $found)), 'find() skips the models the user cannot read.');
+
+        $this->expectException(AccessDeniedException::class);
+        $this->history(Comment::class, 1);
     }
 
     public function testPathThroughSeveralRelations(): void
     {
-        $comments = $this->reader()->getAuditsByRoot(Author::class, 1, ['post.author']);
+        $comments = $this->history(Author::class, 1, ['post.author']);
 
         $this->assertCount(1, $comments);
         $this->assertSame(Comment::class, $comments[0]->entity);
@@ -93,7 +100,7 @@ final class RootIndexTest extends TestCase
 
     public function testPivotChangesAreIndexedUnderTheRootsOfTheParent(): void
     {
-        $history = $this->reader()->getAuditsByRoot(Author::class, 1, ['author']);
+        $history = $this->history(Author::class, 1, ['author']);
         $types = array_map(static fn (Entry $entry): string => $entry->entity.' '.$entry->type, $history);
 
         // post #1 and post #2 were assigned to author #1, then post #1 got two tags
@@ -126,7 +133,7 @@ final class RootIndexTest extends TestCase
         $comment->save();
 
         $joined = array_filter(
-            $this->reader()->getAuditsByRoot(Post::class, 3, ['post']),
+            $this->history(Post::class, 3, ['post']),
             static fn (Entry $entry): bool => '1' === $entry->objectId
         );
         $this->assertCount(1, $joined);
@@ -160,7 +167,7 @@ final class RootIndexTest extends TestCase
     {
         Comment::find(2)->delete();
 
-        $entries = $this->reader()->getAuditsByRoot(Post::class, 3, ['post']);
+        $entries = $this->history(Post::class, 3, ['post']);
         $this->assertSame(TransactionType::REMOVE, $entries[0]->type);
         $this->assertSame('2', $entries[0]->objectId);
     }
@@ -185,7 +192,7 @@ final class RootIndexTest extends TestCase
         // one row for transaction #3 and one for this transaction, however many entries it has
         $this->assertCount(2, $rows);
         // comments #2 and #3 attached in transaction #3, then the two updates of comment #3
-        $this->assertCount(4, $this->reader()->getAuditsByRoot(Post::class, 3, ['post']));
+        $this->assertCount(4, $this->history(Post::class, 3, ['post']));
     }
 
     public function testRootsDoNotTriggerTheLazyLoadingPrevention(): void
@@ -197,7 +204,7 @@ final class RootIndexTest extends TestCase
         $comment->save();
 
         $this->assertFalse($comment->relationLoaded('post'));
-        $this->assertSame('Lazy loading is prevented', $this->reader()->getAuditsByRoot(Author::class, 1, ['post.author'])[0]->getDiffs()['body']['new']);
+        $this->assertSame('Lazy loading is prevented', $this->history(Author::class, 1, ['post.author'])[0]->getDiffs()['body']['new']);
     }
 
     public function testGlobalScopesDoNotHideTheRoot(): void
@@ -212,7 +219,7 @@ final class RootIndexTest extends TestCase
             Model::clearBootedModels();
         }
 
-        $this->assertSame('The post is out of scope', $this->reader()->getAuditsByRoot(Post::class, 1, ['post'])[0]->getDiffs()['body']['new']);
+        $this->assertSame('The post is out of scope', $this->history(Post::class, 1, ['post'])[0]->getDiffs()['body']['new']);
     }
 
     public function testRootsOfARolledBackNestedTransactionAreForgotten(): void
@@ -236,7 +243,7 @@ final class RootIndexTest extends TestCase
             }
         });
 
-        $kept = $this->reader()->getAuditsByRoot(Post::class, 1, ['post'])[0];
+        $kept = $this->history(Post::class, 1, ['post'])[0];
         $this->assertSame('Kept', $kept->getDiffs()['body']['new']);
         $this->assertSame([], Manager::table('audit_root')->where('root_id', '3')->where('transaction_id', $kept->transactionId)->get()->all());
     }
@@ -315,7 +322,7 @@ final class RootIndexTest extends TestCase
         $tag->title = 'changed';
         $tag->save();
 
-        $entries = $this->reader()->getAuditsByRoot(Author::class, 2, ['curator']);
+        $entries = $this->history(Author::class, 2, ['curator']);
         $this->assertCount(1, $entries);
         $this->assertSame(Tag::class, $entries[0]->entity);
         $this->assertSame(0, Manager::table('audit_root')->where('root_path', 'none')->count());
@@ -348,7 +355,7 @@ final class RootIndexTest extends TestCase
             $curator->save();
         });
 
-        $this->assertCount(1, $this->reader()->getAuditsByRoot(Author::class, (int) $curator->getKey(), ['curator']));
+        $this->assertCount(1, $this->history(Author::class, (int) $curator->getKey(), ['curator']));
     }
 
     public function testARootOfTheResolverThatIsNeverSavedIsSkipped(): void
@@ -379,11 +386,11 @@ final class RootIndexTest extends TestCase
 
         Tag::findOrFail(2)->delete();
 
-        $entries = $this->reader()->getAuditsByRoot(Tag::class, 2, ['self']);
+        $entries = $this->history(Tag::class, 2, ['self']);
         $this->assertSame(TransactionType::REMOVE, $entries[0]->type);
 
         // the entries of the root itself are listed once, though they are also indexed under it
-        $history = $this->reader()->getAuditsByRoot(Tag::class, 2);
+        $history = $this->history(Tag::class, 2);
         $ids = array_map(static fn (Entry $entry): ?int => $entry->id, $history);
         $this->assertSame(array_values(array_unique($ids)), $ids);
         $this->assertSame([TransactionType::REMOVE, TransactionType::INSERT], array_map(static fn (Entry $entry): string => $entry->type, $history));
@@ -396,7 +403,7 @@ final class RootIndexTest extends TestCase
     {
         return array_map(
             static fn (Entry $entry): array => ['type' => $entry->type, 'post' => (string) ($entry->getDiffs()['post_id']['new'] ?? '')],
-            $this->reader()->getAuditsByRoot($rootClass, $rootId, ['post'])
+            $this->history($rootClass, $rootId, ['post'])
         );
     }
 
@@ -421,6 +428,31 @@ final class RootIndexTest extends TestCase
     private function reader(): Reader
     {
         return new Reader($this->provider);
+    }
+
+    /**
+     * Entries of the history of a root, most recent first.
+     *
+     * @param list<string> $paths
+     *
+     * @return list<Entry>
+     */
+    private function history(string $rootClass, int|string $rootId, array $paths = []): array
+    {
+        return iterator_to_array($this->reader()->createRootQuery($rootClass, $rootId, ['paths' => $paths])->iterate(), false);
+    }
+
+    /**
+     * @param array<?string> $values
+     *
+     * @return list<?string>
+     */
+    private function sorted(array $values): array
+    {
+        $values = array_values(array_unique($values));
+        sort($values);
+
+        return $values;
     }
 
     private function configureEntities(): void

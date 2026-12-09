@@ -193,22 +193,113 @@ foreach ($byEntity as $entityClass => $entries) {
 ## 🌳 History of an Audit Root
 
 When models declare audit roots (see [`#[AuditRoot]`](../providers/eloquent/attributes.md#-auditroot)), the history of
-a root holds its own entries and those of every model indexed under it, most recent first:
+a root holds its own entries and those of every model indexed under it:
 
 ```php
-$history = $reader->getAuditsByRoot(App\Model\Post::class, 42);
+use DH\Auditor\Provider\Eloquent\Persistence\Reader\RootQuery;
 
-foreach ($history as $entry) {
+$query = $reader->createRootQuery(App\Model\Post::class, 42);
+
+$page = $query->fetch(20);              // RootPage
+foreach ($page->group() as $item) {     // list<HistoryItem>, one per transaction
+    // $item->username, $item->origin, $item->getChanges()…
+}
+
+foreach ($page->entries as $entry) {
     $entry->entity;   // FQCN of the model of the entry
     $entry->rootPath; // path it was indexed under, such as "post" (null for the entries of the post itself)
 }
 
-// Only the entries indexed through some paths (the entries of the root itself are left out), at most 20
-$comments = $reader->getAuditsByRoot(App\Model\Post::class, 42, ['post'], limit: 20);
+$next = $query->fetch(20, after: $page->lastCursor);
+$newer = $query->fetch(20, since: $page->firstCursor);   // entries written since the page was read
 
 // The same filter on the query of one model
 $query = $reader->createQuery(App\Model\Comment::class, ['root' => [App\Model\Post::class, 42]]);
 ```
+
+The query reads the entries of the root itself and those indexed under it, in every audit table concerned, and
+merges them: most recent first, then by transaction id, model and id. An entry of the root itself also indexed under
+it (a `root_resolver` can return the model itself) is read once.
+
+Pagination uses opaque cursors (keyset pagination), so a page never shifts when entries are written in the
+meantime. `fetch()` extends a page past its size until the transaction of its last entry is complete, so that an
+action is never split between two pages: pass the `HistoryGrouper` (or key callable) you display the page with to
+keep its groups whole, or `false` to cut the page at its size exactly. `iterate()` yields every entry, keyed by
+cursor, reading each table by batches; `count()` counts them.
+
+`fetchTransactions()` counts a page in transactions instead: every page but the last holds exactly that many actions,
+each one whole, whatever its number of entries. `countTransactions()` counts the transactions of the history, once
+each even when they wrote in several audit tables (twice when these tables are on two connections).
+
+```php
+$page = $query->fetchTransactions(20);                        // 20 actions
+$next = $query->fetchTransactions(20, after: $page->lastCursor);
+$total = $query->countTransactions();
+```
+
+A cursor that is not one (edited by hand in a query string, for instance) makes `fetch()` and `iterate()` throw an
+`InvalidArgumentException`. `RootQuery::isCursor($cursor)` tells it beforehand, to show the first page instead:
+
+```php
+$after = (string) request()->query('after', '');
+$page = $query->fetch(20, after: RootQuery::isCursor($after) ? $after : null);
+```
+
+### Options of `createRootQuery()`
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `include` | `?list<string>` | `null` | FQCNs of the models to read (all by default) |
+| `paths` | `list<string>` | `[]` | Root paths to keep (all by default). Leaves the entries of the root itself out |
+| `self` | `bool` | `true` | Read the entries of the root itself |
+| `type` | `string\|array` | `null` | Operation types (`insert`, `update`…) |
+| `blame_id` | `int\|string\|array` | `null` | Authors |
+| `changed_field` | `string\|list<string>` | `null` | Entries that changed one of the fields (native JSON needed) |
+| `blame_origin` | `string\|BlameOrigin\|array` | `null` | `http`, `console`, `messenger`, `system` (native JSON needed) |
+
+A model in `include` that is not audited, or a path in `paths` that no model declares (when no `root_resolver` is
+set), throws an `InvalidArgumentException`, as does a root class that is not an Eloquent model.
+
+Only the `view` role of the **root** is checked: reading the history of a root gives access to the entries of the
+models indexed under it. Use the `read_scope` option to restrict them further.
+
+## 🧩 Provider-agnostic reading (`find()`)
+
+`Reader` implements the core read contract `DH\Auditor\Reader\AuditReaderInterface`: code that must work with any
+provider (such as an MCP server) reads entries by criteria, across audit tables, most recent first, by cursor pages.
+
+```php
+use DH\Auditor\Reader\EntryCriteria;
+
+$reader->getReadableEntities(); // audited models whose "view" role the current user has, sorted
+
+// what a user did last week, across all readable models
+$criteria = new EntryCriteria(blameIds: ['42'], since: new \DateTimeImmutable('-7 days'));
+$page = $reader->find($criteria, limit: 20);
+
+while (true) {
+    foreach ($page->entries as $entry) { /* Entry */ }
+    if (!$page->hasMore()) {
+        break;
+    }
+    $page = $reader->find($criteria, 20, $page->nextCursor);
+}
+
+// history of an object, or of an audit root
+$reader->find(new EntryCriteria(entities: [App\Model\Post::class], objectId: '42', types: ['update']));
+$reader->find(new EntryCriteria(rootClass: App\Model\Author::class, rootId: '1', rootPaths: ['post.author']));
+```
+
+- A page is extended past `limit` to keep its last transaction whole.
+- Without `entities`, the models the current user cannot read are skipped, in the history of a root too; naming one
+  throws `AccessDeniedException`. The read scope applies to every audit table read.
+- The audit tables read must be upgraded to schema v2 (`updateAuditSchema()`), otherwise `find()` throws an
+  `InvalidArgumentException`; in an upgraded table, `transactionId` also finds the entries written before schema v2
+  by their `transaction_hash`.
+- `since` is inclusive and `until` exclusive, compared to the microsecond in the auditor timezone. `changedFields`
+  needs a database with JSON search, like `ChangedFieldFilter`.
+- With a root, `entities` narrows the models read (the root's own included), as the `include` option of
+  `createRootQuery()`.
 
 ## 🔎 Field-level queries
 
@@ -236,7 +327,7 @@ model otherwise (and in a legacy audit table not upgraded yet).
 ## 🧱 Read scope
 
 The `read_scope` option is a callable applied to every query the reader creates (`createQuery()`, and through it
-`getAuditsByTransactionId()`, `getAuditsByRoot()`, `getLastChanges()`…). It receives the query and the FQCN of the
+`createRootQuery()`, `find()`, `getAuditsByTransactionId()`, `getLastChanges()`…). It receives the query and the FQCN of the
 model it reads, and can add filters, for instance to keep the entries of the current tenant:
 
 ```php

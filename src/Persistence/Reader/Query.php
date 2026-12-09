@@ -55,6 +55,11 @@ final class Query
      */
     public const string BLAME = 'blame';
 
+    /**
+     * Name of the keyset filters of the history of a root (see CursorFilter, RootQuery).
+     */
+    public const string CURSOR = 'cursor';
+
     public const int PAGE_SIZE = 50;
 
     /**
@@ -99,6 +104,17 @@ final class Query
      * FQCN of the audited model, written in the "entity" of the entries (see Entry::$entity) when set.
      */
     private ?string $entity = null;
+
+    /**
+     * Root of the history the query reads (see RootQuery): its paths are those of the entries (Entry::$rootPath).
+     */
+    private ?RootFilter $historyRoot = null;
+
+    /**
+     * Whether a null transaction id sorts as an empty string, like the cursors of RootQuery (by default, PostgreSQL
+     * sorts nulls first in descending order, MySQL and SQLite last).
+     */
+    private bool $nullTransactionIdAsEmpty = false;
 
     /**
      * Columns of the audit table, read from the schema once.
@@ -381,6 +397,29 @@ final class Query
         return $this;
     }
 
+    /**
+     * Makes the query read the history of a root: adds the root filter, whose paths are given to the entries
+     * (Entry::$rootPath) whatever the other root filters (of a read scope, for instance).
+     */
+    public function setHistoryRoot(RootFilter $filter): self
+    {
+        $this->historyRoot = $filter;
+
+        return $this->addFilter($filter);
+    }
+
+    /**
+     * Sorts a null transaction id as an empty string, on every platform.
+     *
+     * @internal used by RootQuery
+     */
+    public function sortNullTransactionIdAsEmpty(): self
+    {
+        $this->nullTransactionIdAsEmpty = true;
+
+        return $this;
+    }
+
     public function resetOrderBy(): self
     {
         return $this->resetQueryPart('orderBy');
@@ -500,7 +539,7 @@ final class Query
      */
     public function getSupportedFilters(): array
     {
-        return [self::ID, self::TYPE, self::OBJECT_ID, self::DISCRIMINATOR, self::TRANSACTION_ID, self::LEGACY_TRANSACTION_HASH, self::USER_ID, self::CREATED_AT, self::JSON, self::ROOT, self::DIFFS, self::BLAME];
+        return [self::ID, self::TYPE, self::OBJECT_ID, self::DISCRIMINATOR, self::TRANSACTION_ID, self::LEGACY_TRANSACTION_HASH, self::USER_ID, self::CREATED_AT, self::JSON, self::ROOT, self::DIFFS, self::BLAME, self::CURSOR];
     }
 
     /**
@@ -533,8 +572,8 @@ final class Query
     {
         $builder = $this->connection->table($this->table);
 
-        // the root filter of the query, or else of a constraint (a read scope)
-        $rootFilter = $this->filters[self::ROOT][0] ?? array_find($this->constraints, static fn (array $filters): bool => [] !== $filters[self::ROOT])[self::ROOT][0] ?? null;
+        // the root of the history, or else the root filter of the query, or else of a constraint (a read scope)
+        $rootFilter = $this->historyRoot ?? $this->filters[self::ROOT][0] ?? array_find($this->constraints, static fn (array $filters): bool => [] !== $filters[self::ROOT])[self::ROOT][0] ?? null;
         if ($rootFilter instanceof RootFilter) {
             // the path the entries were indexed under (see Entry::$rootPath)
             $rootPath = $rootFilter->getRootPathSQL($this);
@@ -633,6 +672,12 @@ final class Query
     private function buildOrderBy(Builder $builder): Builder
     {
         foreach ($this->orderBy as $field => $direction) {
+            if (self::TRANSACTION_ID === $field && $this->nullTransactionIdAsEmpty) {
+                $builder->orderByRaw(\sprintf("COALESCE(%s, '') %s", self::TRANSACTION_ID, $direction));
+
+                continue;
+            }
+
             $builder->orderBy($field, $direction);
         }
 
