@@ -250,7 +250,8 @@ $configuration->setReadScope(static function (Query $query, string $entity) use 
 
 The filters of the scope are kept apart (`Query::constrain()`): they are ANDed with the other filters of the query, even
 a `SimpleFilter` on the same column (which would otherwise be merged into one `IN` clause), and
-`resetQueryPart('filters')` keeps them. `getFilters()` does not list them.
+`resetQueryPart('filters')` keeps them. The callable sees the filters of the query (`getFilters()`), which does not
+list those of the scope afterwards.
 
 ## 🔍 Filtering Examples
 
