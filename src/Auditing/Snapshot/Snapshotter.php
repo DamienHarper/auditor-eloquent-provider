@@ -81,7 +81,8 @@ final readonly class Snapshotter
                 break;
             }
 
-            $last = $models[$batchRead - 1]->getAttribute($keyName);
+            // the stored value, not the cast one
+            $last = $models[$batchRead - 1]->getAttributes()[$keyName];
 
             $transactionId = (string) new Ulid();
             $batchSnapshotted = $dryRun

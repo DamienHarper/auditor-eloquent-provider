@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace DH\Auditor\Provider\Eloquent\Persistence\Export;
 
+use DH\Auditor\Exception\AccessDeniedException;
 use DH\Auditor\Exception\InvalidArgumentException;
 use DH\Auditor\Model\Entry;
 use DH\Auditor\Provider\Eloquent\EloquentProvider;
@@ -18,7 +19,10 @@ use DH\Auditor\Provider\Eloquent\Persistence\Retention\RetentionPruner;
  * entry, diffs and extra data as JSON), model after model, most recent entries first as the reader returns them.
  *
  * The entries are read through the Reader: the "view" roles of the models and the "read_scope" option apply. They
- * are streamed (Query::iterate()), so that large exports do not load every entry at once.
+ * are read with Query::iterate() (a cursor): rows are hydrated one at a time, but PDO MySQL buffers the whole result
+ * set of a model unless the connection turns PDO::MYSQL_ATTR_USE_BUFFERED_QUERY off.
+ *
+ * A CSV export without any entry writes nothing, not even the header line.
  */
 final readonly class AuditExporter
 {
@@ -27,7 +31,10 @@ final readonly class AuditExporter
     public function __construct(private EloquentProvider $provider) {}
 
     /**
-     * Writes the entries of $entities (every model with an audit table when empty) through $write.
+     * Writes the entries of $entities through $write. When $entities is empty, every model with an audit table that
+     * the current user may view: the others are left out instead of failing the export.
+     *
+     * $from and $to are converted to the timezone of the auditor, in which the dates of the entries are stored.
      *
      * @param callable(string): void $write     receives the output, piece by piece
      * @param list<string>           $entities
@@ -52,15 +59,29 @@ final readonly class AuditExporter
             throw new InvalidArgumentException(\sprintf('Invalid format "%s". Allowed formats: %s.', $format, implode(', ', self::FORMATS)));
         }
 
-        if ([] === $entities) {
+        $timezone = new \DateTimeZone($this->provider->getAuditor()->getConfiguration()->timezone);
+        $from = $from instanceof \DateTimeInterface ? \DateTimeImmutable::createFromInterface($from)->setTimezone($timezone) : null;
+        $to = $to instanceof \DateTimeInterface ? \DateTimeImmutable::createFromInterface($to)->setTimezone($timezone) : null;
+
+        $all = [] === $entities;
+        if ($all) {
             $entities = new RetentionPruner($this->provider)->getAuditableEntities();
         }
 
         $reader = new Reader($this->provider);
         $queries = [];
         foreach ($entities as $entity) {
-            // every query is built first: a model that cannot be read fails before anything is written
-            $query = $reader->createQuery($entity, ['page_size' => null]);
+            // every query is built first: a model named that cannot be read fails before anything is written
+            try {
+                $query = $reader->createQuery($entity, ['page_size' => null]);
+            } catch (AccessDeniedException $exception) {
+                if ($all) {
+                    continue;
+                }
+
+                throw $exception;
+            }
+
             if (null !== $objectId && '' !== $objectId) {
                 $query->addFilter(new SimpleFilter(Query::OBJECT_ID, $objectId));
             }
@@ -69,14 +90,13 @@ final readonly class AuditExporter
                 $query->addFilter(new SimpleFilter(Query::USER_ID, $blameId));
             }
 
-            if ($from instanceof \DateTimeInterface || $to instanceof \DateTimeInterface) {
+            if ($from instanceof \DateTimeImmutable || $to instanceof \DateTimeImmutable) {
                 $query->addFilter(new DateRangeFilter(Query::CREATED_AT, $from, $to));
             }
 
             $queries[] = $query;
         }
 
-        $timezone = new \DateTimeZone($this->provider->getAuditor()->getConfiguration()->timezone);
         $count = 0;
         if ('json' === $format) {
             $write('[');
@@ -154,7 +174,8 @@ final readonly class AuditExporter
         \assert(\is_resource($stream));
 
         try {
-            fputcsv($stream, $fields, escape: '\\');
+            // RFC 4180: quotes doubled, no escape character
+            fputcsv($stream, $fields, escape: '');
             rewind($stream);
 
             return (string) stream_get_contents($stream);

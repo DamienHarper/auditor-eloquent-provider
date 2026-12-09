@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace DH\Auditor\Provider\Eloquent\Tests\Persistence\Export;
 
+use DH\Auditor\Exception\AccessDeniedException;
 use DH\Auditor\Exception\InvalidArgumentException;
 use DH\Auditor\Provider\Eloquent\Persistence\Export\AuditExporter;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Author;
@@ -67,7 +68,7 @@ final class AuditExporterTest extends TestCase
         fwrite($stream, $output);
         rewind($stream);
         $lines = [];
-        while (false !== ($line = fgetcsv($stream, escape: '\\'))) {
+        while (false !== ($line = fgetcsv($stream, escape: ''))) {
             $lines[] = $line;
         }
 
@@ -78,6 +79,20 @@ final class AuditExporterTest extends TestCase
         $this->assertContains('diffs', $header);
         $row = array_combine($header, $lines[0]);
         $this->assertIsArray($this->decode((string) $row['diffs']), 'Arrays are written as JSON.');
+    }
+
+    public function testCsvFollowsRfc4180(): void
+    {
+        // the JSON of the diffs holds \" sequences: a backslash escape would leave their quotes undoubled
+        Tag::create(['title' => 'say "hi" \\']);
+
+        [$output] = $this->export('csv', [Tag::class], objectId: (string) Tag::query()->where('title', 'say "hi" \\')->value('id'));
+
+        $this->assertStringContainsString('say \""hi\"" \\\\', $output);
+        $lines = array_map(static fn (string $line): array => str_getcsv($line, escape: ''), explode("\n", mb_rtrim($output, "\n")));
+        $this->assertCount(2, $lines);
+        $row = array_combine($lines[0], $lines[1]);
+        $this->assertSame('say "hi" \\', $this->decode((string) $row['diffs'])['title']['new']);
     }
 
     public function testCsvWithoutEntries(): void
@@ -126,6 +141,38 @@ final class AuditExporterTest extends TestCase
         $this->assertSame($total, $this->export('ndjson', [Post::class], from: new \DateTimeImmutable('-1 hour'), to: new \DateTimeImmutable('+1 hour'))[1]);
         $this->assertSame(0, $this->export('ndjson', [Post::class], from: new \DateTimeImmutable('+1 hour'))[1]);
         $this->assertSame(0, $this->export('ndjson', [Post::class], to: new \DateTimeImmutable('-1 hour'))[1]);
+    }
+
+    public function testDateRangeInAnotherTimezone(): void
+    {
+        $total = $this->entryCount('posts_audit');
+        // the entries are stored in the timezone of the auditor: the bounds are converted to it
+        $from = new \DateTimeImmutable('-1 hour')->setTimezone(new \DateTimeZone('Pacific/Kiritimati'));
+        $to = new \DateTimeImmutable('+1 hour')->setTimezone(new \DateTimeZone('Pacific/Pago_Pago'));
+
+        $this->assertSame($total, $this->export('ndjson', [Post::class], from: $from, to: $to)[1]);
+    }
+
+    public function testEveryModelLeavesOutTheModelsTheUserCannotView(): void
+    {
+        $this->provider->getAuditor()->getConfiguration()->setRoleChecker(
+            static fn (string $entity, string $scope): bool => Author::class !== $entity
+        );
+
+        [, $count] = $this->export('ndjson');
+
+        $this->assertSame($this->entryCount('posts_audit') + $this->entryCount('comments_audit') + $this->entryCount('tags_audit'), $count);
+    }
+
+    public function testAModelNamedThatTheUserCannotViewWritesNothing(): void
+    {
+        $this->provider->getAuditor()->getConfiguration()->setRoleChecker(
+            static fn (string $entity, string $scope): bool => Author::class !== $entity
+        );
+
+        $this->expectException(AccessDeniedException::class);
+
+        $this->export('ndjson', [Post::class, Author::class]);
     }
 
     public function testAnonymize(): void

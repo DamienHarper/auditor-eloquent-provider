@@ -283,7 +283,7 @@ $stream = fopen('audit.ndjson', 'w');
 $count = new AuditExporter($provider)->export(
     static fn (string $data) => fwrite($stream, $data),
     format: 'ndjson',                            // or 'json' (one array), 'csv' (diffs and extra data as JSON)
-    entities: [Post::class],                     // every model with an audit table when empty
+    entities: [Post::class],                     // every model the user may view when empty
     objectId: null,
     from: new \DateTimeImmutable('2026-01-01'),
     to: null,
@@ -293,8 +293,15 @@ $count = new AuditExporter($provider)->export(
 ```
 
 The entries are read through the `Reader` (the `view` roles and the `read_scope` option apply), model after model, most
-recent first, and streamed: a large export does not load every entry at once. An unknown format or a model that cannot
-be read throws before anything is written. Each entry is written as `Entry::toArray()`.
+recent first, and hydrated one at a time. An unknown format or a model named in `entities` that cannot be read throws
+before anything is written; without `entities`, the models the current user may not view are left out. Each entry is
+written as `Entry::toArray()`.
+
+- `from` and `to` are converted to the timezone of the auditor, in which the entries are stored.
+- CSV follows RFC 4180 (quotes doubled, no escape character). An export without any entry writes nothing, not even the
+  header line.
+- PDO MySQL buffers the whole result set of a query by default: to keep the memory flat on a large table, give the
+  storage connection `PDO::MYSQL_ATTR_USE_BUFFERED_QUERY => false` (in its `options`).
 
 ## ⚡ Performance Considerations
 

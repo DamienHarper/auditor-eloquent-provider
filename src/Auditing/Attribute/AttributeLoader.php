@@ -91,7 +91,8 @@ final class AttributeLoader
     }
 
     /**
-     * The configuration read from the attributes of a class: its "enabled" option only when it declares #[Auditable].
+     * The configuration read from the attributes of a class: its "enabled", "max_age" and "max_entries" options only
+     * when it declares #[Auditable].
      *
      * @return null|array<string, mixed>
      */

@@ -150,13 +150,13 @@ final class TransactionProcessor implements TransactionProcessorInterface
         \assert(\is_string($table));
 
         $audited = [];
-        $rows = $this->provider->getStorageServiceForEntity($class)->getConnection()->table($table)
-            ->whereIn('object_id', array_values(array_unique($objectIds)))
-            ->distinct()
-            ->pluck('object_id')
-        ;
-        foreach ($rows as $objectId) {
-            $audited[\is_scalar($objectId) ? (string) $objectId : ''] = true;
+        $connection = $this->provider->getStorageServiceForEntity($class)->getConnection();
+        // by chunks, below the bound parameter limits of the platforms
+        foreach (array_chunk(array_values(array_unique($objectIds)), 500) as $chunk) {
+            $rows = $connection->table($table)->whereIn('object_id', $chunk)->distinct()->pluck('object_id');
+            foreach ($rows as $objectId) {
+                $audited[\is_scalar($objectId) ? (string) $objectId : ''] = true;
+            }
         }
 
         return $audited;

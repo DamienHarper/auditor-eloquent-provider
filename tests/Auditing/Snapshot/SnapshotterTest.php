@@ -12,6 +12,7 @@ use DH\Auditor\Provider\Eloquent\Auditing\Transaction\TransactionProcessor;
 use DH\Auditor\Provider\Eloquent\Persistence\Schema\SchemaManager;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Author;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Post;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\PrefixedKeyAuthor;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Tag;
 use DH\Auditor\Provider\Eloquent\Tests\Traits\Schema\BlogSchemaSetupTrait;
 use DH\Auditor\User\User;
@@ -49,6 +50,16 @@ final class SnapshotterTest extends TestCase
         $diffs = $this->decode($rows[0]['diffs']);
         $this->assertEqualsCanonicalizing(['email', 'fullname'], array_keys($diffs['changes']), 'Every audited field but the generated key is recorded.');
         $this->assertSame(['old' => null, 'new' => 'John'], $this->sorted($diffs['changes']['fullname']));
+    }
+
+    public function testTheBatchesFollowTheStoredKey(): void
+    {
+        $this->provider->getConfiguration()->setEntities([PrefixedKeyAuthor::class => ['enabled' => true]]);
+
+        $result = new Snapshotter($this->provider)->snapshot(PrefixedKeyAuthor::class, batchSize: 2);
+
+        $this->assertSame(3, $result->read, 'The next batch starts after the stored key, not after the key read.');
+        $this->assertSame(3, $result->snapshotted);
     }
 
     public function testTheForeignKeysAreRecordedAsTheyAre(): void
@@ -102,6 +113,18 @@ final class SnapshotterTest extends TestCase
         $this->assertSame(0, $second->snapshotted, 'A second run writes nothing.');
         $this->assertSame(3, $second->skipped());
         $this->assertCount(3, $this->auditRows(Author::class));
+    }
+
+    public function testTheHistoriesAreLookedUpByChunks(): void
+    {
+        Manager::table('authors')->insert(array_map(static fn (int $i): array => ['fullname' => 'Author '.$i, 'email' => $i.'@example.com'], range(1, 600)));
+        $snapshotter = new Snapshotter($this->provider);
+        $this->assertSame(603, $snapshotter->snapshot(Author::class, batchSize: 1_000)->snapshotted);
+
+        $result = $snapshotter->snapshot(Author::class, batchSize: 1_000);
+
+        $this->assertSame(603, $result->read);
+        $this->assertSame(0, $result->snapshotted, 'The models of every chunk have an history.');
     }
 
     public function testForceSnapshotsModelsWithAnHistory(): void
