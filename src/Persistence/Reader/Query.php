@@ -682,7 +682,7 @@ final class Query
             $lastAt = $row['last_at'] ?? null;
             \assert(\is_string($lastAt));
             $summaries[] = new TransactionSummary(
-                \is_scalar($row['tx'] ?? null) ? mb_rtrim((string) $row['tx']) : null,
+                \is_scalar($row['tx'] ?? null) ? (string) $row['tx'] : null,
                 is_numeric($row['entry_id'] ?? null) ? (int) $row['entry_id'] : null,
                 \is_string($row['entry_table'] ?? null) ? $row['entry_table'] : null,
                 new \DateTimeImmutable($lastAt, $first->timezone),
@@ -735,7 +735,7 @@ final class Query
                     break 2;
                 }
 
-                $transactionId = \is_scalar($row['tx'] ?? null) ? mb_rtrim((string) $row['tx']) : null;
+                $transactionId = \is_scalar($row['tx'] ?? null) ? (string) $row['tx'] : null;
                 $entryId = is_numeric($row['id'] ?? null) ? (int) $row['id'] : 0;
                 $found[null === $transactionId ? '#'.$entryId : '='.$transactionId] ??= [$transactionId, null === $transactionId ? $entryId : null, $createdAt];
                 if (null === $boundary && \count($found) >= $offset + $limit) {
@@ -775,7 +775,7 @@ final class Query
             foreach ($rows as $row) {
                 $row = (array) $row;
                 if (\is_scalar($row['tx'] ?? null) && is_numeric($row['entries'] ?? null)) {
-                    $entries[mb_rtrim((string) $row['tx'])] = (int) $row['entries'];
+                    $entries[(string) $row['tx']] = (int) $row['entries'];
                 }
             }
         }
