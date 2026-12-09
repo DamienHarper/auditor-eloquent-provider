@@ -250,12 +250,8 @@ final readonly class JsonFilter implements QueryAwareFilterInterface
     {
         $value = $this->scalar($value, $operator);
 
-        return match (true) {
-            \is_string($value) => $value,
-            \is_bool($value) => $value ? 'true' : 'false',
-            // as the provider writes it: 1.0 is written 1
-            default => json_encode($value, JSON_THROW_ON_ERROR),
-        };
+        // booleans and numbers as the provider writes them: true, false, 1.0 written 1
+        return \is_string($value) ? $value : json_encode($value, JSON_THROW_ON_ERROR);
     }
 
     /**
