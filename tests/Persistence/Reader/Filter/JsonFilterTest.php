@@ -7,6 +7,13 @@ namespace DH\Auditor\Provider\Eloquent\Tests\Persistence\Reader\Filter;
 use DH\Auditor\Exception\InvalidArgumentException;
 use DH\Auditor\Provider\Eloquent\Persistence\Reader\Filter\JsonFilter;
 use DH\Auditor\Provider\Eloquent\Persistence\Reader\Query;
+use DH\Auditor\Provider\Eloquent\Persistence\Reader\Reader;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Author;
+use DH\Auditor\Provider\Eloquent\Tests\Traits\Schema\BlogSchemaSetupTrait;
+use Illuminate\Database\Capsule\Manager;
+use Illuminate\Database\Connection;
+use Illuminate\Database\MySqlConnection;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Small;
 use PHPUnit\Framework\TestCase;
 
@@ -16,67 +23,325 @@ use PHPUnit\Framework\TestCase;
 #[Small]
 final class JsonFilterTest extends TestCase
 {
+    use BlogSchemaSetupTrait;
+
+    /**
+     * Extra data of the authors created by createAuthors(), by name.
+     */
+    private const array EXTRA_DATA = [
+        'it' => ['department' => 'IT', 'level' => 3, 'admin' => true, 'user' => ['role' => 'admin'], 'ratio' => 1.5, 'path' => 'a/b', 'name' => 'Émile', 'note' => null],
+        'sales' => ['department' => 'Sales', 'level' => '3', 'admin' => false, 'user' => ['role' => 'user'], 'note' => 'x'],
+        'percent' => ['department' => 'I%'],
+        'none' => null,
+    ];
+
+    /**
+     * Names of the authors created by createAuthors(), by id: the blog schema has authors of its own.
+     *
+     * @var array<string, string>
+     */
+    private array $names = [];
+
     public function testNameIsAlwaysJson(): void
     {
-        $filter = new JsonFilter('extra_data', 'department', 'engineering');
-        $this->assertSame(Query::JSON, $filter->getName());
+        $this->assertSame(Query::JSON, new JsonFilter('extra_data', 'department', 'IT')->getName());
     }
 
-    public function testEqualityOperator(): void
-    {
-        $filter = new JsonFilter('extra_data', 'department', 'engineering');
-        $sql = $filter->getSQL();
-        $this->assertStringContainsString('LIKE', $sql['sql']);
-        $this->assertStringContainsString('department', (string) array_values($sql['params'])[0]);
-    }
-
-    public function testLikeOperator(): void
-    {
-        $filter = new JsonFilter('extra_data', 'department', 'eng', 'LIKE');
-        $sql = $filter->getSQL();
-        $this->assertStringContainsString('LIKE', $sql['sql']);
-    }
-
-    public function testIsNullOperator(): void
-    {
-        $filter = new JsonFilter('extra_data', 'department', null, 'IS NULL');
-        $sql = $filter->getSQL();
-        $this->assertStringContainsString('IS NULL', $sql['sql']);
-        $this->assertSame([], $sql['params']);
-    }
-
-    public function testIsNotNullOperator(): void
-    {
-        $filter = new JsonFilter('extra_data', 'department', null, 'IS NOT NULL');
-        $sql = $filter->getSQL();
-        $this->assertStringContainsString('IS NOT NULL', $sql['sql']);
-    }
-
-    public function testInOperator(): void
-    {
-        $filter = new JsonFilter('extra_data', 'status', ['active', 'pending'], 'IN');
-        $sql = $filter->getSQL();
-        $this->assertStringContainsString('OR', $sql['sql']);
-        $this->assertCount(2, $sql['params']);
-    }
-
-    public function testNotInOperator(): void
-    {
-        $filter = new JsonFilter('extra_data', 'status', ['deleted', 'archived'], 'NOT IN');
-        $sql = $filter->getSQL();
-        $this->assertStringContainsString('AND', $sql['sql']);
-        $this->assertCount(2, $sql['params']);
-    }
-
-    public function testInvalidOperatorThrows(): void
+    public function testGetSqlNeedsTheQuery(): void
     {
         $this->expectException(InvalidArgumentException::class);
-        new JsonFilter('extra_data', 'key', 'value', 'INVALID');
+
+        new JsonFilter('extra_data', 'department', 'IT')->getSQL();
     }
 
-    public function testInOperatorRequiresArrayThrows(): void
+    #[DataProvider('provideInvalidArgumentsCases')]
+    public function testInvalidArguments(string $column, string $path, mixed $value, string $operator = '='): void
     {
         $this->expectException(InvalidArgumentException::class);
-        new JsonFilter('extra_data', 'key', 'not-an-array', 'IN');
+
+        new JsonFilter($column, $path, $value, $operator);
+    }
+
+    /**
+     * @return iterable<string, array{0: string, 1: string, 2: mixed, 3?: string}>
+     */
+    public static function provideInvalidArgumentsCases(): iterable
+    {
+        yield 'column with SQL' => ['extra_data OR 1 = 1', 'department', 'IT'];
+
+        yield 'empty column' => ['', 'department', 'IT'];
+
+        yield 'empty path' => ['extra_data', '', 'IT'];
+
+        yield 'empty key' => ['extra_data', 'user..role', 'admin'];
+
+        yield 'double quote in a key' => ['extra_data', 'de"pt', 'IT'];
+
+        yield 'backslash in a key' => ['extra_data', 'de\pt', 'IT'];
+
+        yield 'unknown operator' => ['extra_data', 'department', 'IT', 'BETWEEN'];
+
+        yield 'IN without array' => ['extra_data', 'department', 'IT', 'IN'];
+
+        yield 'NOT IN with an empty array' => ['extra_data', 'department', [], 'NOT IN'];
+
+        yield 'IN with an array item' => ['extra_data', 'department', [['IT']], 'IN'];
+
+        yield 'IN with a null item' => ['extra_data', 'department', ['IT', null], 'IN'];
+
+        yield 'array with =' => ['extra_data', 'department', ['IT']];
+
+        yield 'null with =' => ['extra_data', 'department', null];
+
+        yield 'null with LIKE' => ['extra_data', 'department', null, 'LIKE'];
+
+        yield 'object with !=' => ['extra_data', 'department', new \stdClass(), '!='];
+
+        yield 'infinite number' => ['extra_data', 'level', INF];
+    }
+
+    public function testOperatorsAreCaseAndSpaceInsensitive(): void
+    {
+        $this->createAuthors();
+
+        $this->assertSame(['sales'], $this->matching(new JsonFilter('extra_data', 'department', ['Sales'], ' in ')));
+        $this->assertSame(['it', 'percent', 'sales'], $this->matching(new JsonFilter('extra_data', 'department', null, 'is not null')));
+    }
+
+    /**
+     * @param list<string> $expected
+     */
+    #[DataProvider('provideMatchesCases')]
+    public function testMatches(JsonFilter $filter, array $expected): void
+    {
+        $this->createAuthors();
+
+        $this->assertSame($expected, $this->matching($filter));
+    }
+
+    /**
+     * @return iterable<string, array{0: JsonFilter, 1: list<string>}>
+     */
+    public static function provideMatchesCases(): iterable
+    {
+        yield '= string' => [new JsonFilter('extra_data', 'department', 'IT'), ['it']];
+
+        yield '= wildcard taken literally' => [new JsonFilter('extra_data', 'department', 'I%'), ['percent']];
+
+        yield '= number matches the number and the string' => [new JsonFilter('extra_data', 'level', 3), ['it', 'sales']];
+
+        yield '= numeric string matches the number and the string' => [new JsonFilter('extra_data', 'level', '3'), ['it', 'sales']];
+
+        yield '= float' => [new JsonFilter('extra_data', 'ratio', 1.5), ['it']];
+
+        yield '= true' => [new JsonFilter('extra_data', 'admin', true), ['it']];
+
+        yield '= false' => [new JsonFilter('extra_data', 'admin', false), ['sales']];
+
+        yield '= nested key' => [new JsonFilter('extra_data', 'user.role', 'admin'), ['it']];
+
+        yield '= with a slash' => [new JsonFilter('extra_data', 'path', 'a/b'), ['it']];
+
+        yield '= with an accent' => [new JsonFilter('extra_data', 'name', 'Émile'), ['it']];
+
+        yield '= Stringable' => [new JsonFilter('extra_data', 'department', new class implements \Stringable {
+            public function __toString(): string
+            {
+                return 'Sales';
+            }
+        }), ['sales']];
+
+        yield '= on a JSON null' => [new JsonFilter('extra_data', 'note', 'null'), []];
+
+        yield '!= leaves out the missing keys' => [new JsonFilter('extra_data', 'department', 'IT', '!='), ['percent', 'sales']];
+
+        yield '<>' => [new JsonFilter('extra_data', 'admin', true, '<>'), ['sales']];
+
+        yield 'LIKE' => [new JsonFilter('extra_data', 'department', 'I%', 'LIKE'), ['it', 'percent']];
+
+        yield 'NOT LIKE' => [new JsonFilter('extra_data', 'department', 'I%', 'NOT LIKE'), ['sales']];
+
+        yield 'IN' => [new JsonFilter('extra_data', 'department', ['IT', 'Sales'], 'IN'), ['it', 'sales']];
+
+        yield 'IN with keys' => [new JsonFilter('extra_data', 'user.role', ['a' => 'user', 'b' => 'guest'], 'IN'), ['sales']];
+
+        yield 'NOT IN' => [new JsonFilter('extra_data', 'department', ['IT'], 'NOT IN'), ['percent', 'sales']];
+
+        yield 'IS NULL: JSON null, missing key, null column' => [new JsonFilter('extra_data', 'note', operator: 'IS NULL'), ['it', 'none', 'percent']];
+
+        yield 'IS NOT NULL' => [new JsonFilter('extra_data', 'note', operator: 'IS NOT NULL'), ['sales']];
+
+        yield 'IS NOT NULL of a nested key' => [new JsonFilter('extra_data', 'user.role', operator: 'IS NOT NULL'), ['it', 'sales']];
+    }
+
+    public function testSeveralFiltersOfAQuery(): void
+    {
+        $this->createAuthors();
+
+        $this->assertSame(['it'], $this->matching(new JsonFilter('extra_data', 'level', 3), new JsonFilter('extra_data', 'admin', true)));
+        $this->assertSame([], $this->matching(new JsonFilter('extra_data', 'department', 'IT'), new JsonFilter('extra_data', 'department', 'Sales')));
+    }
+
+    public function testReadScope(): void
+    {
+        $this->createAuthors();
+        $this->provider->getConfiguration()->setReadScope(static function (Query $query): void {
+            $query->addFilter(new JsonFilter('extra_data', 'department', 'Sales'));
+        });
+
+        $this->assertSame(['sales'], $this->matching());
+    }
+
+    public function testPlatformSql(): void
+    {
+        $postgresql = $this->createStub(Connection::class);
+        $postgresql->method('getDriverName')->willReturn('pgsql');
+        $postgresql->method('getServerVersion')->willReturn('15.4');
+        $this->assertSame(
+            ['sql' => '(CAST(extra_data AS jsonb) #>> ARRAY[CAST(:json_path_0 AS TEXT), CAST(:json_path_1 AS TEXT)]) = :json_value', 'params' => ['json_path_0' => 'user', 'json_path_1' => 'role', 'json_value' => 'admin']],
+            new JsonFilter('extra_data', 'user.role', 'admin')->getSQLForQuery(new Query('authors_audit', $postgresql, 'UTC')),
+        );
+
+        $mariadb = $this->createStub(MySqlConnection::class);
+        $mariadb->method('isMaria')->willReturn(true);
+        $mariadb->method('getServerVersion')->willReturn('5.5.5-10.11.2-MariaDB');
+        $this->assertSame(
+            ['sql' => "(CASE JSON_TYPE(JSON_EXTRACT(extra_data, :json_path)) WHEN 'NULL' THEN NULL ELSE JSON_UNQUOTE(JSON_EXTRACT(extra_data, :json_path)) END) IN (:json_value)", 'params' => ['json_path' => '$."user"."role"', 'json_value' => ['1', 'true']]],
+            new JsonFilter('extra_data', 'user.role', [1, true], 'IN')->getSQLForQuery(new Query('authors_audit', $mariadb, 'UTC')),
+        );
+    }
+
+    /**
+     * The LIKE patterns of a database without JSON support, run on the JSON text written by the provider.
+     *
+     * @param list<string> $expected
+     */
+    #[DataProvider('provideFallbackCases')]
+    public function testFallback(JsonFilter $filter, array $expected): void
+    {
+        $connection = Manager::connection();
+        if ('sqlite' !== $connection->getDriverName() && (!$connection instanceof MySqlConnection || !$connection->isMaria())) {
+            $this->markTestSkipped('The JSON columns of MySQL and PostgreSQL do not keep the text written by the provider.');
+        }
+
+        $this->createAuthors();
+
+        $unsupported = $this->createStub(Connection::class);
+        $unsupported->method('getDriverName')->willReturn('sqlsrv');
+
+        $warnings = [];
+        set_error_handler(static function (int $level, string $message) use (&$warnings): bool {
+            $warnings[] = $message;
+
+            return true;
+        }, E_USER_WARNING);
+
+        try {
+            $data = $filter->getSQLForQuery(new Query('authors_audit', $unsupported, 'UTC'));
+        } finally {
+            restore_error_handler();
+        }
+
+        $this->assertSame(['JSON search is not supported on this sqlsrv version. Falling back to LIKE pattern matching which may produce inaccurate results.'], $warnings);
+
+        $bindings = [];
+        $sql = preg_replace_callback('/:(\w+)/', static function (array $matches) use ($data, &$bindings): string {
+            $bindings[] = $data['params'][$matches[1]];
+
+            return '?';
+        }, $data['sql']);
+
+        $matching = [];
+        foreach (Manager::table('authors_audit')->whereRaw((string) $sql, $bindings)->get(['object_id'])->all() as $row) {
+            if (isset($this->names[$row->object_id])) {
+                $matching[] = $this->names[$row->object_id];
+            }
+        }
+
+        sort($matching);
+
+        $this->assertSame($expected, $matching);
+    }
+
+    /**
+     * @return iterable<string, array{0: JsonFilter, 1: list<string>}>
+     */
+    public static function provideFallbackCases(): iterable
+    {
+        yield '= string' => [new JsonFilter('extra_data', 'department', 'IT'), ['it']];
+
+        yield '= wildcard taken literally' => [new JsonFilter('extra_data', 'department', 'I%'), ['percent']];
+
+        yield '= number, typed' => [new JsonFilter('extra_data', 'level', 3), ['it']];
+
+        yield '= true' => [new JsonFilter('extra_data', 'admin', true), ['it']];
+
+        yield '= with a slash' => [new JsonFilter('extra_data', 'path', 'a/b'), ['it']];
+
+        yield '= with an accent' => [new JsonFilter('extra_data', 'name', 'Émile'), ['it']];
+
+        yield '!=' => [new JsonFilter('extra_data', 'department', 'IT', '!='), ['percent', 'sales']];
+
+        yield 'LIKE, in the whole document' => [new JsonFilter('extra_data', 'department', 'Sal', 'LIKE'), ['sales']];
+
+        yield 'NOT LIKE' => [new JsonFilter('extra_data', 'department', 'Sal', 'NOT LIKE'), ['it', 'percent']];
+
+        yield 'IN' => [new JsonFilter('extra_data', 'department', ['IT', 'Sales'], 'IN'), ['it', 'sales']];
+
+        yield 'NOT IN' => [new JsonFilter('extra_data', 'department', ['IT', 'I%'], 'NOT IN'), ['sales']];
+
+        yield 'IS NULL' => [new JsonFilter('extra_data', 'note', operator: 'IS NULL'), ['it', 'none', 'percent']];
+
+        yield 'IS NOT NULL' => [new JsonFilter('extra_data', 'note', operator: 'IS NOT NULL'), ['sales']];
+
+        yield 'IS NOT NULL of a nested key, by its last key' => [new JsonFilter('extra_data', 'user.role', operator: 'IS NOT NULL'), ['it', 'sales']];
+    }
+
+    public function testStrictModeRefusesTheFallback(): void
+    {
+        $unsupported = $this->createStub(Connection::class);
+        $unsupported->method('getDriverName')->willReturn('sqlsrv');
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('Strict mode is enabled');
+
+        new JsonFilter('extra_data', 'department', 'IT', '=', true)->getSQLForQuery(new Query('authors_audit', $unsupported, 'UTC'));
+    }
+
+    private function createAuthors(): void
+    {
+        $extraData = null;
+        $this->provider->getAuditor()->getConfiguration()->setExtraDataProvider(static function () use (&$extraData): ?array {
+            return $extraData;
+        });
+
+        foreach (self::EXTRA_DATA as $name => $data) {
+            $extraData = $data;
+            $this->names[(string) Author::create(['fullname' => $name, 'email' => $name.'@example.com'])->id] = $name;
+        }
+    }
+
+    /**
+     * Names of the authors whose audit entry matches the filters, sorted.
+     *
+     * @return list<string>
+     */
+    private function matching(JsonFilter ...$filters): array
+    {
+        $query = new Reader($this->provider)->createQuery(Author::class, ['page_size' => null]);
+        foreach ($filters as $filter) {
+            $query->addFilter($filter);
+        }
+
+        $names = [];
+        foreach ($query->execute() as $entry) {
+            if (isset($this->names[$entry->objectId])) {
+                $names[] = $this->names[$entry->objectId];
+            }
+        }
+
+        sort($names);
+
+        return $names;
     }
 }
