@@ -54,6 +54,7 @@ final class ImpersonatorFilterTest extends TestCase
     {
         $configuration = $this->provider->getAuditor()->getConfiguration();
         $configuration->setUserProvider(static fn (): User => new User('1', 'dark.vador', null, new User('9', 'admin')));
+
         $byAdmin = Author::create(['fullname' => 'By admin', 'email' => 'admin@example.com']);
         $configuration->setUserProvider(static fn (): User => new User('1', 'dark.vador', null, new User('8', 'support')));
         $bySupport = Author::create(['fullname' => 'By support', 'email' => 'support@example.com']);
@@ -75,6 +76,6 @@ final class ImpersonatorFilterTest extends TestCase
      */
     private function objectIds(array $entries): array
     {
-        return array_map(static fn (Entry $entry): string => (string) $entry->objectId, $entries);
+        return array_map(static fn (Entry $entry): string => $entry->objectId, $entries);
     }
 }
