@@ -57,6 +57,8 @@ $query = $reader->createQuery(App\Model\Post::class, [
 | `blame_id`         | `int\|string\|array`    | `null`  | Filter by user ID(s) who made changes     |
 | `user_id`          | `int\|string\|array`    | `null`  | Alias for `blame_id`                      |
 | `transaction_id`   | `string\|array`         | `null`  | Filter by transaction id(s) (ULID)        |
+| `changed_field`    | `string\|list<string>`  | `null`  | Entries whose diff touches this field, or one of these fields (see [ChangedFieldFilter](filters.md#-changedfieldfilter)) |
+| `blame_origin`     | `string\|BlameOrigin\|array` | `null` | Entries made from these origins (see [BlameOriginFilter](filters.md#-blameoriginfilter)) |
 | `root`             | `array\|null`           | `null`  | `[rootClass, rootId, paths?]`: only the entries indexed under an audit root |
 | `page`             | `int\|null`             | `1`     | Page number (1-based)                     |
 | `page_size`        | `int\|null`             | `50`    | Number of entries per page                |
@@ -69,6 +71,11 @@ $entries = $query->execute();
 
 // Returns the total count (ignoring pagination)
 $total = $query->count();
+
+// Yields the raw rows one at a time, without loading the whole result in memory (exports)
+foreach ($query->iterate() as $row) {
+    // $row['created_at'] is the raw string the database returns: convert it before Entry::fromArray()
+}
 ```
 
 ## 📃 Pagination
@@ -95,6 +102,67 @@ foreach ($result['results'] as $entry) {
     echo $entry->type . ': ' . json_encode($entry->getDiffs());
 }
 ```
+
+### Pages of transactions
+
+A transaction (an action: every entry written in one database transaction shares its id) often writes several
+entries, so pages of entries cut actions and hold a varying number of them. `transactions()` pages the transactions the
+query reads instead, with its filters (its order and limit do not apply), most recent first:
+
+```php
+use DH\Auditor\Provider\Eloquent\Persistence\Reader\Filter\SimpleFilter;
+use DH\Auditor\Provider\Eloquent\Persistence\Reader\Query;
+
+$query = $reader->createQuery(App\Model\Post::class, ['page_size' => null]);
+
+$total = $query->countTransactions();
+$transactions = $query->transactions(limit: 25, offset: 25);   // list<TransactionSummary>, page 2
+
+// then the entries of these transactions, with the same filters, most recent first
+$ids = array_values(array_filter(array_map(static fn ($transaction) => $transaction->transactionId, $transactions)));
+$entries = $query->transactionEntries($ids);                    // or transactionEntries($ids, limit: 1000)
+
+// an entry without transaction id is a transaction of its own
+foreach ($transactions as $transaction) {
+    if (null === $transaction->transactionId && $transaction->table === $query->getTable()) {
+        $entries = [...$entries, ...(clone $query)->addFilter(new SimpleFilter(Query::ID, (string) $transaction->entryId))->execute()];
+    }
+}
+```
+
+A `TransactionSummary` tells its `transactionId`, the date of its most recent entry (`createdAt`) and its number of
+`entries`. Transactions are ordered by that date, then by transaction id (both descending). An entry written without
+transaction id is a transaction of its own: `transactionId` is null, `entryId` and `table` identify it. In an upgraded
+legacy audit table, an entry written before schema v2 stands for its transaction by its `transaction_hash`, as
+`$entry->transactionId` does, and `transactionEntries()` reads it too.
+
+`Query::transactionsOf($queries, $limit, $offset)` and `Query::countTransactionsOf($queries)` do the same across
+several audit tables (one query per table): a transaction that wrote in several tables is one transaction. The tables
+of one connection are read in one statement; across connections, each one is read for `$offset + $limit`
+transactions. A transaction stored on two connections is listed once but counted twice (the last page may come out
+short), and its number of `entries` only counts the part read on each connection.
+
+When the transactions are read on one audit table (a query alone, or the only table of its connection), a page that
+ends within the first 10,000 transactions walks the entries most recent first, on the `created_at` index, until it has
+found them. The other pages group the entries the filters keep, in the database: deeper pages, a page whose walk
+reads, or would read, more than 50,000 entries (very large transactions), an upgraded legacy table (it keeps its
+`transaction_hash` column), and several tables of one connection, read in one statement. On a large table without a
+selective filter, such a page costs a pass over the table, and so does `countTransactions()`.
+
+`countTransactionsByDay()` counts the transactions the query reads by day of their entries, for an activity graph:
+
+```php
+use DH\Auditor\Provider\Eloquent\Persistence\Reader\Filter\DateRangeFilter;
+
+$query = $reader->createQuery(App\Model\Post::class, ['page_size' => null])
+    ->addFilter(new DateRangeFilter(Query::CREATED_AT, new DateTimeImmutable('-29 days midnight')));
+
+$query->countTransactionsByDay();   // ['2026-11-24' => 13, '2026-11-25' => 4]
+```
+
+Days are those of the `created_at` column as stored (`DATE(created_at)`), in ascending order; days without any
+transaction are left out. A transaction whose entries span midnight counts on each of its days, as a filter on either
+day finds it.
 
 ## 🔎 Querying by Transaction
 
@@ -140,6 +208,43 @@ $comments = $reader->getAuditsByRoot(App\Model\Post::class, 42, ['post'], limit:
 
 // The same filter on the query of one model
 $query = $reader->createQuery(App\Model\Comment::class, ['root' => [App\Model\Post::class, 42]]);
+```
+
+## 🔎 Field-level queries
+
+```php
+// last change of each field, or the creation for a field never changed since
+$changes = $reader->getLastChanges(App\Model\Post::class, 42, ['title', 'status']);
+$changes['title']?->getValue('title');  // value of the field: after the change, or at the creation (deep diff tree for a JSON field)
+$changes['title']?->getLabel('title');  // its label (#[DiffLabel]), if any
+$changes['title']?->entry->username;    // who, when: the Entry of the change
+$changes['title']?->entry->createdAt;
+
+// entries that changed a field, of one model or of all the models of a class
+$entries = $reader->getFieldHistory(App\Model\Post::class, 42, 'title')->execute();
+$entries = $reader->getFieldHistory(App\Model\Post::class, null, 'title')->execute();
+```
+
+`getLastChanges()` returns `array<string, ?Change>` (null when nothing was audited). For a field never changed, the
+change is the creation of the model, which holds the requested fields: read the value with `getValue($field)` rather
+than `new`. For a JSON field changed since, `getValue()` returns the deep diff tree of the last change, not the whole
+value (`ChangeKind::Json`). Its last argument takes the options of `createQuery()`. It reads the entries that changed one
+of the fields when the database has native JSON support, and scans the history of the model otherwise.
+`getFieldHistory()` returns a `Query` with a `ChangedFieldFilter`, which needs native JSON support.
+
+## 🧱 Read scope
+
+The `read_scope` option is a callable applied to every query the reader creates (`createQuery()`, and through it
+`getAuditsByTransactionId()`, `getAuditsByRoot()`, `getLastChanges()`…). It receives the query and the FQCN of the
+model it reads, and can add filters, for instance to keep the entries of the current tenant:
+
+```php
+use DH\Auditor\Provider\Eloquent\Persistence\Reader\Filter\JsonFilter;
+use DH\Auditor\Provider\Eloquent\Persistence\Reader\Query;
+
+$configuration->setReadScope(static function (Query $query, string $entity) use ($tenant): void {
+    $query->addFilter(new JsonFilter('extra_data', 'tenant', $tenant->id));
+});
 ```
 
 ## 🔍 Filtering Examples
