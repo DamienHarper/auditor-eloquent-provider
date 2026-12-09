@@ -96,6 +96,7 @@ final class Reader implements AuditReaderInterface
     public function find(EntryCriteria $criteria, int $limit = self::PAGE_SIZE, ?string $after = null): EntryPage
     {
         $configuration = $this->provider->getConfiguration();
+        \assert($configuration instanceof Configuration);
         $entities = null === $criteria->entities ? null : array_values(array_unique($criteria->entities));
         foreach ($entities ?? [] as $entity) {
             if (!\array_key_exists($entity, $configuration->getEntities())) {
@@ -115,7 +116,10 @@ final class Reader implements AuditReaderInterface
 
         if (null !== $criteria->rootClass && null !== $criteria->rootId) {
             foreach ($entities as $entity) {
-                $this->checkSchemaV2($entity, $this->buildQuery($entity, ['page' => null, 'page_size' => null], false));
+                // the tables the history reads: the root's own and those of the models with roots
+                if ($entity === $criteria->rootClass || $configuration->hasRoots($entity)) {
+                    $this->checkSchemaV2($entity, $this->buildQuery($entity, ['page' => null, 'page_size' => null], false));
+                }
             }
 
             $query = $this->createRootQuery($criteria->rootClass, $criteria->rootId, [

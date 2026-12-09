@@ -253,7 +253,12 @@ final readonly class RootQuery
                 ++$read;
                 $createdAt = $row['created_at'];
                 \assert(\is_string($createdAt));
-                $transactionId = \is_scalar($row['transaction_id'] ?? null) ? (string) $row['transaction_id'] : '';
+                // in an upgraded legacy table, an entry written before schema v2 by its transaction_hash, as in Entry::fromArray()
+                $transactionId = match (true) {
+                    \is_scalar($row['transaction_id'] ?? null) => (string) $row['transaction_id'],
+                    \is_string($row['transaction_hash'] ?? null) => $row['transaction_hash'],
+                    default => '',
+                };
                 $id = is_numeric($row['id'] ?? null) ? (int) $row['id'] : 0;
 
                 $row['created_at'] = new \DateTimeImmutable($createdAt, $base->getTimezone());

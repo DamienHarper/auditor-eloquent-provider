@@ -393,7 +393,8 @@ final class Query
     }
 
     /**
-     * Sorts a null transaction id as an empty string, on every platform.
+     * Sorts a null transaction id as an empty string, on every platform; in an upgraded legacy table, the entries
+     * written before schema v2 sort by their transaction_hash, as Entry::fromArray() reads it.
      *
      * @internal used by RootQuery
      */
@@ -657,7 +658,7 @@ final class Query
     {
         foreach ($this->orderBy as $field => $direction) {
             if (self::TRANSACTION_ID === $field && $this->nullTransactionIdAsEmpty) {
-                $builder->orderByRaw(\sprintf("COALESCE(%s, '') %s", self::TRANSACTION_ID, $direction));
+                $builder->orderByRaw(\sprintf("COALESCE(%s, '') %s", $this->transactionColumn(), $direction));
 
                 continue;
             }

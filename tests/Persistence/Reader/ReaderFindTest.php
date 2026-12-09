@@ -16,6 +16,7 @@ use DH\Auditor\Provider\Eloquent\Tests\Traits\Schema\BlogSchemaSetupTrait;
 use DH\Auditor\Reader\AuditReaderInterface;
 use DH\Auditor\Reader\EntryCriteria;
 use DH\Auditor\Reader\EntryPage;
+use Illuminate\Database\Capsule\Manager;
 use PHPUnit\Framework\Attributes\Small;
 use PHPUnit\Framework\TestCase;
 
@@ -225,7 +226,7 @@ final class ReaderFindTest extends TestCase
         $query = $reader->createQuery(Post::class);
         $query->getConnection()->statement(\sprintf('ALTER TABLE %s RENAME COLUMN transaction_id TO transaction_hash', $query->getTable()));
 
-        foreach ([new EntryCriteria(), new EntryCriteria(entities: [Post::class]), new EntryCriteria(rootClass: Author::class, rootId: '1')] as $criteria) {
+        foreach ([new EntryCriteria(), new EntryCriteria(entities: [Post::class]), new EntryCriteria(rootClass: Post::class, rootId: '1')] as $criteria) {
             try {
                 $reader->find($criteria);
                 $this->fail('A legacy table not upgraded to schema v2 is refused.');
@@ -235,6 +236,30 @@ final class ReaderFindTest extends TestCase
         }
 
         $this->assertNotSame([], $reader->find(new EntryCriteria(entities: [Author::class]))->entries, 'The other tables are still read.');
+        $this->assertNotSame([], $reader->find(new EntryCriteria(rootClass: Author::class, rootId: '1'))->entries, 'The history of another root does not read the table (no roots).');
+    }
+
+    /**
+     * Entries written before schema v2 in upgraded tables, in the same second: each transaction is read whole, by its
+     * transaction_hash, as Entry::fromArray() reads it.
+     */
+    public function testLegacyEntriesOfUpgradedTablesKeepTheirTransactionsWhole(): void
+    {
+        $reader = new Reader($this->provider);
+        foreach ([Post::class, Comment::class] as $entity) {
+            $table = $reader->createQuery($entity)->getTable();
+            Manager::connection()->statement(\sprintf('ALTER TABLE %s ADD transaction_hash VARCHAR(40) NULL', $table));
+            foreach (['hash-1', 'hash-2'] as $hash) {
+                Manager::table($table)->insert(['schema_version' => 1, 'type' => 'update', 'object_id' => '1', 'diffs' => '{}', 'transaction_hash' => $hash, 'created_at' => '2030-01-01 00:00:00']);
+            }
+        }
+
+        $criteria = new EntryCriteria(entities: [Post::class, Comment::class], since: new \DateTimeImmutable('2030-01-01 00:00:00', new \DateTimeZone('UTC')));
+        $this->assertSame(['hash-2', 'hash-2', 'hash-1', 'hash-1'], array_map(static fn (Entry $entry): ?string => $entry->transactionId, $this->readAll($reader, $criteria, 1)));
+
+        $page = $reader->find($criteria, 1);
+        $this->assertCount(2, $page->entries, 'A page keeps the transaction of its last entry whole.');
+        $this->assertSame(['hash-1', 'hash-1'], array_map(static fn (Entry $entry): ?string => $entry->transactionId, $reader->find($criteria, 1, $page->nextCursor)->entries));
     }
 
     public function testEntitiesTheUserCannotReadAreSkipped(): void
