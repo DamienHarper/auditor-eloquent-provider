@@ -9,7 +9,7 @@ use DH\Auditor\Attribute\Ignore;
 use DH\Auditor\Attribute\Security;
 use Illuminate\Database\Eloquent\Model;
 
-#[Auditable(enabled: true)]
+#[Auditable(enabled: true, maxAge: 'P1Y', maxEntries: 100)]
 #[Security(view: ['ROLE_ADMIN'])]
 class AuditableModel extends Model
 {

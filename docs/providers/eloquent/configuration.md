@@ -223,6 +223,8 @@ $configuration = new Configuration([
 | `masks`           | `array`    | `[]`    | Masked fields, `field => 'hidden'\|'keyed_hash'` (see [`#[Mask]`](attributes.md#-mask)) |
 | `roots`           | `array`    | `[]`    | Audit root paths, such as `['post', 'post.author']` (see [`#[AuditRoot]`](attributes.md#-auditroot)) |
 | `diff_label_resolvers` | `array` | `[]`  | Label resolvers, `field => resolver FQCN` (see [`#[DiffLabel]`](attributes.md#-difflabel)) |
+| `max_age`         | `string\|null` | `null` | Retention: entries older than this ISO 8601 duration are deleted (see [Retention](schema.md#-retention-snapshots-and-export)) |
+| `max_entries`     | `int\|null` | `null` | Retention: only the N most recent entries are kept |
 
 ## 👁️ Viewer Configuration
 
@@ -525,7 +527,8 @@ $provider->isAuditedField($post, 'content');                  // also applies th
 1. PHP attributes on models are loaded first (via `AttributeLoader`)
 2. Programmatic configuration (the `entities` array) takes precedence over attributes, option by option
 3. The `ignored_columns` and `roots` of both are kept, the `masks` are merged field by field; `audited_columns` only
-   exists in the programmatic configuration
+   exists in the programmatic configuration; `max_age` and `max_entries` win key by key over the `#[Auditable]` values
+   (an explicit `null` disables them)
 4. Global `ignored_columns` are combined with model-specific ones
 
 ```php
