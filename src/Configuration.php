@@ -71,6 +71,10 @@ final class Configuration implements ConfigurationInterface
      */
     private $rootResolver;
 
+    private readonly int $batchSize;
+
+    private readonly bool $compression;
+
     public function __construct(array $options)
     {
         $resolver = new OptionsResolver();
@@ -96,6 +100,8 @@ final class Configuration implements ConfigurationInterface
         $this->ignoredColumnsResolver = $config['ignored_columns_resolver'];
         $this->entityLabelResolver = $config['entity_label_resolver'];
         $this->rootResolver = $config['root_resolver'];
+        $this->batchSize = $config['batch_size'];
+        $this->compression = $config['compression'];
     }
 
     public static function isViewerEnabledInConfig(mixed $config): bool
@@ -473,6 +479,31 @@ final class Configuration implements ConfigurationInterface
         return $this->maskSecret;
     }
 
+    /**
+     * Number of buffered audit entries that triggers writing them with multi-row INSERT statements.
+     *
+     * 0 (the default) writes each audit entry with its own INSERT, as soon as it is produced. A positive value
+     * buffers the audit entries of the transaction being committed and writes them with multi-row INSERT statements
+     * right before the COMMIT, or as soon as this many entries are buffered; a statement holds at most the
+     * per-platform limit of rows.
+     */
+    public function getBatchSize(): int
+    {
+        return $this->batchSize;
+    }
+
+    /**
+     * Whether the large JSON columns of audit tables (diffs, extra_data) are stored compressed.
+     *
+     * Only effective on MariaDB, where these columns are declared with the COMPRESSED attribute (transparent column
+     * compression). Ignored on other platforms: PostgreSQL already compresses large values (TOAST), MySQL and SQLite
+     * have no column-level compression.
+     */
+    public function isCompressionEnabled(): bool
+    {
+        return $this->compression;
+    }
+
     public function computeAuditTableName(string $tableName): string
     {
         return $this->tablePrefix.$tableName.$this->tableSuffix;
@@ -575,6 +606,8 @@ final class Configuration implements ConfigurationInterface
                 'ignored_columns_resolver' => null,
                 'entity_label_resolver' => null,
                 'root_resolver' => null,
+                'batch_size' => 0,
+                'compression' => false,
             ])
             ->setAllowedTypes('table_prefix', 'string')
             ->setAllowedTypes('table_suffix', 'string')
@@ -588,6 +621,9 @@ final class Configuration implements ConfigurationInterface
             ->setAllowedTypes('ignored_columns_resolver', ['null', 'callable'])
             ->setAllowedTypes('entity_label_resolver', ['null', 'callable'])
             ->setAllowedTypes('root_resolver', ['null', 'callable'])
+            ->setAllowedTypes('batch_size', 'int')
+            ->setAllowedValues('batch_size', static fn (int $value): bool => $value >= 0)
+            ->setAllowedTypes('compression', 'bool')
         ;
     }
 

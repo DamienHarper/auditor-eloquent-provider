@@ -11,6 +11,7 @@ use DH\Auditor\Provider\ConfigurationInterface;
 use DH\Auditor\Provider\Eloquent\Auditing\Attribute\AttributeLoader;
 use DH\Auditor\Provider\Eloquent\Auditing\Event\EloquentSubscriber;
 use DH\Auditor\Provider\Eloquent\Auditing\Transaction\TransactionManager;
+use DH\Auditor\Provider\Eloquent\Persistence\AuditInsertBuffer;
 use DH\Auditor\Provider\Eloquent\Service\AuditingService;
 use DH\Auditor\Provider\Eloquent\Service\StorageService;
 use DH\Auditor\Provider\ProviderInterface;
@@ -54,6 +55,12 @@ final class EloquentProvider extends AbstractProvider implements ResetInterface
 
     /** @var array<string, \PDOStatement> Prepared statement cache keyed by "spl_object_id(pdo).table" */
     private array $preparedStatements = [];
+
+    /**
+     * Buffer of the database transaction being committed, if any: with a positive `batch_size`, audit entries are
+     * written with multi-row INSERT statements right before the COMMIT.
+     */
+    private ?AuditInsertBuffer $activeBuffer = null;
 
     /** @var EloquentSubscriber[] */
     private array $subscribers = [];
@@ -102,6 +109,7 @@ final class EloquentProvider extends AbstractProvider implements ResetInterface
     public function reset(): void
     {
         $this->preparedStatements = [];
+        $this->activeBuffer = null;
         $this->writtenRootRows = [];
         $this->writtenRootRowsTransaction = null;
 
@@ -156,6 +164,20 @@ final class EloquentProvider extends AbstractProvider implements ResetInterface
         return $storageMapper($entity, $this->getStorageServices());
     }
 
+    /**
+     * Sets the buffer of the database transaction being committed (null when no commit is in progress) and returns
+     * the previous one, to restore once that commit is processed: a commit may happen while another one is processed.
+     *
+     * @internal
+     */
+    public function useInsertBuffer(?AuditInsertBuffer $buffer): ?AuditInsertBuffer
+    {
+        $previous = $this->activeBuffer;
+        $this->activeBuffer = $buffer;
+
+        return $previous;
+    }
+
     public function persist(LifecycleEvent $event): void
     {
         $payload = $event->getPayload();
@@ -164,23 +186,43 @@ final class EloquentProvider extends AbstractProvider implements ResetInterface
         $roots = \is_array($payload['roots'] ?? null) ? $payload['roots'] : [];
         unset($payload['table'], $payload['entity'], $payload['roots']);
 
-        /** @var StorageService $storageService */
-        $storageService = $this->getStorageServiceForEntity($entity);
-        $pdo = $storageService->getConnection()->getPdo();
-
-        $statement = $this->prepare($pdo, $auditTable, self::COLUMNS);
-
         $values = [];
         foreach (self::COLUMNS as $column) {
             $values[] = $payload[$column] ?? null;
         }
 
+        \assert($this->configuration instanceof Configuration);
+        $buffer = $this->activeBuffer;
+        if ($buffer instanceof AuditInsertBuffer) {
+            // written when the database transaction is committed: the id of the audit entry is not known yet
+            try {
+                /** @var StorageService $storageService */
+                $storageService = $this->getStorageServiceForEntity($entity);
+                $pdo = $storageService->getConnection()->getPdo();
+                $buffer->add($pdo, $auditTable, $values, self::COLUMNS);
+                foreach ($this->rootRows($roots, $auditTable, $payload) as $rootRow) {
+                    $buffer->add($pdo, $this->configuration->getRootIndexTableName(), $rootRow, self::ROOT_COLUMNS);
+                }
+            } catch (\Throwable $throwable) {
+                // the auditor ignores this exception when another storage provider persisted the entry: the buffer
+                // reports it when the transaction is committed
+                $buffer->fail($throwable);
+            }
+
+            return;
+        }
+
+        /** @var StorageService $storageService */
+        $storageService = $this->getStorageServiceForEntity($entity);
+        $pdo = $storageService->getConnection()->getPdo();
+
+        $statement = $this->prepare($pdo, $auditTable, self::COLUMNS);
         $statement->execute($values);
+
         $id = $pdo->lastInsertId();
 
         $rootRows = $this->rootRows($roots, $auditTable, $payload);
         if ([] !== $rootRows) {
-            \assert($this->configuration instanceof Configuration);
             $rootStatement = $this->prepare($pdo, $this->configuration->getRootIndexTableName(), self::ROOT_COLUMNS);
             foreach ($rootRows as $rootRow) {
                 $rootStatement->execute($rootRow);
