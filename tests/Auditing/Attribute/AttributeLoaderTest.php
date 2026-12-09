@@ -55,6 +55,22 @@ final class AttributeLoaderTest extends TestCase
         $this->assertTrue($result[AuditableModel::class]['enabled']);
     }
 
+    public function testLoadReadsTheRetentionPolicy(): void
+    {
+        $result = new AttributeLoader()->load([AuditableModel::class]);
+        $this->assertSame('P1Y', $result[AuditableModel::class]['max_age']);
+        $this->assertSame(100, $result[AuditableModel::class]['max_entries']);
+
+        // an explicit option wins key by key, an explicit null disables the attribute value
+        $result = new AttributeLoader()->load([AuditableModel::class], [AuditableModel::class => ['max_entries' => null]]);
+        $this->assertSame('P1Y', $result[AuditableModel::class]['max_age']);
+        $this->assertNull($result[AuditableModel::class]['max_entries']);
+
+        $result = new AttributeLoader()->load([AuditableModel::class], [AuditableModel::class => ['max_age' => 'P1M']]);
+        $this->assertSame('P1M', $result[AuditableModel::class]['max_age']);
+        $this->assertSame(100, $result[AuditableModel::class]['max_entries']);
+    }
+
     public function testLoadWithIgnoreAttribute(): void
     {
         $result = new AttributeLoader()->load([AuditableModel::class]);

@@ -67,6 +67,102 @@ final class TransactionProcessor implements TransactionProcessorInterface
     }
 
     /**
+     * Writes an "insert" entry flagged with "snapshot": true for each of $models that is audited and has no audit
+     * entry yet ($force snapshots them all), with $transactionId. The models of classes not audited, or without
+     * audit table, are left out. With $dryRun, nothing is written.
+     *
+     * @param list<Model> $models
+     *
+     * @return int the number of models snapshotted (or that would be, in a dry run)
+     */
+    public function snapshot(array $models, string $transactionId, bool $force = false, bool $dryRun = false): int
+    {
+        $byClass = [];
+        foreach ($models as $model) {
+            if ($this->provider->isAudited($model) && $this->provider->hasAuditTable($model)) {
+                $byClass[$model::class][] = $model;
+            }
+        }
+
+        if (!$dryRun) {
+            // written right away, outside of any transaction of the subscriber: the current blame context applies
+            $blameContext = $this->provider->getAuditor()->getConfiguration()->getBlameContextStack()->current();
+            $this->preComputeContext($this->blame($blameContext?->user), $blameContext);
+        }
+
+        $count = 0;
+        foreach ($byClass as $class => $classModels) {
+            $ids = [];
+            foreach ($classModels as $model) {
+                $id = $model->getKey();
+                $ids[spl_object_id($model)] = \is_scalar($id) || $id instanceof \Stringable ? (string) $id : '';
+            }
+
+            $audited = $force ? [] : $this->auditedObjectIds($class, array_values($ids));
+            foreach ($classModels as $model) {
+                if (isset($audited[$ids[spl_object_id($model)]])) {
+                    continue;
+                }
+
+                ++$count;
+                if ($dryRun) {
+                    continue;
+                }
+
+                $changeset = [];
+                foreach ($model->getAttributes() as $field => $value) {
+                    $changeset[(string) $field] = [null, $value];
+                }
+
+                $diff = $this->diff($model, $changeset);
+                $diff['snapshot'] = true;
+
+                $this->audit([
+                    'action' => TransactionType::Insert,
+                    'diff' => $diff,
+                    'entity' => $class,
+                    'id' => $model->getKey(),
+                    'transaction_id' => $transactionId,
+                    'entity_object' => $model,
+                ]);
+            }
+        }
+
+        return $count;
+    }
+
+    /**
+     * Among $objectIds, the ones that already have an entry in the audit table of $class, as keys.
+     *
+     * @param list<string> $objectIds
+     *
+     * @return array<string, true>
+     */
+    private function auditedObjectIds(string $class, array $objectIds): array
+    {
+        if ([] === $objectIds) {
+            return [];
+        }
+
+        $configuration = $this->provider->getConfiguration();
+        \assert($configuration instanceof Configuration);
+        $table = $configuration->getEntities()[$class]['computed_audit_table_name'] ?? null;
+        \assert(\is_string($table));
+
+        $audited = [];
+        $connection = $this->provider->getStorageServiceForEntity($class)->getConnection();
+        // by chunks, below the bound parameter limits of the platforms
+        foreach (array_chunk(array_values(array_unique($objectIds)), 500) as $chunk) {
+            $rows = $connection->table($table)->whereIn('object_id', $chunk)->distinct()->pluck('object_id');
+            foreach ($rows as $objectId) {
+                $audited[\is_scalar($objectId) ? (string) $objectId : ''] = true;
+            }
+        }
+
+        return $audited;
+    }
+
+    /**
      * Computes the blame JSON, the extra data and the date once for the whole transaction. The impersonator of the
      * user, if any, is written in the `impersonator` key of the blame JSON, and the blame context in the `via` key.
      *

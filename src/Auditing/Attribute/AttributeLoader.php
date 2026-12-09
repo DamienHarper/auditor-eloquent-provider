@@ -91,7 +91,8 @@ final class AttributeLoader
     }
 
     /**
-     * The configuration read from the attributes of a class: its "enabled" option only when it declares #[Auditable].
+     * The configuration read from the attributes of a class: its "enabled", "max_age" and "max_entries" options only
+     * when it declares #[Auditable].
      *
      * @return null|array<string, mixed>
      */
@@ -123,7 +124,11 @@ final class AttributeLoader
         // #[Auditable] — matches both core and legacy Doctrine namespace (via IS_INSTANCEOF)
         $auditableAttribs = $reflection->getAttributes(Auditable::class, \ReflectionAttribute::IS_INSTANCEOF);
         if ([] !== $auditableAttribs) {
-            $config['enabled'] = $auditableAttribs[0]->newInstance()->enabled;
+            $auditable = $auditableAttribs[0]->newInstance();
+            $config['enabled'] = $auditable->enabled;
+            // retention policy: an explicit "max_age" or "max_entries" wins key by key (null disables it)
+            $config['max_age'] = $auditable->maxAge;
+            $config['max_entries'] = $auditable->maxEntries;
         }
 
         $config += [

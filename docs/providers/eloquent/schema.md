@@ -224,11 +224,90 @@ When you add `#[Auditable]` to a new model and add it to the configuration:
 > [!NOTE]
 > SQLite supports JSON operations natively from version 3.38+. Older versions store JSON as TEXT. SQLite is recommended for development and testing only.
 
+## 🧹 Retention, snapshots and export
+
+Three services work on the audit tables. They write nothing on their own: call them from a command or a scheduled job
+(auditor-laravel wraps them in Artisan commands).
+
+### Retention: `RetentionPruner`
+
+```php
+use DH\Auditor\Provider\Eloquent\Persistence\Retention\RetentionPruner;
+
+$pruner = new RetentionPruner($provider);
+$entities = $pruner->getAuditableEntities();     // every model with an audit table
+$policies = $pruner->getPolicies($entities);     // throws once, listing every invalid policy
+$defaultCutoff = $pruner->now()->sub(new \DateInterval('P12M'));
+
+foreach ($entities as $entity) {
+    // returns the DELETE statements, parameters inlined; nothing is deleted with $dryRun = true
+    $statements = $pruner->pruneEntity($entity, $policies[$entity] ?? null, $defaultCutoff, dryRun: false);
+}
+```
+
+An entry is deleted when it is older than the model `max_age` (or, without one, than the default cutoff; no cutoff at
+all keeps every entry), or when it is not among the `max_entries` most recent entries of the model (ties on the
+creation date broken by id). Dates are compared in the `timezone` of auditor. The rows of the
+[audit root index](#the-audit-root-index) whose entry is gone are deleted with the entries. Models that share a
+database table share an audit table: the policy of one of them applies to all their entries.
+
+### Snapshots: `Snapshotter`
+
+The history of a model that existed before auditing starts with its first change. A snapshot records its current state
+as an `insert` entry flagged with `"snapshot": true` in the diffs:
+
+```php
+use DH\Auditor\Provider\Eloquent\Auditing\Snapshot\Snapshotter;
+
+$snapshotter = new Snapshotter($provider);
+$snapshotter->count(Post::class);                // rows to read
+$result = $snapshotter->snapshot(Post::class, batchSize: 500, force: false, dryRun: false, onBatch: static function (int $read, int $snapshotted): void {
+    // progress
+});
+$result->snapshotted;                            // entries written (or that would be, in a dry run)
+$result->skipped();                              // models that already have an audit history
+```
+
+The rows are read by key, without the global scopes of the model (soft deleted rows included). The attributes are
+recorded as stored (foreign keys as they are), with the usual ignored columns, masks and labels; a generated key is left
+out of the changes, as for an insert. Each batch is written in its own database transaction of the storage connection,
+with multi-row `INSERT` statements and one transaction id, under the current blame context. Models that already have an
+entry are skipped unless `force` is `true`. Pass `dryRun: true` to count without writing.
+
+### Export: `AuditExporter`
+
+```php
+use DH\Auditor\Provider\Eloquent\Persistence\Export\AuditExporter;
+
+$stream = fopen('audit.ndjson', 'w');
+$count = new AuditExporter($provider)->export(
+    static fn (string $data) => fwrite($stream, $data),
+    format: 'ndjson',                            // or 'json' (one array), 'csv' (diffs and extra data as JSON)
+    entities: [Post::class],                     // every model the user may view when empty
+    objectId: null,
+    from: new \DateTimeImmutable('2026-01-01'),
+    to: null,
+    blameId: null,
+    anonymize: true,                             // leaves the user, impersonator, IP and context out
+);
+```
+
+The entries are read through the `Reader` (the `view` roles and the `read_scope` option apply), model after model, most
+recent first, and hydrated one at a time. An unknown format or a model named in `entities` that cannot be read throws
+before anything is written; without `entities`, the models the current user may not view are left out. Each entry is
+written as `Entry::toArray()`.
+
+- `from` and `to` are converted to the timezone of the auditor, in which the entries are stored.
+- CSV follows RFC 4180 (quotes doubled, no escape character). An export without any entry writes nothing, not even the
+  header line.
+- PDO MySQL buffers the whole result set of a query by default: to keep the memory flat on a large table, give the
+  storage connection `PDO::MYSQL_ATTR_USE_BUFFERED_QUERY => false` (in its `options`).
+
 ## ⚡ Performance Considerations
 
 1. **Indexed columns** - `type`, `transaction_id`, `created_at`, `(object_id, type)` and `(blame_id, created_at)` are indexed at creation time
 2. **JSON storage** - Use native JSON types (MySQL, PostgreSQL) for the best query performance on `diffs`
-3. **Archiving** - Implement a periodic cleanup or archiving strategy for high-volume applications
+3. **Archiving** - Prune old entries on a schedule with [`RetentionPruner`](#retention-retentionpruner), or export them first
 4. **Separate database** - Consider storing audits in a dedicated database to avoid impacting your application's performance
 5. **Batch INSERT** - The [`batch_size`](configuration.md#-batch-insert) option writes the entries of a transaction with
    multi-row `INSERT` statements
