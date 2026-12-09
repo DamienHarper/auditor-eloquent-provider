@@ -380,7 +380,7 @@ final class EloquentSubscriber implements ResetInterface
         $level = $connection->transactionLevel();
         $this->forgetSavepointsAbove($connectionName, $level);
 
-        if (0 < $level && isset($this->transactions[$connectionName]) && $level === $this->baseLevel($connection)) {
+        if (isset($this->transactions[$connectionName]) && $level === $this->baseLevel($connection)) {
             $transaction = $this->transactions[$connectionName];
             unset($this->transactions[$connectionName]);
             $this->process($transaction);
