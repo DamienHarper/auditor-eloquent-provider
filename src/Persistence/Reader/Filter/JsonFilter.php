@@ -144,7 +144,8 @@ final readonly class JsonFilter implements QueryAwareFilterInterface
         [$text, $params] = $this->textSql(JsonPlatformHelper::jsonPlatform($connection, 'JsonFilter'));
 
         return match ($this->operator) {
-            'IS NULL' => ['sql' => \sprintf('(%s IS NULL OR %s IS NULL)', $this->column, $text), 'params' => $params],
+            // the text is null when the column is
+            'IS NULL' => ['sql' => \sprintf('%s IS NULL', $text), 'params' => $params],
             'IS NOT NULL' => ['sql' => \sprintf('%s IS NOT NULL', $text), 'params' => $params],
             default => [
                 'sql' => \sprintf(\in_array($this->operator, self::LIST_OPERATORS, true) ? '%s %s (:json_value)' : '%s %s :json_value', $text, $this->operator),
