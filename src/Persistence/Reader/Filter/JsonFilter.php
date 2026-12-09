@@ -69,8 +69,8 @@ final readonly class JsonFilter implements QueryAwareFilterInterface
 
         $keys = explode('.', $this->path);
         foreach ($keys as $key) {
-            if ('' === $key || str_contains($key, '"') || str_contains($key, '\\')) {
-                throw new InvalidArgumentException(\sprintf('Invalid JSON path "%s": keys separated by dots, without double quotes nor backslashes.', $this->path));
+            if ('' === $key || 1 === preg_match('/["\\\\\[\]]/', $key)) {
+                throw new InvalidArgumentException(\sprintf('Invalid JSON path "%s": keys separated by dots, without double quotes, backslashes nor brackets (a key of digits reads an element of an array on PostgreSQL).', $this->path));
             }
         }
 
@@ -137,7 +137,7 @@ final readonly class JsonFilter implements QueryAwareFilterInterface
             }
 
             // no PHP warning: Laravel turns warnings into exceptions
-            return $this->fallbackSql();
+            return $this->fallbackSql('sqlsrv' === $connection->getDriverName());
         }
 
         [$text, $params] = $this->textSql(JsonPlatformHelper::jsonPlatform($connection, 'JsonFilter'));
@@ -214,11 +214,11 @@ final readonly class JsonFilter implements QueryAwareFilterInterface
      *
      * @return array{sql: string, params: array<string, string>}
      */
-    private function fallbackSql(): array
+    private function fallbackSql(bool $sqlServer): array
     {
         // the key and the values as the provider writes them: json_encode() escapes the slashes and the non-ASCII
         // characters
-        $key = $this->escapeLike(json_encode($this->keys[\count($this->keys) - 1], JSON_THROW_ON_ERROR)).':';
+        $key = $this->escapeLike(json_encode($this->keys[\count($this->keys) - 1], JSON_THROW_ON_ERROR), $sqlServer).':';
         $like = \sprintf("%s LIKE :%%s ESCAPE '!'", $this->column);
         $notLike = \sprintf("%s NOT LIKE :%%s ESCAPE '!'", $this->column);
 
@@ -236,7 +236,8 @@ final readonly class JsonFilter implements QueryAwareFilterInterface
 
         if (\in_array($this->operator, ['LIKE', 'NOT LIKE'], true)) {
             // the pattern of the caller as a string value of the key, its % and _ kept as wildcards
-            $pattern = str_replace('!', '!!', mb_substr(json_encode($this->text($this->value, $this->operator), JSON_THROW_ON_ERROR), 1, -1));
+            $pattern = mb_substr(json_encode($this->text($this->value, $this->operator), JSON_THROW_ON_ERROR), 1, -1);
+            $pattern = $sqlServer ? str_replace(['!', '['], ['!!', '!['], $pattern) : str_replace('!', '!!', $pattern);
             $params = ['json_like' => '%'.$key.'"'.$pattern.'"%'];
 
             return 'LIKE' === $this->operator
@@ -248,8 +249,14 @@ final readonly class JsonFilter implements QueryAwareFilterInterface
         $sqls = [];
         $params = [];
         foreach (\is_array($this->value) ? array_values($this->value) : [$this->value] as $i => $item) {
-            $params['json_like_'.$i] = '%'.$key.$this->escapeLike(json_encode($this->scalar($item), JSON_THROW_ON_ERROR)).'%';
-            $sqls[] = \sprintf($positive ? $like : $notLike, 'json_like_'.$i);
+            $item = $this->scalar($item);
+            $value = $key.$this->escapeLike(json_encode($item, JSON_THROW_ON_ERROR), $sqlServer);
+            // a string ends with its quote; a number or a boolean ends with the member: 3 must not match 30
+            foreach (\is_string($item) ? [''] : [',', '}'] as $j => $end) {
+                $name = 'json_like_'.$i.(\is_string($item) ? '' : '_'.$j);
+                $params[$name] = '%'.$value.$end.'%';
+                $sqls[] = \sprintf($positive ? $like : $notLike, $name);
+            }
         }
 
         return $positive
@@ -294,8 +301,14 @@ final readonly class JsonFilter implements QueryAwareFilterInterface
         return $value;
     }
 
-    private function escapeLike(string $text): string
+    /**
+     * @param bool $sqlServer escape [ too, which starts a class of characters on SQL Server (other databases, Oracle
+     *                        among them, refuse the escape character before a character that is not special)
+     */
+    private function escapeLike(string $text, bool $sqlServer): string
     {
-        return str_replace(['!', '%', '_'], ['!!', '!%', '!_'], $text);
+        return $sqlServer
+            ? str_replace(['!', '%', '_', '['], ['!!', '!%', '!_', '!['], $text)
+            : str_replace(['!', '%', '_'], ['!!', '!%', '!_'], $text);
     }
 }
