@@ -13,6 +13,9 @@ Filters allow you to restrict the results returned by a `Query`. They can be add
 | `RangeFilter`      | `RangeFilter`     | Filter by a numeric range                |
 | `JsonFilter`       | `JsonFilter`      | Filter by a value inside a JSON column   |
 | `NullFilter`       | `NullFilter`      | Filter for NULL / NOT NULL values        |
+| `ChangedFieldFilter` | `ChangedFieldFilter` | Entries whose diff touches a field     |
+| `BlameOriginFilter` | `BlameOriginFilter` | Entries made from some origins (web request, command…) |
+| `ImpersonatorFilter` | `ImpersonatorFilter` | Entries made while a user impersonated another one |
 
 ## 🔵 SimpleFilter
 
@@ -150,6 +153,71 @@ $query->addFilter(new NullFilter(Query::USER_ID, isNull: true));
 
 // Entries where blame_id IS NOT NULL (authenticated changes)
 $query->addFilter(new NullFilter(Query::USER_ID, isNull: false));
+```
+
+## ✏️ ChangedFieldFilter
+
+Restricts the results to the entries whose diff touches a given field, whatever the operation:
+
+- inserts and updates that changed the field;
+- removes recorded with `full_snapshot_on_remove` enabled (removes without a snapshot carry no field);
+- legacy entries (`schema_version = 1`) of type insert or update that have the field.
+
+```php
+use DH\Auditor\Provider\Eloquent\Persistence\Reader\Filter\ChangedFieldFilter;
+
+// Through the createQuery() option
+$query = $reader->createQuery(Post::class, ['changed_field' => 'title']);
+
+// Or directly on the query
+$query->addFilter(new ChangedFieldFilter('status'));
+
+// Entries that changed any of several fields
+$query = $reader->createQuery(Post::class, ['changed_field' => ['title', 'body']]);
+```
+
+The field name must be made of letters, digits and underscores (possibly dotted), otherwise an
+`InvalidArgumentException` is thrown. It is always passed to the database as a bound parameter. The pivot entries
+(`associate`, `dissociate`) are not found: they do not record the relation they were made through.
+
+> [!NOTE]
+> `ChangedFieldFilter` requires native JSON support (MySQL 5.7+, MariaDB 10.2.3+, PostgreSQL 9.4+, SQLite 3.38+) and
+> throws an `InvalidArgumentException` otherwise; check `JsonPlatformHelper::isJsonSearchSupported($connection)`
+> (`DH\Auditor\Provider\Eloquent\Persistence\Helper\JsonPlatformHelper`) beforehand to offer the filter only where
+> it works.
+
+> [!TIP]
+> The predicate cannot use an index: the database reads the `diffs` of every row left by the other filters. Combine it
+> with `object_id` or a date range on large audit tables.
+
+## 🧭 BlameOriginFilter
+
+Keeps the entries made from some origins (`DH\Auditor\History\BlameOrigin`): `http` (a user with a firewall, i.e.
+a guard), `console`, `messenger` (blame context types) or `system` (anything else). Several origins are combined with
+`OR`. It reads the `blame` JSON column, so it needs native JSON support; in an upgraded legacy table, the entries
+written before schema v2 are told by their legacy `blame_user_firewall` column, as `BlameOrigin::fromEntry()` does.
+
+```php
+use DH\Auditor\History\BlameOrigin;
+use DH\Auditor\Provider\Eloquent\Persistence\Reader\Filter\BlameOriginFilter;
+
+$query->addFilter(new BlameOriginFilter([BlameOrigin::Console, BlameOrigin::Messenger]));
+
+// Or through the createQuery() option
+$query = $reader->createQuery(Post::class, ['blame_origin' => 'http']);
+```
+
+## 🎭 ImpersonatorFilter
+
+Keeps the entries made while a user impersonated another one: those whose `blame` JSON has an `impersonator` key,
+written when the user provider returns a user with an impersonator. Given an identifier, it keeps those of that
+impersonator only. It reads the `blame` JSON column, so it needs native JSON support.
+
+```php
+use DH\Auditor\Provider\Eloquent\Persistence\Reader\Filter\ImpersonatorFilter;
+
+$query->addFilter(new ImpersonatorFilter());     // made by impersonating someone
+$query->addFilter(new ImpersonatorFilter('1'));  // made by impersonator #1
 ```
 
 ## 🔗 Combining Filters

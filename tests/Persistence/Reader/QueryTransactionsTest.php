@@ -1,0 +1,516 @@
+<?php
+
+declare(strict_types=1);
+
+namespace DH\Auditor\Provider\Eloquent\Tests\Persistence\Reader;
+
+use DH\Auditor\Exception\InvalidArgumentException;
+use DH\Auditor\Model\Entry;
+use DH\Auditor\Provider\Eloquent\Persistence\Reader\Filter\SimpleFilter;
+use DH\Auditor\Provider\Eloquent\Persistence\Reader\Query;
+use DH\Auditor\Provider\Eloquent\Persistence\Reader\Reader;
+use DH\Auditor\Provider\Eloquent\Persistence\Reader\TransactionSummary;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Author;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Comment;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Post;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Tag;
+use DH\Auditor\Provider\Eloquent\Tests\Traits\Schema\BlogSchemaSetupTrait;
+use Illuminate\Container\Container;
+use Illuminate\Database\Connectors\ConnectionFactory;
+use PHPUnit\Framework\Attributes\Small;
+use PHPUnit\Framework\TestCase;
+
+/**
+ * Pages of transactions (Query::transactions(), transactionsOf(), countTransactions…), checked against the
+ * transactions computed from the entries.
+ *
+ * @internal
+ */
+#[Small]
+final class QueryTransactionsTest extends TestCase
+{
+    use BlogSchemaSetupTrait;
+
+    private const array ENTITIES = [Author::class, Post::class, Comment::class, Tag::class];
+
+    public function testTransactionsOfATable(): void
+    {
+        $query = $this->query(Post::class);
+        $expected = $this->expected([$query]);
+
+        $this->assertGreaterThan(1, \count($expected), 'The blog fixtures must have produced several transactions on posts.');
+        $this->assertTrue(array_any($expected, static fn (array $summary): bool => $summary[2] > 1), 'One transaction of the fixtures must have several post entries.');
+        $this->assertSame($expected, $this->describe($query->transactions(100)));
+        $this->assertSame(\count($expected), $query->countTransactions());
+    }
+
+    public function testPagesOfTransactions(): void
+    {
+        $query = $this->query(Post::class);
+        $expected = $this->expected([$query]);
+
+        $this->assertSame(\array_slice($expected, 0, 2), $this->describe($query->transactions(2)));
+        $this->assertSame(\array_slice($expected, 1, 2), $this->describe($query->transactions(2, 1)));
+        $this->assertSame([], $query->transactions(2, \count($expected)));
+    }
+
+    public function testFiltersApply(): void
+    {
+        $query = $this->query(Post::class)->addFilter(new SimpleFilter(Query::TYPE, 'update'));
+        $expected = $this->expected([$query]);
+
+        $this->assertNotSame($this->expected([$this->query(Post::class)]), $expected);
+        $this->assertSame($expected, $this->describe($query->transactions(100)));
+        $this->assertSame(\count($expected), $query->countTransactions());
+    }
+
+    public function testNothingToRead(): void
+    {
+        $query = $this->query(Post::class)->addFilter(new SimpleFilter(Query::OBJECT_ID, 'none'));
+
+        $this->assertSame([], $query->transactions(10));
+        $this->assertSame(0, $query->countTransactions());
+        $this->assertSame(0, Query::countTransactionsOf([]));
+        $this->assertSame([], Query::transactionsOf([], 10));
+    }
+
+    public function testTransactionsAcrossTables(): void
+    {
+        $queries = array_map($this->query(...), self::ENTITIES);
+        $expected = $this->expected($queries);
+
+        $perTable = array_sum(array_map(static fn (Query $query): int => $query->countTransactions(), $queries));
+        $this->assertGreaterThan(\count($expected), $perTable, 'A transaction of the fixtures must touch several tables.');
+        $this->assertSame($expected, $this->describe(Query::transactionsOf($queries, 100)));
+        $this->assertSame(\array_slice($expected, 1, 2), $this->describe(Query::transactionsOf($queries, 2, 1)));
+        $this->assertSame(\count($expected), Query::countTransactionsOf($queries));
+    }
+
+    public function testEachTableKeepsItsOwnFilterValues(): void
+    {
+        $posts = $this->query(Post::class)->addFilter(new SimpleFilter(Query::TYPE, 'insert'));
+        $comments = $this->query(Comment::class)->addFilter(new SimpleFilter(Query::TYPE, 'update'));
+
+        $this->assertSame($this->expected([$posts, $comments]), $this->describe(Query::transactionsOf([$posts, $comments], 100)));
+        $this->assertSame(\count($this->expected([$posts, $comments])), Query::countTransactionsOf([$posts, $comments]));
+    }
+
+    public function testTransactionsAcrossConnections(): void
+    {
+        $posts = $this->query(Post::class);
+        $comments = $this->query(Comment::class);
+        $expected = $this->expected([$posts, $comments]);
+
+        // the columns of the post audit table that tell transactions, copied to a connection of its own
+        $other = new ConnectionFactory(new Container())->make(['driver' => 'sqlite', 'database' => ':memory:', 'prefix' => ''], 'other');
+        $other->statement(\sprintf('CREATE TABLE %s (id INTEGER PRIMARY KEY, transaction_id VARCHAR(255) NULL, created_at VARCHAR(32) NOT NULL)', $posts->getTable()));
+        foreach ($posts->getConnection()->table($posts->getTable())->select(['id', 'transaction_id', 'created_at'])->get() as $row) {
+            $other->table($posts->getTable())->insert((array) $row);
+        }
+
+        $copy = new Query($posts->getTable(), $other, $posts->getTimezone()->getName());
+
+        $this->assertSame($expected, $this->describe(Query::transactionsOf([$copy, $comments], 100)));
+        $this->assertSame(\array_slice($expected, 2, 3), $this->describe(Query::transactionsOf([$copy, $comments], 3, 2)));
+        $this->assertSame($posts->countTransactions() + $comments->countTransactions(), Query::countTransactionsOf([$copy, $comments]), 'A transaction is counted once per connection.');
+    }
+
+    public function testAnEntryWithoutTransactionIsATransactionOfItsOwn(): void
+    {
+        $query = $this->query(Post::class);
+        $connection = $query->getConnection();
+        $ids = array_map(static fn (Entry $entry): int => (int) $entry->id, $query->execute());
+        \assert(\count($ids) >= 2);
+        $connection->statement(\sprintf('UPDATE %s SET transaction_id = NULL WHERE id IN (%d, %d)', $query->getTable(), $ids[0], $ids[1]));
+
+        $expected = $this->expected([$query]);
+        $alone = array_values(array_filter($this->describe($query->transactions(100)), static fn (array $summary): bool => str_starts_with($summary[0], $query->getTable().'#')));
+
+        $this->assertSame($expected, $this->describe($query->transactions(100)));
+        $this->assertCount(2, $alone);
+        $this->assertSame(\count($expected), $query->countTransactions());
+        $this->assertSame(\count($this->expected([$query, $this->query(Comment::class)])), Query::countTransactionsOf([$query, $this->query(Comment::class)]));
+    }
+
+    public function testTheEntriesWithoutTransactionAreCountedUnderTheFiltersOfTheQuery(): void
+    {
+        $query = $this->query(Post::class);
+        $entries = $query->execute();
+        $kept = (string) $entries[0]->objectId;
+        $other = array_values(array_filter($entries, static fn (Entry $entry): bool => $entry->objectId !== $kept));
+        \assert([] !== $other);
+        $query->getConnection()->statement(\sprintf('UPDATE %s SET transaction_id = NULL WHERE id IN (%d, %d)', $query->getTable(), (int) $entries[0]->id, (int) $other[0]->id));
+
+        // one of the two entries without transaction id is filtered out
+        $filtered = $this->query(Post::class)->addFilter(new SimpleFilter(Query::OBJECT_ID, $kept));
+        $this->assertSame(\count($this->expected([$filtered])), $filtered->countTransactions());
+        $this->assertSame(\count($this->expected([$query])), $query->countTransactions());
+    }
+
+    public function testATableNotMigratedToSchemaV2(): void
+    {
+        $query = $this->query(Post::class);
+        $expected = $this->expected([$query]);
+        $this->assertSame(Query::TRANSACTION_ID, $query->getTransactionColumn());
+        $query->getConnection()->statement(\sprintf('ALTER TABLE %s RENAME COLUMN transaction_id TO transaction_hash', $query->getTable()));
+        $query = $this->query(Post::class);
+
+        $this->assertSame(Query::LEGACY_TRANSACTION_HASH, $query->getTransactionColumn());
+        $this->assertSame($expected, $this->describe($query->transactions(100)));
+        $this->assertSame(\count($expected), $query->countTransactions());
+        $this->assertSame($this->byDay($query), $query->countTransactionsByDay());
+    }
+
+    public function testATableBeingMigratedToSchemaV2(): void
+    {
+        $query = $this->query(Post::class);
+        $comments = $this->query(Comment::class);
+        $expected = $this->expected([$query]);
+        $both = $this->expected([$query, $comments]);
+        [$converted, $legacy] = [$expected[0][0], $expected[1][0]];
+
+        // the rows of the other transactions are not converted yet: transaction_id NULL, the old id in transaction_hash
+        $connection = $query->getConnection();
+        $connection->statement(\sprintf('ALTER TABLE %s ADD transaction_hash VARCHAR(40) NULL', $query->getTable()));
+        $connection->statement(\sprintf('UPDATE %s SET transaction_hash = transaction_id, transaction_id = NULL WHERE transaction_id <> ?', $query->getTable()), [$converted]);
+
+        $query = $this->query(Post::class);
+
+        $this->assertSame(Query::TRANSACTION_ID, $query->getTransactionColumn());
+        $this->assertSame($expected, $this->describe($query->transactions(100)), 'A row not converted yet stands for its transaction by its hash.');
+        $this->assertSame(\count($expected), $query->countTransactions());
+        $this->assertSame($this->byDay($query), $query->countTransactionsByDay(), 'A row not converted yet counts for its transaction.');
+        $this->assertSame($both, $this->describe(Query::transactionsOf([$query, $comments], 100)));
+        $this->assertSame(\count($both), Query::countTransactionsOf([$query, $comments]));
+
+        $this->assertCount($expected[0][2], $query->transactionEntries([$converted]));
+        $this->assertCount($expected[1][2], $query->transactionEntries([$legacy]));
+        $entries = $query->transactionEntries([$converted, $legacy]);
+        $this->assertCount($expected[0][2] + $expected[1][2], $entries);
+        $this->assertSame($entries[0]->id, $query->transactionEntries([$converted, $legacy], 1)[0]->id, 'The most recent entry comes first.');
+        $this->assertCount(1, $query->transactionEntries([$converted, $legacy], 1));
+
+        // the entries of a legacy transaction more recent than a converted one come first
+        $older = $expected[2][0];
+        $connection->statement(\sprintf('UPDATE %s SET transaction_id = transaction_hash, transaction_hash = NULL WHERE transaction_hash = ?', $query->getTable()), [$older]);
+        $connection->statement(\sprintf('UPDATE %s SET transaction_hash = transaction_id, transaction_id = NULL WHERE transaction_id = ?', $query->getTable()), [$converted]);
+
+        $entries = $query->transactionEntries([$older, $converted]);
+        $this->assertSame([$converted, $older], array_values(array_unique(array_map(static fn (Entry $entry): ?string => $entry->transactionId, $entries))));
+        $this->assertSame($this->sortedByRecency($entries), $entries);
+    }
+
+    /**
+     * The first pages of a table walk the entries; a table that keeps its legacy transaction_hash column, deeper pages
+     * and pages of very large transactions group the table (the grouped read selects MAX(created_at)).
+     */
+    public function testWhichPagesWalkTheEntries(): void
+    {
+        $query = $this->query(Post::class);
+        $this->assertFalse($this->groupsTheTable(static fn (): array => $query->transactions(2)), 'A first page walks the entries.');
+
+        $query->getConnection()->statement(\sprintf('ALTER TABLE %s ADD transaction_hash VARCHAR(40) NULL', $query->getTable()));
+        $upgraded = $this->query(Post::class);
+        $this->assertTrue($this->groupsTheTable(static fn (): array => $upgraded->transactions(2)), 'A table that keeps its transaction_hash column is grouped.');
+    }
+
+    public function testDeepPagesAndLargeTransactionsGroupTheTable(): void
+    {
+        $query = $this->query(Post::class);
+        $this->addTransactions($query, 10_050);
+
+        // the walk reads larger and larger batches
+        $connection = $query->getConnection();
+        $connection->flushQueryLog();
+        $connection->enableQueryLog();
+
+        $query->transactions(20, 9_970);
+        $walks = array_filter($connection->getQueryLog(), static fn (array $log): bool => str_contains(mb_strtolower($log['query']), 'as tx, created_at'));
+        $connection->disableQueryLog();
+        $this->assertLessThanOrEqual(6, \count($walks), 'The batches of the walk grow.');
+
+        $this->assertTrue($this->groupsTheTable(static fn (): array => $query->transactions(20, 9_995)), 'A deep page groups the table.');
+
+        $large = $this->query(Comment::class);
+        $this->addTransactions($large, 3_600, '2099-01-01 00:00:00', mb_str_pad('LARGE', 26, '0'));
+        $this->assertTrue($this->groupsTheTable(static fn (): array => $large->transactions(20)), 'A page of very large transactions groups the table.');
+    }
+
+    public function testTheDateOfATransactionAcrossConnectionsIsItsMostRecent(): void
+    {
+        $posts = $this->query(Post::class);
+        $comments = $this->query(Comment::class);
+        $shared = array_values(array_intersect(
+            array_map(static fn (TransactionSummary $summary): ?string => $summary->transactionId, $posts->transactions(100)),
+            array_map(static fn (TransactionSummary $summary): ?string => $summary->transactionId, $comments->transactions(100)),
+        ));
+        $this->assertNotSame([], $shared, 'A transaction of the fixtures must write posts and comments.');
+
+        // the post entries of a transaction, on a connection of their own, dated later than its comment entries
+        $other = new ConnectionFactory(new Container())->make(['driver' => 'sqlite', 'database' => ':memory:', 'prefix' => ''], 'other');
+        $other->statement(\sprintf('CREATE TABLE %s (id INTEGER PRIMARY KEY, transaction_id VARCHAR(255) NULL, created_at VARCHAR(32) NOT NULL)', $posts->getTable()));
+        foreach ($posts->getConnection()->table($posts->getTable())->where('transaction_id', $shared[0])->select(['id', 'transaction_id'])->get() as $row) {
+            $other->table($posts->getTable())->insert([...(array) $row, 'created_at' => '2031-01-01 00:00:00']);
+        }
+
+        $copy = new Query($posts->getTable(), $other, $posts->getTimezone()->getName());
+        $first = Query::transactionsOf([$copy, $comments], 1)[0];
+
+        $this->assertSame($shared[0], $first->transactionId);
+        $this->assertSame('2031-01-01 00:00:00', $first->createdAt->format('Y-m-d H:i:s'));
+    }
+
+    public function testANegativeOffsetIsRefused(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+
+        $this->query(Post::class)->transactions(10, -1);
+    }
+
+    public function testAnUnknownQueryPartIsRefused(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+
+        $this->query(Post::class)->resetQueryPart('nope');
+    }
+
+    public function testEntriesOfTransactions(): void
+    {
+        $query = $this->query(Post::class)->addFilter(new SimpleFilter(Query::TYPE, 'update'));
+        $all = $this->query(Post::class);
+        $transactions = array_map(static fn (TransactionSummary $summary): string => (string) $summary->transactionId, $all->transactions(100));
+
+        $expected = array_values(array_filter($all->execute(), static fn (Entry $entry): bool => 'update' === $entry->type));
+        $this->assertNotSame([], $expected);
+        $this->assertSame(array_map(static fn (Entry $entry): ?int => $entry->id, $expected), array_map(static fn (Entry $entry): ?int => $entry->id, $query->transactionEntries($transactions)), 'The filters of the query apply.');
+        $this->assertCount(1, $query->transactionEntries($transactions, 1));
+        $this->assertSame([], $query->transactionEntries([]));
+    }
+
+    public function testTransactionsOfTheSameInstant(): void
+    {
+        $queries = [$this->query(Post::class), $this->query(Comment::class)];
+        foreach ($queries as $query) {
+            $query->getConnection()->statement(\sprintf("UPDATE %s SET created_at = '2030-01-01 10:00:00'", $query->getTable()));
+        }
+
+        $expected = $this->expected($queries);
+        $this->assertGreaterThan(2, \count($expected));
+        $this->assertSame($expected, $this->describe(Query::transactionsOf($queries, 100)), 'Transactions of the same instant are ordered by transaction id.');
+        $this->assertSame(\array_slice($expected, 1, 2), $this->describe(Query::transactionsOf($queries, 2, 1)));
+        $this->assertSame(\array_slice($this->expected([$queries[0]]), 1, 2), $this->describe($queries[0]->transactions(2, 1)));
+    }
+
+    public function testFiltersOnSeveralValuesAcrossTables(): void
+    {
+        $posts = $this->query(Post::class)->addFilter(new SimpleFilter(Query::TYPE, ['insert', 'update']));
+        $comments = $this->query(Comment::class)->addFilter(new SimpleFilter(Query::TYPE, ['insert', 'remove']));
+
+        $this->assertSame($this->expected([$posts, $comments]), $this->describe(Query::transactionsOf([$posts, $comments], 100)));
+        $this->assertSame(\count($this->expected([$posts, $comments])), Query::countTransactionsOf([$posts, $comments]));
+    }
+
+    public function testShallowAndDeepPagesOfALargeTable(): void
+    {
+        $query = $this->query(Post::class);
+        $this->addTransactions($query, 10_050);
+        $expected = $this->expected([$query]);
+
+        // shallow pages walk the entries most recent first, over several batches; each one ends at another place of a
+        // group of transactions of the same instant, whose ids run the other way of their entries
+        foreach ([9_970, 9_971, 9_972] as $offset) {
+            $this->assertSame(\array_slice($expected, $offset, 20), $this->describe($query->transactions(20, $offset)), \sprintf('Page at offset %d.', $offset));
+        }
+
+        // deep pages group the whole table
+        $this->assertSame(\array_slice($expected, 9_995, 20), $this->describe($query->transactions(20, 9_995)));
+        $this->assertSame(\array_slice($expected, -5), $this->describe($query->transactions(20, \count($expected) - 5)));
+        $this->assertSame(\count($expected), $query->countTransactions());
+    }
+
+    public function testDeepPagesGroupTheTable(): void
+    {
+        // the fixtures behind 10,050 more recent transactions, two of their entries without transaction id
+        $query = $this->query(Post::class);
+        $ids = array_map(static fn (Entry $entry): int => (int) $entry->id, (clone $query)->addFilter(new SimpleFilter(Query::TYPE, ['insert', 'update']))->execute());
+        \assert(\count($ids) >= 2);
+        $query->getConnection()->statement(\sprintf('UPDATE %s SET transaction_id = NULL WHERE id IN (%d, %d)', $query->getTable(), $ids[0], $ids[1]));
+        $this->addTransactions($query, 10_050, '2099-01-01 00:00:00');
+
+        foreach ([$this->query(Post::class), $this->query(Post::class)->addFilter(new SimpleFilter(Query::TYPE, ['insert', 'update']))] as $deep) {
+            $expected = \array_slice($this->expected([$deep]), 10_040);
+            $this->assertCount(2, array_filter($expected, static fn (array $summary): bool => str_starts_with($summary[0], $deep->getTable().'#')));
+            $this->assertSame($expected, $this->describe($deep->transactions(100, 10_040)));
+        }
+
+        $query->getConnection()->statement(\sprintf('ALTER TABLE %s RENAME COLUMN transaction_id TO transaction_hash', $query->getTable()));
+        $v1 = $this->query(Post::class);
+        $this->assertSame(Query::LEGACY_TRANSACTION_HASH, $v1->getTransactionColumn());
+        $this->assertSame(\array_slice($this->expected([$v1]), 10_040), $this->describe($v1->transactions(100, 10_040)), 'A table not migrated to schema v2.');
+    }
+
+    public function testAPageOfVeryLargeTransactionsGroupsTheTable(): void
+    {
+        // one recent transaction too large for a walk of the first page (26 characters: CHAR(26) on PostgreSQL pads)
+        $query = $this->query(Post::class);
+        $large = mb_str_pad('LARGE', 26, '0');
+        $this->addTransactions($query, 3_600, '2099-01-01 00:00:00', $large);
+        $expected = $this->expected([$query]);
+
+        $this->assertSame([$large, 3_600], [$expected[0][0], $expected[0][2]]);
+        $this->assertSame(\array_slice($expected, 0, 20), $this->describe($query->transactions(20)));
+    }
+
+    public function testTransactionsByDay(): void
+    {
+        // the entries of the fixtures spread over two days, every other one on the second: a transaction that writes on
+        // both days counts on each; two entries without transaction id count one each
+        $query = $this->query(Post::class);
+        $connection = $query->getConnection();
+        $connection->statement(\sprintf("UPDATE %s SET created_at = '2030-01-01 23:59:59' WHERE id %% 2 = 0", $query->getTable()));
+        $connection->statement(\sprintf("UPDATE %s SET created_at = '2030-01-02 00:00:01' WHERE id %% 2 = 1", $query->getTable()));
+
+        $ids = array_map(static fn (Entry $entry): int => (int) $entry->id, $query->execute());
+        \assert(\count($ids) >= 2);
+        $connection->statement(\sprintf('UPDATE %s SET transaction_id = NULL WHERE id IN (%d, %d)', $query->getTable(), $ids[0], $ids[1]));
+
+        $expected = $this->byDay($query);
+        $this->assertSame(['2030-01-01', '2030-01-02'], array_keys($expected));
+        $this->assertGreaterThan(\count($this->expected([$query])), array_sum($expected), 'A transaction of the fixtures must write on both days.');
+        $this->assertSame($expected, $query->countTransactionsByDay());
+
+        $updates = $this->query(Post::class)->addFilter(new SimpleFilter(Query::TYPE, 'update'));
+        $this->assertNotSame($expected, $this->byDay($updates));
+        $this->assertSame($this->byDay($updates), $updates->countTransactionsByDay(), 'The filters of the query apply.');
+
+        $this->assertSame([], $this->query(Post::class)->addFilter(new SimpleFilter(Query::OBJECT_ID, 'none'))->countTransactionsByDay());
+    }
+
+    public function testInvalidPage(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+
+        $this->query(Post::class)->transactions(0);
+    }
+
+    /**
+     * Whether $read groups the audit table (the grouped read selects MAX(created_at), the walk does not).
+     */
+    private function groupsTheTable(callable $read): bool
+    {
+        $connection = $this->getDefaultConnection();
+        $connection->flushQueryLog();
+        $connection->enableQueryLog();
+
+        try {
+            $read();
+        } finally {
+            $connection->disableQueryLog();
+        }
+
+        return array_any($connection->getQueryLog(), static fn (array $log): bool => str_contains(mb_strtolower($log['query']), 'max(created_at)'));
+    }
+
+    /**
+     * @param list<Entry> $entries
+     *
+     * @return list<Entry>
+     */
+    private function sortedByRecency(array $entries): array
+    {
+        usort($entries, static fn (Entry $a, Entry $b): int => [$b->createdAt, $b->id] <=> [$a->createdAt, $a->id]);
+
+        return $entries;
+    }
+
+    private function query(string $entity): Query
+    {
+        return new Reader($this->provider)->createQuery($entity, ['page_size' => null]);
+    }
+
+    /**
+     * Adds $count update entries from $at backwards: by default transactions of one entry each, by groups of three of the
+     * same instant, where the most recent entry (highest id) has the lowest transaction id; with $transactionId, one
+     * transaction whose entries share the instant $at.
+     */
+    private function addTransactions(Query $query, int $count, string $at = '2020-01-01 00:00:00', ?string $transactionId = null): void
+    {
+        $connection = $query->getConnection();
+        $model = (array) $connection->table($query->getTable())->orderByDesc('id')->first();
+        $this->assertNotSame([], $model);
+        unset($model['id']);
+        $columns = array_keys($model);
+
+        $base = new \DateTimeImmutable($at);
+        foreach (array_chunk(range(0, $count - 1), 500) as $chunk) {
+            $values = [];
+            $params = [];
+            foreach ($chunk as $i) {
+                $values[] = '('.implode(', ', array_fill(0, \count($columns), '?')).')';
+                $row = [
+                    'type' => 'update',
+                    'transaction_id' => $transactionId ?? \sprintf('W%025d', $count - $i),
+                    'created_at' => $base->modify(\sprintf('-%d seconds', null === $transactionId ? intdiv($i, 3) : 0))->format('Y-m-d H:i:s'),
+                ] + $model;
+                foreach ($columns as $column) {
+                    $params[] = $row[$column];
+                }
+            }
+
+            $connection->insert(\sprintf('INSERT INTO %s (%s) VALUES %s', $query->getTable(), implode(', ', $columns), implode(', ', $values)), $params);
+        }
+    }
+
+    /**
+     * Transactions computed from the entries the queries read: key, date of the most recent entry, number of entries.
+     *
+     * @param list<Query> $queries
+     *
+     * @return list<array{string, string, int}>
+     */
+    private function expected(array $queries): array
+    {
+        $transactions = [];
+        $order = [];
+        foreach ($queries as $query) {
+            foreach ((clone $query)->resetQueryPart('limit')->execute() as $entry) {
+                $key = $entry->transactionId ?? $query->getTable().'#'.$entry->id;
+                $date = max($entry->createdAt->format('Y-m-d H:i:s.u'), $transactions[$key][1] ?? '');
+                $transactions[$key] = [$key, $date, ($transactions[$key][2] ?? 0) + 1];
+                // most recent first, then by transaction id; entries without transaction id last, by table and id
+                $order[$key] = [$date, $entry->transactionId ?? '', null === $entry->transactionId ? $query->getTable() : '', null === $entry->transactionId ? (int) $entry->id : 0];
+            }
+        }
+
+        uksort($transactions, static fn (string $a, string $b): int => $order[$b] <=> $order[$a]);
+
+        return array_values($transactions);
+    }
+
+    /**
+     * Number of transactions by day computed from the entries the query reads, days in ascending order.
+     *
+     * @return array<string, int>
+     */
+    private function byDay(Query $query): array
+    {
+        $keys = [];
+        foreach ((clone $query)->resetQueryPart('limit')->execute() as $entry) {
+            $keys[$entry->createdAt->format('Y-m-d')][$entry->transactionId ?? $query->getTable().'#'.$entry->id] = true;
+        }
+
+        ksort($keys);
+
+        return array_map(\count(...), $keys);
+    }
+
+    /**
+     * @param list<TransactionSummary> $summaries
+     *
+     * @return list<array{string, string, int}>
+     */
+    private function describe(array $summaries): array
+    {
+        return array_map(static fn (TransactionSummary $summary): array => [$summary->key(), $summary->createdAt->format('Y-m-d H:i:s.u'), $summary->entries], $summaries);
+    }
+}

@@ -24,6 +24,7 @@ $configuration = new Configuration([
     'ignored_columns_resolver' => null,
     'entity_label_resolver' => null,
     'root_resolver' => null,
+    'read_scope'    => null,
     'batch_size'    => 0,
     'compression'   => false,
 ]);
@@ -45,6 +46,7 @@ $configuration = new Configuration([
 | `ignored_columns_resolver` | `callable\|null` | `null` | Returns the attributes to ignore for a given model (see below) |
 | `entity_label_resolver` | `callable\|null` | `null` | Builds the label of a model written in the diffs (see below) |
 | `root_resolver` | `callable\|null` | `null` | Returns extra audit roots of a model (see [`#[AuditRoot]`](attributes.md#-auditroot)) |
+| `read_scope`    | `callable\|null` | `null` | Applied to every query the reader creates, to restrict what can be read (see [Read scope](../../querying/index.md#-read-scope)) |
 | `batch_size`     | `int`             | `0`        | Write the entries of a transaction with multi-row `INSERT` statements (see below) |
 | `compression`    | `bool`            | `false`    | Store `diffs`/`extra_data` compressed (MariaDB, see below) |
 

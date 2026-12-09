@@ -7,9 +7,17 @@ namespace DH\Auditor\Provider\Eloquent\Persistence\Reader;
 use DH\Auditor\Attribute\Security;
 use DH\Auditor\Exception\AccessDeniedException;
 use DH\Auditor\Exception\InvalidArgumentException;
+use DH\Auditor\History\BlameOrigin;
+use DH\Auditor\History\Change;
+use DH\Auditor\History\ChangeExtractor;
+use DH\Auditor\History\ChangeKind;
 use DH\Auditor\Model\Entry;
+use DH\Auditor\Model\TransactionType;
 use DH\Auditor\Provider\Eloquent\Configuration;
 use DH\Auditor\Provider\Eloquent\EloquentProvider;
+use DH\Auditor\Provider\Eloquent\Persistence\Helper\JsonPlatformHelper;
+use DH\Auditor\Provider\Eloquent\Persistence\Reader\Filter\BlameOriginFilter;
+use DH\Auditor\Provider\Eloquent\Persistence\Reader\Filter\ChangedFieldFilter;
 use DH\Auditor\Provider\Eloquent\Persistence\Reader\Filter\NullFilter;
 use DH\Auditor\Provider\Eloquent\Persistence\Reader\Filter\RootFilter;
 use DH\Auditor\Provider\Eloquent\Persistence\Reader\Filter\SimpleFilter;
@@ -35,7 +43,8 @@ final class Reader
     }
 
     /**
-     * Creates a pre-configured Query for the given entity.
+     * Creates a pre-configured Query for the given entity. The read scope (see Configuration::setReadScope()) is
+     * applied to it.
      *
      * @param array<string, mixed> $options
      */
@@ -81,6 +90,14 @@ final class Reader
             $query->addFilter(new SimpleFilter(Query::TRANSACTION_ID, $transactionId));
         }
 
+        if (null !== $config['changed_field'] && [] !== $config['changed_field']) {
+            $query->addFilter(new ChangedFieldFilter($config['changed_field']));
+        }
+
+        if (null !== $config['blame_origin'] && [] !== $config['blame_origin']) {
+            $query->addFilter(new BlameOriginFilter($config['blame_origin']));
+        }
+
         if (\is_array($config['root'])) {
             /** @var array{0: string, 1: int|string, 2?: list<string>} $root */
             $root = $config['root'];
@@ -91,7 +108,82 @@ final class Reader
             $query->limit($config['page_size'], ($config['page'] - 1) * $config['page_size']);
         }
 
+        $scope = $configuration->getReadScope();
+        if (null !== $scope) {
+            $query->constrain(static function (Query $query) use ($scope, $entity): void {
+                $scope($query, $entity);
+            });
+        }
+
         return $query;
+    }
+
+    /**
+     * Returns the last change of each field of a model, or its creation for a field never changed since, or null when
+     * nothing was audited. Read the value of a field with Change::getValue($field), whatever the kind of the change (a
+     * JSON field changed since gives its deep diff tree).
+     *
+     * Reads the entries that changed one of the fields when the database supports JSON search, otherwise scans the
+     * entries of the model.
+     *
+     * @param list<string>         $fields
+     * @param array<string, mixed> $options options of createQuery()
+     *
+     * @return array<string, ?Change>
+     */
+    public function getLastChanges(string $entity, int|string $id, array $fields, array $options = []): array
+    {
+        if ([] === $fields) {
+            return [];
+        }
+
+        $last = array_fill_keys($fields, null);
+        $changed = new ChangedFieldFilter($fields); // checks the field names whatever the database
+        $query = $this->createQuery($entity, ['object_id' => (string) $id, 'page' => null, 'page_size' => null] + $options);
+        // a legacy table not upgraded yet has no schema_version, which the filter reads: its entries are scanned
+        if ($query->hasColumn('schema_version') && JsonPlatformHelper::isJsonSearchSupported($query->getConnection())) {
+            $query->addFilter($changed);
+        }
+
+        $extractor = new ChangeExtractor([$entity => $fields]);
+        $missing = array_fill_keys($fields, true);
+        foreach ($query->iterate() as $row) {
+            foreach ($extractor->extract($this->entry($row, $query, $entity)) as $change) {
+                if (null !== $change->field && isset($missing[$change->field])) {
+                    $last[$change->field] = $change;
+                    unset($missing[$change->field]);
+                }
+            }
+
+            if ([] === $missing) {
+                return $last;
+            }
+        }
+
+        // fields never changed: their value comes from the creation of the model
+        $created = $this->createQuery($entity, ['object_id' => (string) $id, 'type' => TransactionType::Insert->value, 'page' => 1, 'page_size' => 1] + $options);
+        foreach ($created->iterate() as $row) {
+            foreach ($extractor->extract($this->entry($row, $created, $entity)) as $change) {
+                if (\in_array($change->kind, [ChangeKind::Created, ChangeKind::Snapshot], true)) {
+                    foreach (array_keys($missing) as $field) {
+                        $last[$field] = $change;
+                    }
+                }
+            }
+        }
+
+        return $last;
+    }
+
+    /**
+     * Creates the query of the entries that changed a field, of one model or of all the models of a class (needs a
+     * database that supports JSON search).
+     *
+     * @param array<string, mixed> $options options of createQuery()
+     */
+    public function getFieldHistory(string $entity, int|string|null $id, string $field, array $options = []): Query
+    {
+        return $this->createQuery($entity, ['object_id' => null === $id ? null : (string) $id, 'changed_field' => $field] + $options);
     }
 
     /**
@@ -252,6 +344,8 @@ final class Reader
                 'user_id' => null,
                 'transaction_id' => null,
                 'transaction_hash' => null,
+                'changed_field' => null,
+                'blame_origin' => null,
                 'root' => null,
                 'page' => 1,
                 'page_size' => self::PAGE_SIZE,
@@ -263,6 +357,8 @@ final class Reader
             ->setAllowedTypes('transaction_id', ['null', 'string', 'array'])
             ->setAllowedTypes('transaction_hash', ['null', 'string', 'array'])
             ->setDeprecated('transaction_hash', 'damienharper/auditor-eloquent-provider', '1.0', static fn (Options $options, mixed $value): string => null === $value ? '' : 'The "transaction_hash" option is deprecated, use "transaction_id" instead.')
+            ->setAllowedTypes('changed_field', ['null', 'string', 'string[]'])
+            ->setAllowedTypes('blame_origin', ['null', 'string', BlameOrigin::class, 'array'])
             ->setAllowedTypes('root', ['null', 'array'])
             ->setAllowedValues('root', static fn (?array $value): bool => null === $value || (\is_string($value[0] ?? null) && (\is_string($value[1] ?? null) || \is_int($value[1] ?? null)) && \is_array($value[2] ?? [])))
             ->setAllowedTypes('page', ['null', 'int'])
@@ -270,6 +366,18 @@ final class Reader
             ->setAllowedValues('page', static fn (?int $value): bool => null === $value || $value >= 1)
             ->setAllowedValues('page_size', static fn (?int $value): bool => null === $value || $value >= 1)
         ;
+    }
+
+    /**
+     * @param array<string, mixed> $row raw row read by Query::iterate()
+     */
+    private function entry(array $row, Query $query, string $entity): Entry
+    {
+        \assert(\is_string($row['created_at']));
+        $row['created_at'] = new \DateTimeImmutable($row['created_at'], $query->getTimezone());
+        $row['entity'] = $entity;
+
+        return Entry::fromArray($row);
     }
 
     /**

@@ -9,6 +9,8 @@ use DH\Auditor\Exception\InvalidArgumentException;
 use DH\Auditor\Model\Entry;
 use DH\Auditor\Model\TransactionType;
 use DH\Auditor\Provider\Eloquent\Configuration;
+use DH\Auditor\Provider\Eloquent\Persistence\Reader\Filter\RootFilter;
+use DH\Auditor\Provider\Eloquent\Persistence\Reader\Query;
 use DH\Auditor\Provider\Eloquent\Persistence\Reader\Reader;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Author;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Comment;
@@ -246,6 +248,18 @@ final class RootIndexTest extends TestCase
         $this->assertSame(['3', '2'], array_map(static fn (Entry $entry): string => $entry->objectId, $entries));
         $this->assertSame(['post', 'post'], array_map(static fn (Entry $entry): ?string => $entry->rootPath, $entries));
         $this->assertSame(2, $this->reader()->createQuery(Comment::class, ['root' => [Post::class, 3], 'page_size' => null])->count());
+    }
+
+    public function testRootFilterOfTheReadScope(): void
+    {
+        $this->configuration()->setReadScope(static function (Query $query): void {
+            $query->addFilter(new RootFilter(Post::class, 3));
+        });
+
+        $entries = $this->reader()->createQuery(Comment::class, ['page_size' => null])->execute();
+
+        $this->assertSame(['3', '2'], array_map(static fn (Entry $entry): string => $entry->objectId, $entries));
+        $this->assertSame(['post', 'post'], array_map(static fn (Entry $entry): ?string => $entry->rootPath, $entries));
     }
 
     public function testPayloadCarriesTheRoots(): void
