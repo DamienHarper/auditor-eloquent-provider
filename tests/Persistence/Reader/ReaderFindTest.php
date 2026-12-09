@@ -7,6 +7,7 @@ namespace DH\Auditor\Provider\Eloquent\Tests\Persistence\Reader;
 use DH\Auditor\Exception\AccessDeniedException;
 use DH\Auditor\Exception\InvalidArgumentException;
 use DH\Auditor\Model\Entry;
+use DH\Auditor\Provider\Eloquent\Configuration;
 use DH\Auditor\Provider\Eloquent\Persistence\Reader\Reader;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Author;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Comment;
@@ -237,6 +238,12 @@ final class ReaderFindTest extends TestCase
 
         $this->assertNotSame([], $reader->find(new EntryCriteria(entities: [Author::class]))->entries, 'The other tables are still read.');
         $this->assertNotSame([], $reader->find(new EntryCriteria(rootClass: Author::class, rootId: '1'))->entries, 'The history of another root does not read the table (no roots).');
+
+        // root paths leave the root's own table out (a root resolver: free paths)
+        $configuration = $this->provider->getConfiguration();
+        $this->assertInstanceOf(Configuration::class, $configuration);
+        $configuration->setRootResolver(static fn (): array => []);
+        $this->assertSame([], $reader->find(new EntryCriteria(entities: [Author::class], rootClass: Post::class, rootId: '1', rootPaths: ['post']))->entries, 'Root paths leave the table of the root out.');
     }
 
     /**

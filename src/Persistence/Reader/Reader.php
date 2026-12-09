@@ -116,8 +116,8 @@ final class Reader implements AuditReaderInterface
 
         if (null !== $criteria->rootClass && null !== $criteria->rootId) {
             foreach ($entities as $entity) {
-                // the tables the history reads: the root's own and those of the models with roots
-                if ($entity === $criteria->rootClass || $configuration->hasRoots($entity)) {
+                // the tables the history reads: the root's own (without root paths) and those of the models with roots
+                if (($entity === $criteria->rootClass && [] === $criteria->rootPaths) || $configuration->hasRoots($entity)) {
                     $this->checkSchemaV2($entity, $this->buildQuery($entity, ['page' => null, 'page_size' => null], false));
                 }
             }
