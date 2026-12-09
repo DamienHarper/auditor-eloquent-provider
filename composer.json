@@ -10,9 +10,11 @@
       "email": "damien.harper@gmail.com"
     }
   ],
+  "minimum-stability": "dev",
+  "prefer-stable": true,
   "require": {
     "php": ">=8.4",
-    "damienharper/auditor": "^5.0",
+    "damienharper/auditor": "^5.1@dev",
     "illuminate/database": "^11.0 || ^12.0 || ^13.0",
     "illuminate/events": "^11.0 || ^12.0 || ^13.0",
     "illuminate/container": "^11.0 || ^12.0 || ^13.0",
