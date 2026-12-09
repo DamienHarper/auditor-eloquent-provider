@@ -194,7 +194,8 @@ The field name must be made of letters, digits and underscores (possibly dotted)
 
 Keeps the entries made from some origins (`DH\Auditor\History\BlameOrigin`): `http` (a user with a firewall, i.e.
 a guard), `console`, `messenger` (blame context types) or `system` (anything else). Several origins are combined with
-`OR`. It reads the `blame` JSON column, so it needs native JSON support.
+`OR`. It reads the `blame` JSON column, so it needs native JSON support; in an upgraded legacy table, the entries
+written before schema v2 are told by their legacy `blame_user_firewall` column, as `BlameOrigin::fromEntry()` does.
 
 ```php
 use DH\Auditor\History\BlameOrigin;

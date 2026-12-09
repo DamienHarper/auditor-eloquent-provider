@@ -228,8 +228,9 @@ $entries = $reader->getFieldHistory(App\Model\Post::class, null, 'title')->execu
 `getLastChanges()` returns `array<string, ?Change>` (null when nothing was audited). For a field never changed, the
 change is the creation of the model, which holds the requested fields: read the value with `getValue($field)` rather
 than `new`. For a JSON field changed since, `getValue()` returns the deep diff tree of the last change, not the whole
-value (`ChangeKind::Json`). Its last argument takes the options of `createQuery()`. It reads the entries that changed one
-of the fields when the database has native JSON support, and scans the history of the model otherwise.
+value (`ChangeKind::Json`). Its last argument takes the options of `createQuery()`, which apply to the creation too. It
+reads the entries that changed one of the fields when the database has native JSON support, and scans the history of the
+model otherwise (and in a legacy audit table not upgraded yet).
 `getFieldHistory()` returns a `Query` with a `ChangedFieldFilter`, which needs native JSON support.
 
 ## 🧱 Read scope
@@ -246,6 +247,10 @@ $configuration->setReadScope(static function (Query $query, string $entity) use 
     $query->addFilter(new JsonFilter('extra_data', 'tenant', $tenant->id));
 });
 ```
+
+The filters of the scope are kept apart (`Query::constrain()`): they are ANDed with the other filters of the query, even
+a `SimpleFilter` on the same column (which would otherwise be merged into one `IN` clause), and
+`resetQueryPart('filters')` keeps them. `getFilters()` does not list them.
 
 ## 🔍 Filtering Examples
 
