@@ -12,6 +12,7 @@ use DH\Auditor\Provider\Eloquent\Auditing\Transaction\TransactionProcessor;
 use DH\Auditor\Provider\Eloquent\Persistence\Schema\SchemaManager;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Author;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Post;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Tag;
 use DH\Auditor\Provider\Eloquent\Tests\Traits\Schema\BlogSchemaSetupTrait;
 use DH\Auditor\User\User;
 use Illuminate\Database\Capsule\Manager;
