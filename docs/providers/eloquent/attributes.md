@@ -42,9 +42,11 @@ class Post extends Model
 
 ### Parameters
 
-| Parameter  | Type   | Default | Description                        |
-|------------|--------|---------|------------------------------------|
-| `enabled`  | `bool` | `true`  | Whether auditing is enabled        |
+| Parameter    | Type      | Default | Description                                                                         |
+|--------------|-----------|---------|-------------------------------------------------------------------------------------|
+| `enabled`    | `bool`    | `true`  | Whether auditing is enabled                                                         |
+| `maxAge`     | `?string` | `null`  | Retention: entries older than this ISO 8601 duration are deleted by `RetentionPruner` |
+| `maxEntries` | `?int`    | `null`  | Retention: only the N most recent entries are kept by `RetentionPruner`             |
 
 ### Examples
 
@@ -61,6 +63,21 @@ class Post extends Model {}
 #[Auditable(enabled: false)]
 class DraftPost extends Model {}
 ```
+
+```php
+// Keep 7 years of history, whatever the default cutoff of the cleanup
+#[Auditable(maxAge: 'P7Y')]
+class Payment extends Model {}
+
+// Keep the 10,000 most recent entries (on top of the default cutoff)
+#[Auditable(maxEntries: 10_000)]
+class Session extends Model {}
+```
+
+`maxAge` must be an ISO 8601 duration greater than zero and `maxEntries` a positive integer. Both default to `null` (no
+policy). A policy given in the configuration (`max_age` / `max_entries` model options) overrides the attribute value
+key by key, and an explicit `null` disables it. See [Retention](schema.md#-retention-snapshots-and-export) for how
+policies are applied.
 
 A model disabled by default still gets an audit table, so that auditing can be enabled for it at runtime. If you
 never do that, the [`skip_disabled_entities`](configuration.md#-skipping-disabled-entities) option leaves it without
