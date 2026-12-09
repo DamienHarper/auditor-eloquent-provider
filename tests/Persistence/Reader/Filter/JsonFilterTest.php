@@ -100,6 +100,14 @@ final class JsonFilterTest extends TestCase
         yield 'infinite number' => ['extra_data', 'level', INF];
     }
 
+    public function testAnArrayNeedsIn(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('Use IN or NOT IN instead.');
+
+        new JsonFilter('extra_data', 'department', ['IT'], 'LIKE');
+    }
+
     public function testOperatorsAreCaseAndSpaceInsensitive(): void
     {
         $this->createAuthors();
