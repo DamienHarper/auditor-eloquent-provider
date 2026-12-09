@@ -32,6 +32,7 @@ final class JsonFilterTest extends TestCase
         'it' => ['department' => 'IT', 'level' => 3, 'admin' => true, 'user' => ['role' => 'admin'], 'ratio' => 1.5, 'path' => 'a/b', 'name' => 'Émile', 'note' => null, 'tags' => ['a', 'b'], 'codes' => ['7' => 'x'], 'clé/1' => 'v'],
         'sales' => ['department' => 'Sales', 'level' => '3', 'admin' => false, 'user' => ['role' => 'user'], 'note' => 'x'],
         'percent' => ['department' => 'I%'],
+        'thirty' => ['level' => 30],
         'none' => null,
     ];
 
@@ -78,6 +79,10 @@ final class JsonFilterTest extends TestCase
         yield 'double quote in a key' => ['extra_data', 'de"pt', 'IT'];
 
         yield 'backslash in a key' => ['extra_data', 'de\pt', 'IT'];
+
+        yield 'bracket in a key' => ['extra_data', 'tags[0]', 'a'];
+
+        yield 'closing bracket in a key' => ['extra_data', 'tags]', 'a'];
 
         yield 'unknown operator' => ['extra_data', 'department', 'IT', 'BETWEEN'];
 
@@ -138,6 +143,8 @@ final class JsonFilterTest extends TestCase
 
         yield '= number matches the number and the string' => [new JsonFilter('extra_data', 'level', 3), ['it', 'sales']];
 
+        yield '!= number' => [new JsonFilter('extra_data', 'level', 3, '!='), ['thirty']];
+
         yield '= numeric string matches the number and the string' => [new JsonFilter('extra_data', 'level', '3'), ['it', 'sales']];
 
         yield '= float' => [new JsonFilter('extra_data', 'ratio', 1.5), ['it']];
@@ -189,7 +196,7 @@ final class JsonFilterTest extends TestCase
 
         yield 'NOT IN' => [new JsonFilter('extra_data', 'department', ['IT'], 'NOT IN'), ['percent', 'sales']];
 
-        yield 'IS NULL: JSON null, missing key, null column' => [new JsonFilter('extra_data', 'note', operator: 'IS NULL'), ['it', 'none', 'percent']];
+        yield 'IS NULL: JSON null, missing key, null column' => [new JsonFilter('extra_data', 'note', operator: 'IS NULL'), ['it', 'none', 'percent', 'thirty']];
 
         yield 'IS NOT NULL' => [new JsonFilter('extra_data', 'note', operator: 'IS NOT NULL'), ['sales']];
 
@@ -306,7 +313,11 @@ final class JsonFilterTest extends TestCase
 
         yield '= wildcard taken literally' => [new JsonFilter('extra_data', 'department', 'I%'), ['percent']];
 
-        yield '= number, typed' => [new JsonFilter('extra_data', 'level', 3), ['it']];
+        yield '= number, typed, not a longer number' => [new JsonFilter('extra_data', 'level', 3), ['it']];
+
+        yield '!= number, typed, not a longer number' => [new JsonFilter('extra_data', 'level', 3, '!='), ['sales', 'thirty']];
+
+        yield 'IN with a number' => [new JsonFilter('extra_data', 'level', [30, 'x'], 'IN'), ['thirty']];
 
         yield '= true' => [new JsonFilter('extra_data', 'admin', true), ['it']];
 
@@ -342,11 +353,29 @@ final class JsonFilterTest extends TestCase
 
         yield 'NOT IN' => [new JsonFilter('extra_data', 'department', ['IT', 'I%'], 'NOT IN'), ['sales']];
 
-        yield 'IS NULL' => [new JsonFilter('extra_data', 'note', operator: 'IS NULL'), ['it', 'none', 'percent']];
+        yield 'IS NULL' => [new JsonFilter('extra_data', 'note', operator: 'IS NULL'), ['it', 'none', 'percent', 'thirty']];
 
         yield 'IS NOT NULL' => [new JsonFilter('extra_data', 'note', operator: 'IS NOT NULL'), ['sales']];
 
         yield 'IS NOT NULL of a nested key, by its last key' => [new JsonFilter('extra_data', 'user.role', operator: 'IS NOT NULL'), ['it', 'sales']];
+    }
+
+    public function testTheFallbackEscapesTheBracketsOfSqlServer(): void
+    {
+        $unsupported = $this->createStub(Connection::class);
+        $unsupported->method('getDriverName')->willReturn('sqlsrv');
+        $query = new Query('authors_audit', $unsupported, 'UTC');
+
+        $this->assertSame('%"code":"a![1]"%', new JsonFilter('extra_data', 'code', 'a[1]', '!=')->getSQLForQuery($query)['params']['json_like_0']);
+        $this->assertSame('%"code":"a![%"%', new JsonFilter('extra_data', 'code', 'a[%', 'LIKE')->getSQLForQuery($query)['params']['json_like']);
+
+        // only there: other databases (Oracle) refuse the escape character before a character that is not special
+        $other = $this->createStub(Connection::class);
+        $other->method('getDriverName')->willReturn('oracle');
+        $query = new Query('authors_audit', $other, 'UTC');
+
+        $this->assertSame('%"code":"a[1]"%', new JsonFilter('extra_data', 'code', 'a[1]', '!=')->getSQLForQuery($query)['params']['json_like_0']);
+        $this->assertSame('%"code":"a[%"%', new JsonFilter('extra_data', 'code', 'a[%', 'LIKE')->getSQLForQuery($query)['params']['json_like']);
     }
 
     public function testStrictModeRefusesTheFallback(): void
