@@ -366,11 +366,12 @@ $configuration = new Configuration([
 
 **Why is it off by default?** Only because of the `id`: a `LifecycleEvent` listener, or another storage provider, that
 reads `$payload['id']` gets no `id` from a buffered entry (see below). If nothing in your application reads it, a
-positive `batch_size` changes nothing else: the entries are written in the same database transaction, and a failure
-still fails the commit.
+positive `batch_size` changes little else: the entries are still written in the same database transaction, and a
+failure still fails the commit. The only other difference shows with several storage providers (see "Failures fail
+the commit" below).
 
 - **When**: the buffered audit entries are written right before the `COMMIT` of the outermost transaction, or as soon
-  as `batch_size` entries are buffered. In auto-commit mode (a change made outside of a transaction), the entries of
+  as `batch_size` rows are buffered (the rows of the audit root index count too, see below). In auto-commit mode (a change made outside of a transaction), the entries of
   the change are written right after it, as without the option. Values between `100` and `1000` are a good start:
   the larger the value, the fewer statements, but the more memory the buffer holds for a large transaction.
 - **Per-statement limit**: whatever `batch_size`, a single statement holds at most 99 rows on SQLite (bound parameter
@@ -382,10 +383,16 @@ still fails the commit.
   is not written yet when it is persisted. With `batch_size: 0`, the provider adds the `id` of the inserted row to the
   payload once the entry is written.
 - **Failures fail the commit**: if an audit entry cannot be buffered or the buffered entries cannot be written, the
-  commit fails with the first of these failures and the transaction is rolled back, so that no change is committed
-  without its audit entries (as with `batch_size: 0`).
+  commit fails with the first of these failures (the database exception itself, not a `ProviderException`) and the
+  transaction is rolled back, so that no change of an explicit transaction is committed without its audit entries.
+  Unlike `batch_size: 0`, this holds even when another storage provider persisted the entries: the auditor only
+  ignores the failure of a storage provider while the entry is persisted, and the buffered entries are written later.
+  Two cases are not covered, with or without the option: in auto-commit mode the change is already committed when
+  its audit entries fail to be written, and when the audit entries are stored on another connection than the audited
+  changes, the statements written by an early flush are committed on their own.
 - **Outside of a commit**: `EloquentProvider::persist()` called directly still writes the audit entry immediately.
-- The rows of the audit root index (see [`#[AuditRoot]`](attributes.md#-auditroot)) are buffered with the entries.
+- The rows of the audit root index (see [`#[AuditRoot]`](attributes.md#-auditroot)) are buffered with the entries, and
+  count in `batch_size`: an entry with two roots is three rows.
 
 ## 🗜️ Compression
 
@@ -412,7 +419,8 @@ has to be decompressed, reads that hit the disk get faster.
 
 New audit tables are created with compressed columns. `SchemaManager::updateAuditSchema()` converts existing audit
 tables: altering the columns rewrites the table and compresses the existing entries. Disabling the option and running
-`updateAuditSchema()` again converts the columns back, without losing data. MariaDB is detected from the server
+`updateAuditSchema()` again converts the columns back, without losing data: the option owns the `COMPRESSED`
+attribute of these columns, so a column compressed by hand is converted back too when the option is off. MariaDB is detected from the server
 version, so a `mysql` connection to a MariaDB server counts.
 
 ## 🗄️ Storage Mapper
