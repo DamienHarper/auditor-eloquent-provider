@@ -77,6 +77,13 @@ final class Query
     /** @var array<string, FilterInterface[]> */
     private array $filters = [];
 
+    /**
+     * Groups of filters added through constrain(), each ANDed with the filters of the query.
+     *
+     * @var list<array<string, FilterInterface[]>>
+     */
+    private array $constraints = [];
+
     /** @var array<string, string> */
     private array $orderBy = [];
 
@@ -299,6 +306,28 @@ final class Query
         return $this;
     }
 
+    /**
+     * Runs a callable that adds filters to the query, and keeps the filters it adds apart: they restrict what the query
+     * reads whatever its other filters (a SimpleFilter on a column the query already filters is ANDed with them, not
+     * merged into one IN clause), and resetQueryPart('filters') keeps them. The reader applies the read scope this way.
+     *
+     * @param callable(self): void $constraint
+     */
+    public function constrain(callable $constraint): self
+    {
+        $filters = $this->filters;
+        $this->filters = array_fill_keys($this->getSupportedFilters(), []);
+
+        try {
+            $constraint($this);
+            $this->constraints[] = $this->filters;
+        } finally {
+            $this->filters = $filters;
+        }
+
+        return $this;
+    }
+
     public function addOrderBy(string $field, string $direction = 'DESC'): self
     {
         $this->checkFilter($field);
@@ -362,6 +391,14 @@ final class Query
     }
 
     /**
+     * Whether the audit table has a column (for instance a legacy column kept by SchemaManager::updateAuditTable()).
+     */
+    public function hasColumn(string $column): bool
+    {
+        return \in_array($column, $this->columns(), true);
+    }
+
+    /**
      * Column of the transaction ids of the audit table (Query::TRANSACTION_ID), or Query::LEGACY_TRANSACTION_HASH in a
      * legacy table not upgraded yet: the filter to read the entries of transactions.
      */
@@ -401,14 +438,16 @@ final class Query
             ->addOrderBy(self::ID, 'DESC')
             ->limit($limit)
         ;
-        $entries = (clone $query)->addFilter(new SimpleFilter($this->getTransactionColumn(), $transactionIds))->execute();
+        $column = $this->getTransactionColumn();
+        $entries = (clone $query)->constrain(static fn (self $query): self => $query->addFilter(new SimpleFilter($column, $transactionIds)))->execute();
         if (!$this->isBeingUpgraded()) {
             return $entries;
         }
 
         $legacy = (clone $query)
-            ->addFilter(new SimpleFilter(self::LEGACY_TRANSACTION_HASH, $transactionIds))
-            ->addFilter(new NullFilter(self::TRANSACTION_ID))
+            ->constrain(static fn (self $query): self => $query
+                ->addFilter(new SimpleFilter(self::LEGACY_TRANSACTION_HASH, $transactionIds))
+                ->addFilter(new NullFilter(self::TRANSACTION_ID)))
             ->execute()
         ;
         $entries = [...$entries, ...$legacy];
@@ -452,6 +491,8 @@ final class Query
     }
 
     /**
+     * Filters of the query, without those added through constrain().
+     *
      * @return array<string, FilterInterface[]>
      */
     public function getFilters(): array
@@ -495,7 +536,19 @@ final class Query
 
     private function buildWhere(Builder $builder): Builder
     {
-        foreach ($this->filters as $rawFilters) {
+        foreach ([$this->filters, ...$this->constraints] as $group) {
+            $this->applyFilters($builder, $group);
+        }
+
+        return $builder;
+    }
+
+    /**
+     * @param array<string, FilterInterface[]> $group
+     */
+    private function applyFilters(Builder $builder, array $group): void
+    {
+        foreach ($group as $rawFilters) {
             if ([] === $rawFilters) {
                 continue;
             }
@@ -519,8 +572,6 @@ final class Query
                 }
             }
         }
-
-        return $builder;
     }
 
     /**

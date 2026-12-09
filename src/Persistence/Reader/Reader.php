@@ -110,7 +110,9 @@ final class Reader
 
         $scope = $configuration->getReadScope();
         if (null !== $scope) {
-            $scope($query, $entity);
+            $query->constrain(static function (Query $query) use ($scope, $entity): void {
+                $scope($query, $entity);
+            });
         }
 
         return $query;
@@ -136,9 +138,11 @@ final class Reader
         }
 
         $last = array_fill_keys($fields, null);
+        $changed = new ChangedFieldFilter($fields); // checks the field names whatever the database
         $query = $this->createQuery($entity, ['object_id' => (string) $id, 'page' => null, 'page_size' => null] + $options);
-        if (JsonPlatformHelper::isJsonSearchSupported($query->getConnection())) {
-            $query->addFilter(new ChangedFieldFilter($fields));
+        // a legacy table not upgraded yet has no schema_version, which the filter reads: its entries are scanned
+        if ($query->hasColumn('schema_version') && JsonPlatformHelper::isJsonSearchSupported($query->getConnection())) {
+            $query->addFilter($changed);
         }
 
         $extractor = new ChangeExtractor([$entity => $fields]);
@@ -157,7 +161,7 @@ final class Reader
         }
 
         // fields never changed: their value comes from the creation of the model
-        $created = $this->createQuery($entity, ['object_id' => (string) $id, 'type' => TransactionType::Insert->value, 'page' => 1, 'page_size' => 1]);
+        $created = $this->createQuery($entity, ['object_id' => (string) $id, 'type' => TransactionType::Insert->value, 'page' => 1, 'page_size' => 1] + $options);
         foreach ($created->iterate() as $row) {
             foreach ($extractor->extract($this->entry($row, $created, $entity)) as $change) {
                 if (\in_array($change->kind, [ChangeKind::Created, ChangeKind::Snapshot], true)) {

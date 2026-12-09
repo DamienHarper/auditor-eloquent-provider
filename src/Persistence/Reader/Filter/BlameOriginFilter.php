@@ -13,10 +13,13 @@ use DH\Auditor\Provider\Eloquent\Persistence\Reader\Query;
  * Keeps the entries made from some origins (see BlameOrigin): a web request of an authenticated user, a console
  * command, a message handler or anything else.
  *
- * Reads the blame JSON column of schema v2 tables: it needs native JSON support.
+ * Reads the blame JSON column (it needs native JSON support), and the firewall column of the entries written before
+ * schema v2 in an upgraded legacy table.
  */
 final readonly class BlameOriginFilter implements QueryAwareFilterInterface
 {
+    private const string LEGACY_FIREWALL = 'blame_user_firewall';
+
     /**
      * @var list<BlameOrigin>
      */
@@ -68,6 +71,12 @@ final readonly class BlameOriginFilter implements QueryAwareFilterInterface
             // MySQL and MariaDB: JSON_UNQUOTE() turns a JSON null into the string "null"
             default => ["NULLIF(JSON_UNQUOTE(JSON_EXTRACT(blame, '$.via.type')), 'null')", "NULLIF(JSON_UNQUOTE(JSON_EXTRACT(blame, '$.user_firewall')), 'null')"],
         };
+
+        if ($query->hasColumn(self::LEGACY_FIREWALL)) {
+            // an entry written before schema v2 in an upgraded table has no blame: its firewall is in the legacy
+            // column, as Entry::fromArray() reads it
+            $firewall = \sprintf('(CASE WHEN blame IS NULL THEN %s ELSE %s END)', self::LEGACY_FIREWALL, $firewall);
+        }
 
         $console = BlameOrigin::CONSOLE_CONTEXT;
         $messenger = BlameOrigin::MESSENGER_CONTEXT;

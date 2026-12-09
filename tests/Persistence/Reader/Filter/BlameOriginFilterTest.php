@@ -13,6 +13,7 @@ use DH\Auditor\Provider\Eloquent\Persistence\Reader\Query;
 use DH\Auditor\Provider\Eloquent\Persistence\Reader\Reader;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Author;
 use DH\Auditor\Provider\Eloquent\Tests\Traits\Schema\BlogSchemaSetupTrait;
+use Illuminate\Database\Capsule\Manager;
 use PHPUnit\Framework\Attributes\Small;
 use PHPUnit\Framework\TestCase;
 
@@ -80,6 +81,34 @@ final class BlameOriginFilterTest extends TestCase
                 $this->ids($reader->createQuery(Author::class, ['blame_origin' => $origins, 'page_size' => null])->execute()),
                 implode(', ', array_map(static fn (BlameOrigin $origin): string => $origin->value, $origins)),
             );
+        }
+    }
+
+    /**
+     * In an upgraded legacy table, an entry written before schema v2 has no blame: its firewall is in the legacy column.
+     */
+    public function testLegacyEntriesOfAnUpgradedTable(): void
+    {
+        $reader = new Reader($this->provider);
+        $table = $reader->createQuery(Author::class)->getTable();
+        Manager::connection()->statement(\sprintf('ALTER TABLE %s ADD blame_user_firewall VARCHAR(100) NULL', $table));
+        foreach (['main', null, ''] as $firewall) {
+            Manager::table($table)->insert([
+                'schema_version' => 1,
+                'type' => 'update',
+                'object_id' => '1',
+                'diffs' => '{}',
+                'blame_user_firewall' => $firewall,
+                'created_at' => '2030-01-01 00:00:00',
+            ]);
+        }
+
+        $entries = $reader->createQuery(Author::class, ['page_size' => null])->execute();
+        foreach ([BlameOrigin::Http, BlameOrigin::System] as $origin) {
+            $expected = array_values(array_filter($entries, static fn (Entry $entry): bool => $origin === BlameOrigin::fromEntry($entry)));
+            $legacy = array_filter($expected, static fn (Entry $entry): bool => 1 === $entry->schemaVersion);
+            $this->assertCount(BlameOrigin::Http === $origin ? 1 : 2, $legacy, $origin->value);
+            $this->assertSame($this->ids($expected), $this->ids($reader->createQuery(Author::class, ['blame_origin' => $origin, 'page_size' => null])->execute()), $origin->value);
         }
     }
 

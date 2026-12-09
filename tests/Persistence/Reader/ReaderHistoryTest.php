@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace DH\Auditor\Provider\Eloquent\Tests\Persistence\Reader;
 
+use DH\Auditor\Exception\InvalidArgumentException;
 use DH\Auditor\History\BlameOrigin;
 use DH\Auditor\History\ChangeKind;
 use DH\Auditor\Model\Entry;
@@ -16,6 +17,8 @@ use DH\Auditor\Provider\Eloquent\Persistence\Reader\Reader;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Comment;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Post;
 use DH\Auditor\Provider\Eloquent\Tests\Traits\Schema\BlogSchemaSetupTrait;
+use Illuminate\Database\Capsule\Manager;
+use Illuminate\Database\Schema\Blueprint;
 use PHPUnit\Framework\Attributes\Small;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\OptionsResolver\Exception\InvalidOptionsException;
@@ -57,6 +60,37 @@ final class ReaderHistoryTest extends TestCase
 
         $this->assertSame(ChangeKind::Created, $changes['title']?->kind);
         $this->assertSame('Hi', $changes['title']->getValue('title'));
+    }
+
+    public function testTheCreationOfAFieldNeverChangedTakesTheOptionsToo(): void
+    {
+        $this->createPost();
+
+        $changes = $this->reader()->getLastChanges(Post::class, $this->post->id, ['title', 'body'], ['blame_origin' => 'console']);
+
+        $this->assertSame(['title' => null, 'body' => null], $changes, 'The post was created in a web request.');
+    }
+
+    public function testLastChangesCheckTheFieldNamesWhateverTheTable(): void
+    {
+        $this->createPost();
+        $table = $this->reader()->createQuery(Post::class)->getTable();
+        Manager::schema()->table($table, static function (Blueprint $table): void {
+            $table->dropColumn('schema_version');
+        });
+
+        Manager::table($table)->insert([
+            'type' => 'update',
+            'object_id' => (string) $this->post->id,
+            'diffs' => json_encode(['title' => ['old' => 'Hello world', 'new' => 'Legacy']], JSON_THROW_ON_ERROR),
+            'created_at' => '2030-01-01 00:00:00',
+        ]);
+
+        $changes = $this->reader()->getLastChanges(Post::class, $this->post->id, ['title']);
+        $this->assertSame('Legacy', $changes['title']?->getValue('title'), 'A legacy table not upgraded yet is scanned.');
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->reader()->getLastChanges(Post::class, $this->post->id, ['e-mail']);
     }
 
     public function testFieldHistory(): void
@@ -118,6 +152,27 @@ final class ReaderHistoryTest extends TestCase
 
         $this->assertArrayHasKey(Post::class, $seen);
         $this->assertArrayHasKey(Comment::class, $seen);
+    }
+
+    public function testTheReadScopeOnlyRestricts(): void
+    {
+        $this->createPost();
+        $other = Post::create(['title' => 'Other', 'body' => 'Body']);
+        $this->configuration()->setReadScope(function (Query $query): void {
+            $query->addFilter(new SimpleFilter(Query::OBJECT_ID, (string) $this->post->id));
+        });
+        $reader = $this->reader();
+
+        $this->assertSame([], $reader->createQuery(Post::class, ['object_id' => (string) $other->id])->execute(), 'A filter on the column of the scope does not widen it.');
+        $this->assertSame([], $reader->createQuery(Post::class, ['object_id' => (string) $other->id])->resetQueryPart('filters')->addFilter(new SimpleFilter(Query::OBJECT_ID, (string) $other->id))->execute(), 'Resetting the filters keeps the scope.');
+        $this->assertSame([(string) $this->post->id], array_values(array_unique(array_map(static fn (Entry $entry): string => $entry->objectId, $reader->createQuery(Post::class, ['page_size' => null])->resetQueryPart('filters')->execute()))));
+        $this->assertSame([], $reader->createQuery(Post::class)->getFilters()[Query::OBJECT_ID], 'The filters of the scope are kept apart.');
+
+        $transactionIds = array_map(static fn (Entry $entry): ?string => $entry->transactionId, $reader->createQuery(Post::class, ['page_size' => null])->execute());
+        $this->assertCount(3, $transactionIds);
+        $first = $reader->createQuery(Post::class, ['transaction_id' => $transactionIds[0]]);
+        $this->assertSame([], $first->transactionEntries([$transactionIds[1]]), 'The entries of transactions keep the filter of the query on the transaction column.');
+        $this->assertCount(1, $first->transactionEntries([$transactionIds[0], $transactionIds[1]]));
     }
 
     public function testTheReadScopeOption(): void
