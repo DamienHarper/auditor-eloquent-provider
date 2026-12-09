@@ -176,6 +176,22 @@ final class ReaderHistoryTest extends TestCase
         $this->assertCount(1, $first->transactionEntries([$transactionIds[0], $transactionIds[1]]));
     }
 
+    public function testAReadScopeThatResetsTheFiltersIsKept(): void
+    {
+        $this->createPost();
+        $other = Post::create(['title' => 'Other', 'body' => 'Body']);
+        // the filters the scope drops are freed: the one it adds may take the object id of one of them
+        $this->configuration()->setReadScope(function (Query $query): void {
+            $query->resetQueryPart('filters');
+            $query->addFilter(new SimpleFilter(Query::OBJECT_ID, (string) $this->post->id));
+        });
+
+        $query = $this->reader()->createQuery(Post::class, ['type' => 'insert', 'object_id' => (string) $other->id]);
+
+        $this->assertSame([], array_filter($query->getFilters()), 'The filters of the scope are not filters of the query.');
+        $this->assertSame([(string) $this->post->id], array_values(array_unique(array_map(static fn (Entry $entry): string => $entry->objectId, $query->resetQueryPart('filters')->execute()))));
+    }
+
     public function testTheReadScopeSeesTheFiltersOfTheQuery(): void
     {
         $this->createPost();

@@ -25,7 +25,7 @@ final class DateRangeFilterTest extends TestCase
         $this->assertStringContainsString('>=', $sql['sql']);
         $this->assertStringContainsString('<=', $sql['sql']);
         $this->assertSame('2020-01-01 00:00:00', $sql['params']['min_created_at']);
-        $this->assertSame('2020-12-31 23:59:59', $sql['params']['max_created_at']);
+        $this->assertSame('2020-12-31 23:59:59.000000', $sql['params']['max_created_at']);
     }
 
     public function testMinBoundOnly(): void
@@ -63,5 +63,13 @@ final class DateRangeFilterTest extends TestCase
         $filter = new DateRangeFilter(Query::CREATED_AT, $min, $max);
         $this->assertSame($min, $filter->getMinValue());
         $this->assertSame($max, $filter->getMaxValue());
+    }
+
+    public function testBoundsKeepTheirMicroseconds(): void
+    {
+        $filter = new DateRangeFilter(Query::CREATED_AT, new \DateTimeImmutable('2026-12-31 00:00:00'), new \DateTimeImmutable('2026-12-31 23:59:59.999999'));
+
+        $this->assertSame(['min_created_at' => '2026-12-31 00:00:00', 'max_created_at' => '2026-12-31 23:59:59.999999'], $filter->getSQL()['params']);
+        $this->assertSame('2026-12-31 00:00:00.250000', new DateRangeFilter(Query::CREATED_AT, new \DateTimeImmutable('2026-12-31 00:00:00.25'))->getSQL()['params']['min_created_at']);
     }
 }
