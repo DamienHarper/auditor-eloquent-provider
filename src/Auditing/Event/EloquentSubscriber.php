@@ -329,10 +329,19 @@ final class EloquentSubscriber implements ResetInterface
      */
     public function onTransactionBeginning(TransactionBeginning $event): void
     {
+        $connection = $event->connection;
         $connectionName = $event->connectionName;
-        $this->savepoints[$connectionName][$event->connection->transactionLevel()] = isset($this->transactions[$connectionName])
+        $level = $connection->transactionLevel();
+        $this->savepoints[$connectionName][$level] = isset($this->transactions[$connectionName])
             ? $this->transactions[$connectionName]->savepoint()
             : null;
+
+        // Inside a test transaction, no TransactionCommitting is fired when a transaction of the application commits:
+        // its changes are written by an after-commit callback, registered first on each transaction that begins so
+        // that it runs before the callbacks of the application (those of the deepest transactions run first).
+        if (1 < $level && $this->isInTestTransaction($connection)) {
+            $connection->afterCommit(fn () => $this->flushTestTransaction($connection));
+        }
     }
 
     /**
@@ -369,22 +378,15 @@ final class EloquentSubscriber implements ResetInterface
     /**
      * The commit of a nested transaction (a savepoint release) writes nothing: its savepoint is forgotten.
      *
-     * Inside a test transaction (see baseLevel()), the outermost transaction of the application is a savepoint that
-     * fires no TransactionCommitting: its changes are processed once it is released. A failure to write them is
-     * thrown, but the savepoint is already released.
+     * Inside a test transaction, the changes of a transaction of the application not written by its after-commit
+     * callback yet are written once it commits: the transaction manager runs the callbacks right away when it counts
+     * the transaction among the test transactions (after a test transaction of another connection was rolled back).
      */
     public function onTransactionCommitted(TransactionCommitted $event): void
     {
-        $connection = $event->connection;
-        $connectionName = $event->connectionName;
-        $level = $connection->transactionLevel();
-        $this->forgetSavepointsAbove($connectionName, $level);
-
-        if (isset($this->transactions[$connectionName]) && $level === $this->baseLevel($connection)) {
-            $transaction = $this->transactions[$connectionName];
-            unset($this->transactions[$connectionName]);
-            $this->process($transaction);
-        }
+        $this->forgetSavepointsAbove($event->connectionName, $event->connection->transactionLevel());
+        // inside a test transaction, when the transaction manager ran the after-commit callback right away
+        $this->flushTestTransaction($event->connection);
     }
 
     /**
@@ -501,12 +503,12 @@ final class EloquentSubscriber implements ResetInterface
     }
 
     /**
-     * The transaction level at which the changes of a connection are committed as far as the application can tell: 0,
-     * or the level of the test transaction that wraps the connection (Laravel's RefreshDatabase and
-     * DatabaseTransactions traits). That transaction is begun without events and never committed; its transaction
-     * manager leaves it out of the transactions that after-commit callbacks wait for, and so does the subscriber.
+     * Whether the connection runs inside a test transaction (Laravel's RefreshDatabase and DatabaseTransactions
+     * traits): a transaction of level 1, begun without events and never committed, that the transaction manager of
+     * the connection leaves out of the transactions after-commit callbacks wait for. The subscriber treats it like the
+     * database itself, as Laravel does for these callbacks.
      */
-    private function baseLevel(Connection $connection): int
+    private function isInTestTransaction(Connection $connection): bool
     {
         $manager = (self::$transactionsManager ??= \Closure::bind(
             static fn (Connection $connection): ?DatabaseTransactionsManager => $connection->transactionsManager,
@@ -514,26 +516,53 @@ final class EloquentSubscriber implements ResetInterface
             Connection::class,
         ))($connection);
         if (!$manager instanceof DatabaseTransactionsManager) {
-            return 0;
+            return false;
         }
 
-        $pending = $manager->getPendingTransactions();
-        $skipped = $pending->count() - $manager->callbackApplicableTransactions()->count();
+        $applicable = $manager->callbackApplicableTransactions()->all();
         $name = $connection->getName();
-        foreach ($pending->take(max(0, $skipped)) as $record) {
-            if ($record instanceof DatabaseTransactionRecord && $record->connection === $name) {
-                return $record->level;
+        foreach ($manager->getPendingTransactions() as $record) {
+            if ($record instanceof DatabaseTransactionRecord && $record->connection === $name && 1 === $record->level && !\in_array($record, $applicable, true)) {
+                return true;
             }
         }
 
-        return 0;
+        return false;
+    }
+
+    /**
+     * Writes the changes of a transaction of the application once it has committed inside a test transaction. When
+     * writing them fails, the changes are rolled back to the savepoint of that transaction, which Laravel does not
+     * release, and the exception is thrown: as outside a test, neither the changes nor their audit entries are kept.
+     */
+    private function flushTestTransaction(Connection $connection): void
+    {
+        $connectionName = $connection->getName();
+        if (1 !== $connection->transactionLevel() || !isset($this->transactions[$connectionName]) || !$this->isInTestTransaction($connection)) {
+            return;
+        }
+
+        $transaction = $this->transactions[$connectionName];
+        unset($this->transactions[$connectionName]);
+
+        try {
+            $this->process($transaction);
+        } catch (\Throwable $throwable) {
+            try {
+                $connection->getPdo()->exec($connection->getQueryGrammar()->compileSavepointRollBack('trans2'));
+            } catch (\Throwable) {
+                // the exception of the audit is the one to report
+            }
+
+            throw $throwable;
+        }
     }
 
     private function maybeFlush(Connection $connection): void
     {
         // If not inside an explicit transaction of the application, flush immediately (auto-commit mode)
         $level = $connection->transactionLevel();
-        if (0 === $level || $level <= $this->baseLevel($connection)) {
+        if (0 === $level || (1 === $level && $this->isInTestTransaction($connection))) {
             $connectionName = $connection->getName();
             if (isset($this->transactions[$connectionName])) {
                 $transaction = $this->transactions[$connectionName];
