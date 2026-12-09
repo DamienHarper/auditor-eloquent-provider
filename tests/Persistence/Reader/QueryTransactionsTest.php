@@ -194,6 +194,7 @@ final class QueryTransactionsTest extends TestCase
         $older = $expected[2][0];
         $connection->statement(\sprintf('UPDATE %s SET transaction_id = transaction_hash, transaction_hash = NULL WHERE transaction_hash = ?', $query->getTable()), [$older]);
         $connection->statement(\sprintf('UPDATE %s SET transaction_hash = transaction_id, transaction_id = NULL WHERE transaction_id = ?', $query->getTable()), [$converted]);
+
         $entries = $query->transactionEntries([$older, $converted]);
         $this->assertSame([$converted, $older], array_values(array_unique(array_map(static fn (Entry $entry): ?string => $entry->transactionId, $entries))));
         $this->assertSame($this->sortedByRecency($entries), $entries);
@@ -206,11 +207,11 @@ final class QueryTransactionsTest extends TestCase
     public function testWhichPagesWalkTheEntries(): void
     {
         $query = $this->query(Post::class);
-        $this->assertFalse($this->groupsTheTable(static fn () => $query->transactions(2)), 'A first page walks the entries.');
+        $this->assertFalse($this->groupsTheTable(static fn (): array => $query->transactions(2)), 'A first page walks the entries.');
 
         $query->getConnection()->statement(\sprintf('ALTER TABLE %s ADD transaction_hash VARCHAR(40) NULL', $query->getTable()));
         $upgraded = $this->query(Post::class);
-        $this->assertTrue($this->groupsTheTable(static fn () => $upgraded->transactions(2)), 'A table that keeps its transaction_hash column is grouped.');
+        $this->assertTrue($this->groupsTheTable(static fn (): array => $upgraded->transactions(2)), 'A table that keeps its transaction_hash column is grouped.');
     }
 
     public function testDeepPagesAndLargeTransactionsGroupTheTable(): void
@@ -222,16 +223,17 @@ final class QueryTransactionsTest extends TestCase
         $connection = $query->getConnection();
         $connection->flushQueryLog();
         $connection->enableQueryLog();
+
         $query->transactions(20, 9_970);
         $walks = array_filter($connection->getQueryLog(), static fn (array $log): bool => str_contains(mb_strtolower($log['query']), 'as tx, created_at'));
         $connection->disableQueryLog();
         $this->assertLessThanOrEqual(6, \count($walks), 'The batches of the walk grow.');
 
-        $this->assertTrue($this->groupsTheTable(static fn () => $query->transactions(20, 9_995)), 'A deep page groups the table.');
+        $this->assertTrue($this->groupsTheTable(static fn (): array => $query->transactions(20, 9_995)), 'A deep page groups the table.');
 
         $large = $this->query(Comment::class);
         $this->addTransactions($large, 3_600, '2099-01-01 00:00:00', mb_str_pad('LARGE', 26, '0'));
-        $this->assertTrue($this->groupsTheTable(static fn () => $large->transactions(20)), 'A page of very large transactions groups the table.');
+        $this->assertTrue($this->groupsTheTable(static fn (): array => $large->transactions(20)), 'A page of very large transactions groups the table.');
     }
 
     public function testTheDateOfATransactionAcrossConnectionsIsItsMostRecent(): void
