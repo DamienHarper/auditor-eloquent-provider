@@ -163,8 +163,9 @@ reads an element of an array on PostgreSQL only (counted from the end when negat
 > [!NOTE]
 > Native JSON support is needed: MySQL 5.7, MariaDB 10.2.3, PostgreSQL 9.4 or SQLite 3.38. Otherwise the filter falls
 > back to `LIKE` patterns on the raw JSON text, without a PHP warning (Laravel would turn it into an exception): they
-> look for the last key of the path anywhere in the document, compare typed values (`3` no longer matches `"3"`), and
-> `LIKE` only matches string values. Pass `strict: true` to throw an `InvalidArgumentException` instead.
+> look for the last key of the path anywhere in the document (a `null` under the same key elsewhere leaves the row out
+> of `!=`, `NOT IN` and `NOT LIKE`), compare typed values (`3` no longer matches `"3"`), and `LIKE` only matches
+> string values. Pass `strict: true` to throw an `InvalidArgumentException` instead.
 
 ## ❌ NullFilter
 
