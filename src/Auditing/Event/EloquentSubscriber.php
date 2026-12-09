@@ -13,6 +13,8 @@ use DH\Auditor\Provider\Eloquent\Model\Transaction;
 use DH\Auditor\Provider\Eloquent\Persistence\AuditInsertBuffer;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Database\Connection;
+use Illuminate\Database\DatabaseTransactionRecord;
+use Illuminate\Database\DatabaseTransactionsManager;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\Pivot;
 use Illuminate\Database\Events\TransactionBeginning;
@@ -53,6 +55,9 @@ final class EloquentSubscriber implements ResetInterface
     private \WeakMap $pendingSnapshots;
 
     private ?RootResolver $rootResolver = null;
+
+    /** @var null|\Closure(Connection): ?DatabaseTransactionsManager reads the transaction manager of a connection */
+    private static ?\Closure $transactionsManager = null;
 
     /**
      * State of the buffered changes when each nested transaction began, by connection and transaction level (null
@@ -363,10 +368,23 @@ final class EloquentSubscriber implements ResetInterface
 
     /**
      * The commit of a nested transaction (a savepoint release) writes nothing: its savepoint is forgotten.
+     *
+     * Inside a test transaction (see baseLevel()), the outermost transaction of the application is a savepoint that
+     * fires no TransactionCommitting: its changes are processed once it is released. A failure to write them is
+     * thrown, but the savepoint is already released.
      */
     public function onTransactionCommitted(TransactionCommitted $event): void
     {
-        $this->forgetSavepointsAbove($event->connectionName, $event->connection->transactionLevel());
+        $connection = $event->connection;
+        $connectionName = $event->connectionName;
+        $level = $connection->transactionLevel();
+        $this->forgetSavepointsAbove($connectionName, $level);
+
+        if (0 < $level && isset($this->transactions[$connectionName]) && $level === $this->baseLevel($connection)) {
+            $transaction = $this->transactions[$connectionName];
+            unset($this->transactions[$connectionName]);
+            $this->process($transaction);
+        }
     }
 
     /**
@@ -482,10 +500,40 @@ final class EloquentSubscriber implements ResetInterface
         }
     }
 
+    /**
+     * The transaction level at which the changes of a connection are committed as far as the application can tell: 0,
+     * or the level of the test transaction that wraps the connection (Laravel's RefreshDatabase and
+     * DatabaseTransactions traits). That transaction is begun without events and never committed; its transaction
+     * manager leaves it out of the transactions that after-commit callbacks wait for, and so does the subscriber.
+     */
+    private function baseLevel(Connection $connection): int
+    {
+        $manager = (self::$transactionsManager ??= \Closure::bind(
+            static fn (Connection $connection): ?DatabaseTransactionsManager => $connection->transactionsManager,
+            null,
+            Connection::class,
+        ))($connection);
+        if (!$manager instanceof DatabaseTransactionsManager) {
+            return 0;
+        }
+
+        $pending = $manager->getPendingTransactions();
+        $skipped = $pending->count() - $manager->callbackApplicableTransactions()->count();
+        $name = $connection->getName();
+        foreach ($pending->take(max(0, $skipped)) as $record) {
+            if ($record instanceof DatabaseTransactionRecord && $record->connection === $name) {
+                return $record->level;
+            }
+        }
+
+        return 0;
+    }
+
     private function maybeFlush(Connection $connection): void
     {
-        // If not inside an explicit transaction, flush immediately (auto-commit mode)
-        if (0 === $connection->transactionLevel()) {
+        // If not inside an explicit transaction of the application, flush immediately (auto-commit mode)
+        $level = $connection->transactionLevel();
+        if (0 === $level || $level <= $this->baseLevel($connection)) {
             $connectionName = $connection->getName();
             if (isset($this->transactions[$connectionName])) {
                 $transaction = $this->transactions[$connectionName];
