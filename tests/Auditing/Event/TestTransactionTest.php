@@ -159,6 +159,7 @@ final class TestTransactionTest extends TestCase
         $connection = $this->getDefaultConnection();
         $manager = new TestTransactionsManager(['other', $connection->getName()]);
         $manager->begin('other', 1);
+
         $inside = null;
 
         $written = $this->inTestTransaction(function () use ($connection, $manager, &$inside): int {
