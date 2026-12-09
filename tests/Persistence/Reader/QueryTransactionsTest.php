@@ -188,6 +188,88 @@ final class QueryTransactionsTest extends TestCase
         $entries = $query->transactionEntries([$converted, $legacy]);
         $this->assertCount($expected[0][2] + $expected[1][2], $entries);
         $this->assertSame($entries[0]->id, $query->transactionEntries([$converted, $legacy], 1)[0]->id, 'The most recent entry comes first.');
+        $this->assertCount(1, $query->transactionEntries([$converted, $legacy], 1));
+
+        // the entries of a legacy transaction more recent than a converted one come first
+        $older = $expected[2][0];
+        $connection->statement(\sprintf('UPDATE %s SET transaction_id = transaction_hash, transaction_hash = NULL WHERE transaction_hash = ?', $query->getTable()), [$older]);
+        $connection->statement(\sprintf('UPDATE %s SET transaction_hash = transaction_id, transaction_id = NULL WHERE transaction_id = ?', $query->getTable()), [$converted]);
+        $entries = $query->transactionEntries([$older, $converted]);
+        $this->assertSame([$converted, $older], array_values(array_unique(array_map(static fn (Entry $entry): ?string => $entry->transactionId, $entries))));
+        $this->assertSame($this->sortedByRecency($entries), $entries);
+    }
+
+    /**
+     * The first pages of a table walk the entries; a table that keeps its legacy transaction_hash column, deeper pages
+     * and pages of very large transactions group the table (the grouped read selects MAX(created_at)).
+     */
+    public function testWhichPagesWalkTheEntries(): void
+    {
+        $query = $this->query(Post::class);
+        $this->assertFalse($this->groupsTheTable(static fn () => $query->transactions(2)), 'A first page walks the entries.');
+
+        $query->getConnection()->statement(\sprintf('ALTER TABLE %s ADD transaction_hash VARCHAR(40) NULL', $query->getTable()));
+        $upgraded = $this->query(Post::class);
+        $this->assertTrue($this->groupsTheTable(static fn () => $upgraded->transactions(2)), 'A table that keeps its transaction_hash column is grouped.');
+    }
+
+    public function testDeepPagesAndLargeTransactionsGroupTheTable(): void
+    {
+        $query = $this->query(Post::class);
+        $this->addTransactions($query, 10_050);
+
+        // the walk reads larger and larger batches
+        $connection = $query->getConnection();
+        $connection->flushQueryLog();
+        $connection->enableQueryLog();
+        $query->transactions(20, 9_970);
+        $walks = array_filter($connection->getQueryLog(), static fn (array $log): bool => str_contains(mb_strtolower($log['query']), 'as tx, created_at'));
+        $connection->disableQueryLog();
+        $this->assertLessThanOrEqual(6, \count($walks), 'The batches of the walk grow.');
+
+        $this->assertTrue($this->groupsTheTable(static fn () => $query->transactions(20, 9_995)), 'A deep page groups the table.');
+
+        $large = $this->query(Comment::class);
+        $this->addTransactions($large, 3_600, '2099-01-01 00:00:00', mb_str_pad('LARGE', 26, '0'));
+        $this->assertTrue($this->groupsTheTable(static fn () => $large->transactions(20)), 'A page of very large transactions groups the table.');
+    }
+
+    public function testTheDateOfATransactionAcrossConnectionsIsItsMostRecent(): void
+    {
+        $posts = $this->query(Post::class);
+        $comments = $this->query(Comment::class);
+        $shared = array_values(array_intersect(
+            array_map(static fn (TransactionSummary $summary): ?string => $summary->transactionId, $posts->transactions(100)),
+            array_map(static fn (TransactionSummary $summary): ?string => $summary->transactionId, $comments->transactions(100)),
+        ));
+        $this->assertNotSame([], $shared, 'A transaction of the fixtures must write posts and comments.');
+
+        // the post entries of a transaction, on a connection of their own, dated later than its comment entries
+        $other = new ConnectionFactory(new Container())->make(['driver' => 'sqlite', 'database' => ':memory:', 'prefix' => ''], 'other');
+        $other->statement(\sprintf('CREATE TABLE %s (id INTEGER PRIMARY KEY, transaction_id VARCHAR(255) NULL, created_at VARCHAR(32) NOT NULL)', $posts->getTable()));
+        foreach ($posts->getConnection()->table($posts->getTable())->where('transaction_id', $shared[0])->select(['id', 'transaction_id'])->get() as $row) {
+            $other->table($posts->getTable())->insert([...(array) $row, 'created_at' => '2031-01-01 00:00:00']);
+        }
+
+        $copy = new Query($posts->getTable(), $other, $posts->getTimezone()->getName());
+        $first = Query::transactionsOf([$copy, $comments], 1)[0];
+
+        $this->assertSame($shared[0], $first->transactionId);
+        $this->assertSame('2031-01-01 00:00:00', $first->createdAt->format('Y-m-d H:i:s'));
+    }
+
+    public function testANegativeOffsetIsRefused(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+
+        $this->query(Post::class)->transactions(10, -1);
+    }
+
+    public function testAnUnknownQueryPartIsRefused(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+
+        $this->query(Post::class)->resetQueryPart('nope');
     }
 
     public function testEntriesOfTransactions(): void
@@ -307,6 +389,36 @@ final class QueryTransactionsTest extends TestCase
         $this->expectException(InvalidArgumentException::class);
 
         $this->query(Post::class)->transactions(0);
+    }
+
+    /**
+     * Whether $read groups the audit table (the grouped read selects MAX(created_at), the walk does not).
+     */
+    private function groupsTheTable(callable $read): bool
+    {
+        $connection = $this->getDefaultConnection();
+        $connection->flushQueryLog();
+        $connection->enableQueryLog();
+
+        try {
+            $read();
+        } finally {
+            $connection->disableQueryLog();
+        }
+
+        return array_any($connection->getQueryLog(), static fn (array $log): bool => str_contains(mb_strtolower($log['query']), 'max(created_at)'));
+    }
+
+    /**
+     * @param list<Entry> $entries
+     *
+     * @return list<Entry>
+     */
+    private function sortedByRecency(array $entries): array
+    {
+        usort($entries, static fn (Entry $a, Entry $b): int => [$b->createdAt, $b->id] <=> [$a->createdAt, $a->id]);
+
+        return $entries;
     }
 
     private function query(string $entity): Query
