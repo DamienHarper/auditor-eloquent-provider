@@ -13,6 +13,8 @@ use DH\Auditor\Provider\Eloquent\Model\Transaction;
 use DH\Auditor\Provider\Eloquent\Persistence\AuditInsertBuffer;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Database\Connection;
+use Illuminate\Database\DatabaseTransactionRecord;
+use Illuminate\Database\DatabaseTransactionsManager;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\Pivot;
 use Illuminate\Database\Events\TransactionBeginning;
@@ -53,6 +55,9 @@ final class EloquentSubscriber implements ResetInterface
     private \WeakMap $pendingSnapshots;
 
     private ?RootResolver $rootResolver = null;
+
+    /** @var null|\Closure(Connection): ?DatabaseTransactionsManager reads the transaction manager of a connection */
+    private static ?\Closure $transactionsManager = null;
 
     /**
      * State of the buffered changes when each nested transaction began, by connection and transaction level (null
@@ -324,10 +329,19 @@ final class EloquentSubscriber implements ResetInterface
      */
     public function onTransactionBeginning(TransactionBeginning $event): void
     {
+        $connection = $event->connection;
         $connectionName = $event->connectionName;
-        $this->savepoints[$connectionName][$event->connection->transactionLevel()] = isset($this->transactions[$connectionName])
+        $level = $connection->transactionLevel();
+        $this->savepoints[$connectionName][$level] = isset($this->transactions[$connectionName])
             ? $this->transactions[$connectionName]->savepoint()
             : null;
+
+        // Inside a test transaction, no TransactionCommitting is fired when a transaction of the application commits:
+        // its changes are written by an after-commit callback, registered first on each transaction that begins so
+        // that it runs before the callbacks of the application (those of the deepest transactions run first).
+        if ($this->isInTestTransaction($connection)) {
+            $connection->afterCommit(fn () => $this->flushTestTransaction($connection));
+        }
     }
 
     /**
@@ -363,10 +377,16 @@ final class EloquentSubscriber implements ResetInterface
 
     /**
      * The commit of a nested transaction (a savepoint release) writes nothing: its savepoint is forgotten.
+     *
+     * Inside a test transaction, the changes of a transaction of the application not written by its after-commit
+     * callback yet are written once it commits: the transaction manager runs the callbacks right away when it counts
+     * the transaction among the test transactions (after a test transaction of another connection was rolled back).
      */
     public function onTransactionCommitted(TransactionCommitted $event): void
     {
         $this->forgetSavepointsAbove($event->connectionName, $event->connection->transactionLevel());
+        // inside a test transaction, when the transaction manager ran the after-commit callback right away
+        $this->flushTestTransaction($event->connection);
     }
 
     /**
@@ -482,10 +502,68 @@ final class EloquentSubscriber implements ResetInterface
         }
     }
 
+    /**
+     * Whether the connection runs inside a test transaction (Laravel's RefreshDatabase and DatabaseTransactions
+     * traits): a transaction of level 1, begun without events and never committed, that the transaction manager of
+     * the connection leaves out of the transactions after-commit callbacks wait for (any pending transaction of the
+     * connection it leaves out: Laravel begins the test transaction first). The subscriber treats it like the
+     * database itself, as Laravel does for these callbacks.
+     */
+    private function isInTestTransaction(Connection $connection): bool
+    {
+        $manager = (self::$transactionsManager ??= \Closure::bind(
+            static fn (Connection $connection): ?DatabaseTransactionsManager => $connection->transactionsManager,
+            null,
+            Connection::class,
+        ))($connection);
+        if (!$manager instanceof DatabaseTransactionsManager) {
+            return false;
+        }
+
+        $applicable = $manager->callbackApplicableTransactions()->all();
+        $name = $connection->getName();
+        foreach ($manager->getPendingTransactions() as $record) {
+            if ($record instanceof DatabaseTransactionRecord && $record->connection === $name && !\in_array($record, $applicable, true)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Writes the changes of a transaction of the application once it has committed inside a test transaction. When
+     * writing them fails, the changes are rolled back to the savepoint of that transaction, which Laravel does not
+     * release, and the exception is thrown: as outside a test, neither the changes nor their audit entries are kept.
+     */
+    private function flushTestTransaction(Connection $connection): void
+    {
+        $connectionName = $connection->getName();
+        if (1 !== $connection->transactionLevel() || !isset($this->transactions[$connectionName]) || !$this->isInTestTransaction($connection)) {
+            return;
+        }
+
+        $transaction = $this->transactions[$connectionName];
+        unset($this->transactions[$connectionName]);
+
+        try {
+            $this->process($transaction);
+        } catch (\Throwable $throwable) {
+            try {
+                $connection->getPdo()->exec($connection->getQueryGrammar()->compileSavepointRollBack('trans2'));
+            } catch (\Throwable) {
+                // the exception of the audit is the one to report
+            }
+
+            throw $throwable;
+        }
+    }
+
     private function maybeFlush(Connection $connection): void
     {
-        // If not inside an explicit transaction, flush immediately (auto-commit mode)
-        if (0 === $connection->transactionLevel()) {
+        // If not inside an explicit transaction of the application, flush immediately (auto-commit mode)
+        $level = $connection->transactionLevel();
+        if (0 === $level || (1 === $level && $this->isInTestTransaction($connection))) {
             $connectionName = $connection->getName();
             if (isset($this->transactions[$connectionName])) {
                 $transaction = $this->transactions[$connectionName];
