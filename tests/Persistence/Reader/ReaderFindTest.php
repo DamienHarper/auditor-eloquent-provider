@@ -9,6 +9,7 @@ use DH\Auditor\Exception\InvalidArgumentException;
 use DH\Auditor\Model\Entry;
 use DH\Auditor\Provider\Eloquent\Configuration;
 use DH\Auditor\Provider\Eloquent\Persistence\Reader\Reader;
+use DH\Auditor\Provider\Eloquent\Persistence\Schema\SchemaManager;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Author;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Comment;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Post;
@@ -243,6 +244,7 @@ final class ReaderFindTest extends TestCase
         $configuration = $this->provider->getConfiguration();
         $this->assertInstanceOf(Configuration::class, $configuration);
         $configuration->setRootResolver(static fn (): array => []);
+        new SchemaManager($this->provider)->createRootIndexTable($this->provider->getStorageServiceForEntity(Author::class));
         $this->assertSame([], $reader->find(new EntryCriteria(entities: [Author::class], rootClass: Post::class, rootId: '1', rootPaths: ['post']))->entries, 'Root paths leave the table of the root out.');
     }
 
