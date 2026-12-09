@@ -169,6 +169,8 @@ final class JsonFilterTest extends TestCase
 
         yield 'NOT LIKE' => [new JsonFilter('extra_data', 'department', 'I%', 'NOT LIKE'), ['sales']];
 
+        yield 'NOT LIKE leaves out the missing keys' => [new JsonFilter('extra_data', 'path', 'z%', 'NOT LIKE'), ['it']];
+
         yield 'IN' => [new JsonFilter('extra_data', 'department', ['IT', 'Sales'], 'IN'), ['it', 'sales']];
 
         yield 'IN with keys' => [new JsonFilter('extra_data', 'user.role', ['a' => 'user', 'b' => 'guest'], 'IN'), ['sales']];
@@ -308,7 +310,9 @@ final class JsonFilterTest extends TestCase
 
         yield 'LIKE, not on another key' => [new JsonFilter('extra_data', 'name', 'Sal%', 'LIKE'), []];
 
-        yield 'NOT LIKE leaves out the missing keys' => [new JsonFilter('extra_data', 'department', 'I%', 'NOT LIKE'), ['sales']];
+        yield 'NOT LIKE' => [new JsonFilter('extra_data', 'department', 'I%', 'NOT LIKE'), ['sales']];
+
+        yield 'NOT LIKE leaves out the missing keys' => [new JsonFilter('extra_data', 'path', 'z%', 'NOT LIKE'), ['it']];
 
         yield 'IN' => [new JsonFilter('extra_data', 'department', ['IT', 'Sales'], 'IN'), ['it', 'sales']];
 
