@@ -141,11 +141,13 @@ final class RetentionPrunerTest extends TestCase
         $this->insertEntries(Comment::class, ['old' => 'P2Y', 'recent' => 'PT1M'], indexed: true);
         // the rows of another audit table stay
         $this->indexRow('posts_audit', 'old');
+        // a row of a kept object, in a transaction whose entry is gone
+        $this->indexRow('comments_audit', 'recent', 'tx-gone');
 
         $statements = $this->createPruner()->pruneEntity(Comment::class, new RetentionPolicy('P1Y'), null);
 
         $this->assertCount(2, $statements);
-        $this->assertSame(['comments_audit recent', 'posts_audit old'], $this->indexRows());
+        $this->assertSame(['comments_audit recent tx-recent', 'posts_audit old tx-old'], $this->indexRows());
     }
 
     public function testTheRootIndexIsLeftAloneWithoutDeletion(): void
@@ -157,7 +159,15 @@ final class RetentionPrunerTest extends TestCase
         $this->indexRow('comments_audit', 'gone');
 
         $this->assertSame([], $this->createPruner()->pruneEntity(Comment::class, new RetentionPolicy(maxEntries: 5), null));
-        $this->assertSame(['comments_audit gone', 'comments_audit recent'], $this->indexRows());
+        $this->assertSame(['comments_audit gone tx-gone', 'comments_audit recent tx-recent'], $this->indexRows());
+    }
+
+    public function testTheRootIndexIsNotReadWithoutItsTable(): void
+    {
+        $this->setEntityOptions([Comment::class => ['roots' => ['post']]]);
+        $this->insertEntries(Comment::class, ['old' => 'P2Y']);
+
+        $this->assertCount(1, $this->createPruner()->pruneEntity(Comment::class, new RetentionPolicy('P1Y'), null));
     }
 
     public function testTheRootIndexIsNotReadWithoutRoots(): void
@@ -285,7 +295,7 @@ final class RetentionPrunerTest extends TestCase
         }
     }
 
-    private function indexRow(string $auditTable, string $objectId): void
+    private function indexRow(string $auditTable, string $objectId, ?string $transactionId = null): void
     {
         Manager::table($this->provider->getConfiguration()->getRootIndexTableName())->insert([
             'root_class' => Post::class,
@@ -293,19 +303,19 @@ final class RetentionPrunerTest extends TestCase
             'root_path' => 'post',
             'audit_table' => $auditTable,
             'object_id' => $objectId,
-            'transaction_id' => 'tx-'.$objectId,
+            'transaction_id' => $transactionId ?? 'tx-'.$objectId,
             'created_at' => '2026-01-01 00:00:00',
         ]);
     }
 
     /**
-     * @return list<string> audit table and object id of the rows of the root index, sorted
+     * @return list<string> audit table, object id and transaction id of the rows of the root index, sorted
      */
     private function indexRows(): array
     {
         $rows = array_map(
-            static fn (object $row): string => $row->audit_table.' '.$row->object_id,
-            Manager::table($this->provider->getConfiguration()->getRootIndexTableName())->get(['audit_table', 'object_id'])->all(),
+            static fn (object $row): string => $row->audit_table.' '.$row->object_id.' '.mb_rtrim($row->transaction_id),
+            Manager::table($this->provider->getConfiguration()->getRootIndexTableName())->get(['audit_table', 'object_id', 'transaction_id'])->all(),
         );
         sort($rows);
 
