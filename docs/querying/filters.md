@@ -158,14 +158,13 @@ text, a boolean as `true` or `false`. So `3` and `'3'` both match the number `3`
 JSON `null` and a `NULL` column only match `IS NULL`: they never match `!=`, `NOT IN` nor `NOT LIKE`. `LIKE` follows the
 database (case-insensitive on SQLite for ASCII letters). Only scalar values can be compared: a key holding an object or
 an array is read as its JSON text. The keys of the path address the members of objects: a key made of digits (`tags.0`)
-reads an element of an array on PostgreSQL only.
+reads an element of an array on PostgreSQL only (counted from the end when negative).
 
 > [!NOTE]
 > Native JSON support is needed: MySQL 5.7, MariaDB 10.2.3, PostgreSQL 9.4 or SQLite 3.38. Otherwise the filter falls
 > back to `LIKE` patterns on the raw JSON text, without a PHP warning (Laravel would turn it into an exception): they
-> look for the last key of the path anywhere in the document, compare typed values (`3` no longer matches `"3"`) and
-> search the pattern of `LIKE` in the whole document. Pass `strict: true` to throw an `InvalidArgumentException`
-> instead.
+> look for the last key of the path anywhere in the document, compare typed values (`3` no longer matches `"3"`), and
+> `LIKE` only matches string values. Pass `strict: true` to throw an `InvalidArgumentException` instead.
 
 ## ❌ NullFilter
 

@@ -29,7 +29,7 @@ final class JsonFilterTest extends TestCase
      * Extra data of the authors created by createAuthors(), by name.
      */
     private const array EXTRA_DATA = [
-        'it' => ['department' => 'IT', 'level' => 3, 'admin' => true, 'user' => ['role' => 'admin'], 'ratio' => 1.5, 'path' => 'a/b', 'name' => 'Émile', 'note' => null],
+        'it' => ['department' => 'IT', 'level' => 3, 'admin' => true, 'user' => ['role' => 'admin'], 'ratio' => 1.5, 'path' => 'a/b', 'name' => 'Émile', 'note' => null, 'tags' => ['a', 'b'], 'codes' => ['7' => 'x']],
         'sales' => ['department' => 'Sales', 'level' => '3', 'admin' => false, 'user' => ['role' => 'user'], 'note' => 'x'],
         'percent' => ['department' => 'I%'],
         'none' => null,
@@ -182,6 +182,17 @@ final class JsonFilterTest extends TestCase
         yield 'IS NOT NULL of a nested key' => [new JsonFilter('extra_data', 'user.role', operator: 'IS NOT NULL'), ['it', 'sales']];
     }
 
+    public function testKeysOfDigits(): void
+    {
+        $this->createAuthors();
+
+        // a member of an object everywhere
+        $this->assertSame(['it'], $this->matching(new JsonFilter('extra_data', 'codes.7', 'x')));
+
+        // an element of an array on PostgreSQL only
+        $this->assertSame('pgsql' === Manager::connection()->getDriverName() ? ['it'] : [], $this->matching(new JsonFilter('extra_data', 'tags.0', 'a')));
+    }
+
     public function testSeveralFiltersOfAQuery(): void
     {
         $this->createAuthors();
@@ -238,7 +249,20 @@ final class JsonFilterTest extends TestCase
         $unsupported->method('getDriverName')->willReturn('sqlsrv');
 
         // no PHP warning: Laravel turns warnings into exceptions
-        $data = $filter->getSQLForQuery(new Query('authors_audit', $unsupported, 'UTC'));
+        $errors = [];
+        set_error_handler(static function (int $level, string $message) use (&$errors): bool {
+            $errors[] = $message;
+
+            return true;
+        });
+
+        try {
+            $data = $filter->getSQLForQuery(new Query('authors_audit', $unsupported, 'UTC'));
+        } finally {
+            restore_error_handler();
+        }
+
+        $this->assertSame([], $errors);
 
         $bindings = [];
         $sql = preg_replace_callback('/:(\w+)/', static function (array $matches) use ($data, &$bindings): string {
@@ -278,9 +302,13 @@ final class JsonFilterTest extends TestCase
 
         yield '!=' => [new JsonFilter('extra_data', 'department', 'IT', '!='), ['percent', 'sales']];
 
-        yield 'LIKE, in the whole document' => [new JsonFilter('extra_data', 'department', 'Sal', 'LIKE'), ['sales']];
+        yield 'LIKE, on the value of the key' => [new JsonFilter('extra_data', 'department', 'Sal%', 'LIKE'), ['sales']];
 
-        yield 'NOT LIKE' => [new JsonFilter('extra_data', 'department', 'Sal', 'NOT LIKE'), ['it', 'percent']];
+        yield 'LIKE, on the whole value' => [new JsonFilter('extra_data', 'department', 'Sal', 'LIKE'), []];
+
+        yield 'LIKE, not on another key' => [new JsonFilter('extra_data', 'name', 'Sal%', 'LIKE'), []];
+
+        yield 'NOT LIKE leaves out the missing keys' => [new JsonFilter('extra_data', 'department', 'I%', 'NOT LIKE'), ['sales']];
 
         yield 'IN' => [new JsonFilter('extra_data', 'department', ['IT', 'Sales'], 'IN'), ['it', 'sales']];
 

@@ -203,7 +203,8 @@ final readonly class JsonFilter implements QueryAwareFilterInterface
 
     /**
      * LIKE patterns on the raw JSON text, for the databases without JSON support: they look for the last key of the
-     * path anywhere in the document, and suppose the JSON written without spaces.
+     * path anywhere in the document, and suppose the JSON written without spaces. Like the native SQL, a document
+     * without the key only matches IS NULL.
      *
      * @return array{sql: string, params: array<string, string>}
      */
@@ -222,11 +223,13 @@ final readonly class JsonFilter implements QueryAwareFilterInterface
         }
 
         if (\in_array($this->operator, ['LIKE', 'NOT LIKE'], true)) {
-            // the pattern of the caller is searched in the whole document
-            return [
-                'sql' => \sprintf('%s %s :json_like', $this->column, $this->operator),
-                'params' => ['json_like' => '%'.$this->text($this->value, $this->operator).'%'],
-            ];
+            // the pattern of the caller as a string value of the key, without escape character (the pattern may use
+            // any): a % or a _ of the key matches any character there
+            $params = ['json_like' => '%"'.$this->keys[\count($this->keys) - 1].'":"'.$this->text($this->value, $this->operator).'"%'];
+
+            return 'LIKE' === $this->operator
+                ? ['sql' => \sprintf('%s LIKE :json_like', $this->column), 'params' => $params]
+                : ['sql' => \sprintf('(%s AND %s NOT LIKE :json_like)', \sprintf($like, 'json_key'), $this->column), 'params' => [...$params, 'json_key' => '%'.$key.'%']];
         }
 
         $positive = \in_array($this->operator, ['=', 'IN'], true);
