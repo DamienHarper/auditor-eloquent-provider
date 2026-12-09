@@ -35,7 +35,7 @@ final readonly class Snapshotter
     /**
      * Number of rows of the table of $entity, without its global scopes, whatever their audit history.
      *
-     * @throws InvalidArgumentException when $entity is not an audited model with an audit table
+     * @throws InvalidArgumentException when $entity is not an audited model
      */
     public function count(string $entity): int
     {
@@ -51,7 +51,7 @@ final readonly class Snapshotter
      * @param positive-int                                     $batchSize
      * @param null|callable(int $read, int $snapshotted): void $onBatch   called after each batch with its own counts
      *
-     * @throws InvalidArgumentException when $entity is not an audited model with an audit table, or $batchSize < 1
+     * @throws InvalidArgumentException when $entity is not an audited model, or $batchSize < 1
      */
     public function snapshot(string $entity, int $batchSize = self::DEFAULT_BATCH_SIZE, bool $force = false, bool $dryRun = false, ?callable $onBatch = null): SnapshotResult
     {
@@ -123,7 +123,7 @@ final readonly class Snapshotter
     /**
      * @return Builder<Model>
      *
-     * @throws InvalidArgumentException when $entity is not an audited model with an audit table
+     * @throws InvalidArgumentException when $entity is not an audited model
      */
     private function query(string $entity): Builder
     {
@@ -131,12 +131,9 @@ final readonly class Snapshotter
             throw new InvalidArgumentException(\sprintf('"%s" is not an Eloquent model.', $entity));
         }
 
+        // an audited model has an audit table: "skip_disabled_entities" only skips the disabled ones
         if (!$this->provider->isAudited($entity)) {
             throw new InvalidArgumentException(\sprintf('Model "%s" is not audited (unknown model or auditing disabled).', $entity));
-        }
-
-        if (!$this->provider->hasAuditTable($entity)) {
-            throw new InvalidArgumentException(\sprintf('Model "%s" has no audit table.', $entity));
         }
 
         return new $entity()->newQueryWithoutScopes();

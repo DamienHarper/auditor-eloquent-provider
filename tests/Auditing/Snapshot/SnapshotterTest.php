@@ -8,6 +8,7 @@ use DH\Auditor\Blame\BlameContext;
 use DH\Auditor\Exception\InvalidArgumentException;
 use DH\Auditor\Provider\Eloquent\Auditing\Snapshot\SnapshotResult;
 use DH\Auditor\Provider\Eloquent\Auditing\Snapshot\Snapshotter;
+use DH\Auditor\Provider\Eloquent\Auditing\Transaction\TransactionProcessor;
 use DH\Auditor\Provider\Eloquent\Persistence\Schema\SchemaManager;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Author;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Post;
@@ -88,7 +89,11 @@ final class SnapshotterTest extends TestCase
         $author->save();
 
         $snapshotter = new Snapshotter($this->provider);
-        $first = $snapshotter->snapshot(Author::class);
+        $batches = [];
+        $first = $snapshotter->snapshot(Author::class, onBatch: static function (int $read, int $snapshotted) use (&$batches): void {
+            $batches[] = [$read, $snapshotted];
+        });
+        $this->assertSame([[3, 2]], $batches);
         $this->assertSame(2, $first->snapshotted, 'The author with an update entry is skipped.');
         $this->assertSame(1, $first->skipped());
 
@@ -155,6 +160,14 @@ final class SnapshotterTest extends TestCase
 
         // the batches read so far are written
         $this->assertCount(3, $this->auditRows(Author::class));
+    }
+
+    public function testTheProcessorLeavesOutTheModelsNotAudited(): void
+    {
+        $this->provider->getConfiguration()->disableAuditFor(Tag::class);
+        $models = [Author::query()->findOrFail(1), new Tag(['title' => 'not audited'])];
+
+        $this->assertSame(1, new TransactionProcessor($this->provider)->snapshot($models, '01TESTTRANSACTION000000000', dryRun: true));
     }
 
     public function testCount(): void
