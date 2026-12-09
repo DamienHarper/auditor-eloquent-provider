@@ -214,12 +214,16 @@ final readonly class JsonFilter implements QueryAwareFilterInterface
         $like = \sprintf("%s LIKE :%%s ESCAPE '!'", $this->column);
         $notLike = \sprintf("%s NOT LIKE :%%s ESCAPE '!'", $this->column);
 
-        if (\in_array($this->operator, self::NULL_OPERATORS, true)) {
-            $params = ['json_key' => '%'.$key.'%', 'json_null' => '%'.$key.'null%'];
+        // the key holds a value that is not null: the negative operators match nothing else, like the native SQL
+        $present = \sprintf('%s AND %s', \sprintf($like, 'json_key'), \sprintf($notLike, 'json_null'));
+        $presentParams = ['json_key' => '%'.$key.'%', 'json_null' => '%'.$key.'null%'];
 
-            return 'IS NULL' === $this->operator
-                ? ['sql' => \sprintf('(%s IS NULL OR %s OR %s)', $this->column, \sprintf($notLike, 'json_key'), \sprintf($like, 'json_null')), 'params' => $params]
-                : ['sql' => \sprintf('(%s AND %s)', \sprintf($like, 'json_key'), \sprintf($notLike, 'json_null')), 'params' => $params];
+        if ('IS NULL' === $this->operator) {
+            return ['sql' => \sprintf('(%s IS NULL OR %s OR %s)', $this->column, \sprintf($notLike, 'json_key'), \sprintf($like, 'json_null')), 'params' => $presentParams];
+        }
+
+        if ('IS NOT NULL' === $this->operator) {
+            return ['sql' => '('.$present.')', 'params' => $presentParams];
         }
 
         if (\in_array($this->operator, ['LIKE', 'NOT LIKE'], true)) {
@@ -229,7 +233,7 @@ final readonly class JsonFilter implements QueryAwareFilterInterface
 
             return 'LIKE' === $this->operator
                 ? ['sql' => \sprintf('%s LIKE :json_like', $this->column), 'params' => $params]
-                : ['sql' => \sprintf('(%s AND %s NOT LIKE :json_like)', \sprintf($like, 'json_key'), $this->column), 'params' => [...$params, 'json_key' => '%'.$key.'%']];
+                : ['sql' => \sprintf('(%s AND %s NOT LIKE :json_like)', $present, $this->column), 'params' => [...$params, ...$presentParams]];
         }
 
         $positive = \in_array($this->operator, ['=', 'IN'], true);
@@ -240,7 +244,9 @@ final readonly class JsonFilter implements QueryAwareFilterInterface
             $sqls[] = \sprintf($positive ? $like : $notLike, 'json_like_'.$i);
         }
 
-        return ['sql' => '('.implode($positive ? ' OR ' : ' AND ', $sqls).')', 'params' => $params];
+        return $positive
+            ? ['sql' => '('.implode(' OR ', $sqls).')', 'params' => $params]
+            : ['sql' => '('.$present.' AND '.implode(' AND ', $sqls).')', 'params' => [...$params, ...$presentParams]];
     }
 
     /**
