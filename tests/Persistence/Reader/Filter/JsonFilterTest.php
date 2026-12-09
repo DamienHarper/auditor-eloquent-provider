@@ -237,20 +237,8 @@ final class JsonFilterTest extends TestCase
         $unsupported = $this->createStub(Connection::class);
         $unsupported->method('getDriverName')->willReturn('sqlsrv');
 
-        $warnings = [];
-        set_error_handler(static function (int $level, string $message) use (&$warnings): bool {
-            $warnings[] = $message;
-
-            return true;
-        }, E_USER_WARNING);
-
-        try {
-            $data = $filter->getSQLForQuery(new Query('authors_audit', $unsupported, 'UTC'));
-        } finally {
-            restore_error_handler();
-        }
-
-        $this->assertSame(['JSON search is not supported on this sqlsrv version. Falling back to LIKE pattern matching which may produce inaccurate results.'], $warnings);
+        // no PHP warning: Laravel turns warnings into exceptions
+        $data = $filter->getSQLForQuery(new Query('authors_audit', $unsupported, 'UTC'));
 
         $bindings = [];
         $sql = preg_replace_callback('/:(\w+)/', static function (array $matches) use ($data, &$bindings): string {

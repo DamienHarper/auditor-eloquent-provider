@@ -14,8 +14,9 @@ use DH\Auditor\Provider\Eloquent\Persistence\Reader\Query;
  * The value at the path is read as text with the JSON functions of the database (JSON_EXTRACT on MySQL and MariaDB,
  * #>> on PostgreSQL, json_extract on SQLite) and compared with the value as JSON writes it: a number as its JSON text,
  * a boolean as "true" or "false". So 42 and "42" both match the number 42 and the string "42". A missing key, a JSON
- * null and a null column only match IS NULL. When the database has no JSON support, the filter falls back to LIKE
- * patterns on the raw JSON text, with a warning, or throws in strict mode.
+ * null and a null column only match IS NULL. The keys of the path address the members of objects (a key of digits reads
+ * an element of an array on PostgreSQL only). When the database has no JSON support, the filter falls back to LIKE
+ * patterns on the raw JSON text, or throws in strict mode.
  *
  * Supported operators: =, !=, <>, LIKE, NOT LIKE, IN, NOT IN, IS NULL, IS NOT NULL
  *
@@ -131,13 +132,11 @@ final readonly class JsonFilter implements QueryAwareFilterInterface
     {
         $connection = $query->getConnection();
         if (!JsonPlatformHelper::isJsonSearchSupported($connection)) {
-            $message = \sprintf('JSON search is not supported on this %s version.', JsonPlatformHelper::getPlatformName($connection));
             if ($this->strict) {
-                throw new InvalidArgumentException($message.' Strict mode is enabled, fallback to LIKE is disabled.');
+                throw new InvalidArgumentException(\sprintf('JSON search is not supported on this %s version. Strict mode is enabled, fallback to LIKE is disabled.', JsonPlatformHelper::getPlatformName($connection)));
             }
 
-            trigger_error($message.' Falling back to LIKE pattern matching which may produce inaccurate results.', E_USER_WARNING);
-
+            // no PHP warning: Laravel turns warnings into exceptions
             return $this->fallbackSql();
         }
 
