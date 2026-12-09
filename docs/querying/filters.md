@@ -92,6 +92,11 @@ $query->addFilter(new DateRangeFilter(
 ));
 ```
 
+Both bounds are inclusive and compared as they are, without conversion: give them in the timezone of the auditor. A
+bound is compared to the second, or to the microsecond when it has microseconds (`created_at` keeps them): to include
+a whole day, end the range at `23:59:59.999999` (`->setTime(23, 59, 59, 999_999)`); `2024-01-31` alone stops at
+midnight.
+
 ## 🔢 RangeFilter
 
 Filters entries by a numeric range (e.g., `id` between two values).

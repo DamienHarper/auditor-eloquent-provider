@@ -298,8 +298,11 @@ before anything is written; without `entities`, the models the current user may 
 written as `Entry::toArray()`.
 
 - `from` and `to` are converted to the timezone of the auditor, in which the entries are stored.
-- CSV follows RFC 4180 (quotes doubled, no escape character). An export without any entry writes nothing, not even the
-  header line.
+- CSV follows RFC 4180 (quotes doubled, no escape character: `fgetcsv($handle, escape: '')` reads it back). An export
+  without any entry writes nothing, not even the header line. Cells are written as they are: a value starting with `=`,
+  `+`, `-` or `@` (a user name, a field value) may be read as a formula by a spreadsheet, so import the file as text.
+- `to` is compared to the microsecond: to include a whole day, pass the end of the day
+  (`->setTime(23, 59, 59, 999_999)`).
 - PDO MySQL buffers the whole result set of a query by default: to keep the memory flat on a large table, give the
   storage connection `PDO::MYSQL_ATTR_USE_BUFFERED_QUERY => false` (in its `options`).
 
