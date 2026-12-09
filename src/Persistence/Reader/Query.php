@@ -315,15 +315,28 @@ final class Query
      */
     public function constrain(callable $constraint): self
     {
-        $filters = $this->filters;
-        $this->filters = array_fill_keys($this->getSupportedFilters(), []);
-
-        try {
-            $constraint($this);
-            $this->constraints[] = $this->filters;
-        } finally {
-            $this->filters = $filters;
+        $before = [];
+        foreach ($this->filters as $filters) {
+            foreach ($filters as $filter) {
+                $before[spl_object_id($filter)] = true;
+            }
         }
+
+        // the callable sees the filters of the query; those it adds are moved apart
+        $constraint($this);
+
+        $added = array_fill_keys($this->getSupportedFilters(), []);
+        foreach ($this->filters as $name => $filters) {
+            foreach ($filters as $filter) {
+                if (!isset($before[spl_object_id($filter)])) {
+                    $added[$name][] = $filter;
+                }
+            }
+
+            $this->filters[$name] = array_values(array_filter($filters, static fn (FilterInterface $filter): bool => isset($before[spl_object_id($filter)])));
+        }
+
+        $this->constraints[] = $added;
 
         return $this;
     }
@@ -520,7 +533,8 @@ final class Query
     {
         $builder = $this->connection->table($this->table);
 
-        $rootFilter = $this->filters[self::ROOT][0] ?? null;
+        // the root filter of the query, or else of a constraint (a read scope)
+        $rootFilter = $this->filters[self::ROOT][0] ?? array_find($this->constraints, static fn (array $filters): bool => [] !== $filters[self::ROOT])[self::ROOT][0] ?? null;
         if ($rootFilter instanceof RootFilter) {
             // the path the entries were indexed under (see Entry::$rootPath)
             $rootPath = $rootFilter->getRootPathSQL($this);

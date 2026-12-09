@@ -11,6 +11,7 @@ use DH\Auditor\Model\Entry;
 use DH\Auditor\Provider\Eloquent\Configuration;
 use DH\Auditor\Provider\Eloquent\Persistence\Reader\Filter\BlameOriginFilter;
 use DH\Auditor\Provider\Eloquent\Persistence\Reader\Filter\ChangedFieldFilter;
+use DH\Auditor\Provider\Eloquent\Persistence\Reader\Filter\FilterInterface;
 use DH\Auditor\Provider\Eloquent\Persistence\Reader\Filter\SimpleFilter;
 use DH\Auditor\Provider\Eloquent\Persistence\Reader\Query;
 use DH\Auditor\Provider\Eloquent\Persistence\Reader\Reader;
@@ -173,6 +174,22 @@ final class ReaderHistoryTest extends TestCase
         $first = $reader->createQuery(Post::class, ['transaction_id' => $transactionIds[0]]);
         $this->assertSame([], $first->transactionEntries([$transactionIds[1]]), 'The entries of transactions keep the filter of the query on the transaction column.');
         $this->assertCount(1, $first->transactionEntries([$transactionIds[0], $transactionIds[1]]));
+    }
+
+    public function testTheReadScopeSeesTheFiltersOfTheQuery(): void
+    {
+        $this->createPost();
+        $seen = [];
+        $this->configuration()->setReadScope(static function (Query $query) use (&$seen): void {
+            $seen[] = array_map(static fn (FilterInterface $filter): mixed => $filter->getValue(), $query->getFilters()[Query::OBJECT_ID]);
+            if ([] === $query->getFilters()[Query::OBJECT_ID]) {
+                $query->addFilter(new SimpleFilter(Query::TYPE, 'insert'));
+            }
+        });
+
+        $this->assertSame(['update', 'insert'], $this->types($this->reader()->createQuery(Post::class, ['object_id' => (string) $this->post->id])->execute()));
+        $this->assertSame(['insert'], $this->types($this->reader()->createQuery(Post::class, ['page_size' => null])->execute()));
+        $this->assertSame([[(string) $this->post->id], []], $seen);
     }
 
     public function testTheReadScopeOption(): void
