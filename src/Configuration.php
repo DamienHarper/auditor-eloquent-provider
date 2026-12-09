@@ -8,6 +8,7 @@ use DH\Auditor\Exception\InvalidArgumentException;
 use DH\Auditor\Masking\MaskStrategy;
 use DH\Auditor\Provider\ConfigurationInterface;
 use DH\Auditor\Provider\Eloquent\Auditing\Attribute\AttributeLoader;
+use DH\Auditor\Provider\Eloquent\Persistence\Reader\Query;
 use DH\Auditor\Provider\Eloquent\Persistence\Reader\Reader;
 use Illuminate\Database\Eloquent\Model;
 use Symfony\Component\OptionsResolver\OptionsResolver;
@@ -71,6 +72,11 @@ final class Configuration implements ConfigurationInterface
      */
     private $rootResolver;
 
+    /**
+     * @var null|callable(Query, string): void
+     */
+    private $readScope;
+
     private readonly int $batchSize;
 
     private readonly bool $compression;
@@ -99,6 +105,7 @@ final class Configuration implements ConfigurationInterface
         $this->skipDisabledEntities = $config['skip_disabled_entities'];
         $this->ignoredColumnsResolver = $config['ignored_columns_resolver'];
         $this->entityLabelResolver = $config['entity_label_resolver'];
+        $this->readScope = $config['read_scope'];
         $this->rootResolver = $config['root_resolver'];
         $this->batchSize = $config['batch_size'];
         $this->compression = $config['compression'];
@@ -258,6 +265,28 @@ final class Configuration implements ConfigurationInterface
     public function getEntityLabelResolver(): ?callable
     {
         return $this->entityLabelResolver;
+    }
+
+    /**
+     * Sets the callable applied to every query the reader creates, to restrict what can be read (for instance, the
+     * entries of the current tenant), or removes it with null. It receives the query and the FQCN of the model it
+     * reads, and can add filters to the query.
+     *
+     * @param null|callable(Query, string): void $scope
+     */
+    public function setReadScope(?callable $scope): self
+    {
+        $this->readScope = $scope;
+
+        return $this;
+    }
+
+    /**
+     * @return null|callable(Query, string): void
+     */
+    public function getReadScope(): ?callable
+    {
+        return $this->readScope;
     }
 
     /**
@@ -605,6 +634,7 @@ final class Configuration implements ConfigurationInterface
                 'skip_disabled_entities' => false,
                 'ignored_columns_resolver' => null,
                 'entity_label_resolver' => null,
+                'read_scope' => null,
                 'root_resolver' => null,
                 'batch_size' => 0,
                 'compression' => false,
@@ -620,6 +650,7 @@ final class Configuration implements ConfigurationInterface
             ->setAllowedTypes('skip_disabled_entities', 'bool')
             ->setAllowedTypes('ignored_columns_resolver', ['null', 'callable'])
             ->setAllowedTypes('entity_label_resolver', ['null', 'callable'])
+            ->setAllowedTypes('read_scope', ['null', 'callable'])
             ->setAllowedTypes('root_resolver', ['null', 'callable'])
             ->setAllowedTypes('batch_size', 'int')
             ->setAllowedValues('batch_size', static fn (int $value): bool => $value >= 0)

@@ -10,7 +10,7 @@ use DH\Auditor\Provider\Eloquent\Persistence\Reader\Query;
 /**
  * Keeps the audit entries indexed under an audit root (see #[AuditRoot]), optionally through some paths only.
  */
-final readonly class RootFilter implements FilterInterface
+final readonly class RootFilter implements QueryAwareFilterInterface
 {
     /**
      * @param list<string> $paths root paths to keep, all when empty
