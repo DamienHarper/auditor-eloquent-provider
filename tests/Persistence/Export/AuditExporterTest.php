@@ -150,7 +150,7 @@ final class AuditExporterTest extends TestCase
         $this->expectException(InvalidArgumentException::class);
         $this->expectExceptionMessage('Invalid format "xml". Allowed formats: ndjson, json, csv.');
 
-        new AuditExporter($this->provider)->export(static fn (string $data) => self::fail('Nothing is written.'), 'xml');
+        new AuditExporter($this->provider)->export(static fn (string $data): never => self::fail('Nothing is written.'), 'xml');
     }
 
     public function testAModelThatCannotBeReadWritesNothing(): void

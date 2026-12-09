@@ -87,14 +87,14 @@ final readonly class AuditExporter
                 \assert(\is_string($row['created_at']));
                 $row['created_at'] = new \DateTimeImmutable($row['created_at'], $timezone);
                 if ($anonymize) {
-                    $row = self::anonymize($row);
+                    $row = $this->anonymize($row);
                 }
 
                 $data = Entry::fromArray($row)->toArray();
                 $write(match ($format) {
-                    'json' => (0 === $count ? '' : ',').self::json($data),
-                    'csv' => (0 === $count ? self::csvLine(array_keys($data)) : '').self::csvLine(array_values(array_map(self::csvCell(...), $data))),
-                    default => self::json($data)."\n",
+                    'json' => (0 === $count ? '' : ',').$this->json($data),
+                    'csv' => (0 === $count ? $this->csvLine(array_keys($data)) : '').$this->csvLine(array_values(array_map($this->csvCell(...), $data))),
+                    default => $this->json($data)."\n",
                 });
                 ++$count;
             }
@@ -112,7 +112,7 @@ final readonly class AuditExporter
      *
      * @return array<string, mixed>
      */
-    private static function anonymize(array $row): array
+    private function anonymize(array $row): array
     {
         // the legacy columns of the entries written before schema v2 too
         foreach (['blame_id', 'blame', 'blame_user', 'blame_user_fqdn', 'blame_user_firewall', 'ip'] as $column) {
@@ -127,7 +127,7 @@ final readonly class AuditExporter
     /**
      * @param array<string, mixed> $data
      */
-    private static function json(array $data): string
+    private function json(array $data): string
     {
         return json_encode($data, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
     }
@@ -135,7 +135,7 @@ final readonly class AuditExporter
     /**
      * Arrays (diffs, extra data, blame) as JSON.
      */
-    private static function csvCell(mixed $value): bool|float|int|string|null
+    private function csvCell(mixed $value): bool|float|int|string|null
     {
         return match (true) {
             \is_array($value) => json_encode($value, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE),
@@ -148,7 +148,7 @@ final readonly class AuditExporter
     /**
      * @param array<null|bool|float|int|string> $fields
      */
-    private static function csvLine(array $fields): string
+    private function csvLine(array $fields): string
     {
         $stream = fopen('php://temp', 'r+');
         \assert(\is_resource($stream));
