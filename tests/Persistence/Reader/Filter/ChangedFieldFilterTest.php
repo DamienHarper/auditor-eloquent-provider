@@ -173,12 +173,18 @@ final class ChangedFieldFilterTest extends TestCase
         $source = ['id' => 1, 'class' => Post::class, 'label' => 'Removed', 'table' => 'posts'];
         $snapshotRemove = $this->insertRow($table, 2, 'remove', ['source' => $source, 'changes' => ['title' => ['old' => 'Removed', 'new' => null]]]);
         $bareRemove = $this->insertRow($table, 2, 'remove', ['source' => $source, 'changes' => []]);
+        // a field named in the source of an entry that is not an association is not a change
+        $fieldInSource = $this->insertRow($table, 2, 'update', ['source' => [...$source, 'field' => 'title'], 'changes' => ['body' => ['old' => 'a', 'new' => 'b']]]);
+        // a legacy field with a dot in its name
+        $legacyDotted = $this->insertRow($table, 1, 'update', ['address.city' => ['old' => 'Lyon', 'new' => 'Paris']]);
 
         $titleIds = $this->ids($reader->createQuery(Post::class, ['changed_field' => 'title', 'page_size' => null])->execute());
         $this->assertContains($insert, $titleIds);
         $this->assertContains($update, $titleIds);
         $this->assertContains($snapshotRemove, $titleIds);
         $this->assertNotContains($bareRemove, $titleIds);
+        $this->assertNotContains($fieldInSource, $titleIds);
+        $this->assertSame([$legacyDotted], $this->ids($reader->createQuery(Post::class, ['changed_field' => 'address.city', 'page_size' => null])->execute()));
         $this->assertContains($associate, $this->ids($reader->createQuery(Post::class, ['changed_field' => 'tags', 'page_size' => null])->execute()));
         foreach (['id', 'class', 'label', 'table'] as $field) {
             $this->assertNotContains($remove, $this->ids($reader->createQuery(Post::class, ['changed_field' => $field, 'page_size' => null])->execute()), $field);

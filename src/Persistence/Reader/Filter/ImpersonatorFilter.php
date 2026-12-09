@@ -57,9 +57,7 @@ final readonly class ImpersonatorFilter implements QueryAwareFilterInterface
             return ['sql' => '('.$isObject.')', 'params' => []];
         }
 
-        // one parameter per identifier: several filters of a query do not overwrite each other's value
-        $parameter = 'impersonator_'.bin2hex($this->impersonatorId);
-
-        return ['sql' => \sprintf('(%s AND %s = :%s)', $isObject, $id, $parameter), 'params' => [$parameter => $this->impersonatorId]];
+        // each filter is applied with its own bindings: several filters of a query keep their own value
+        return ['sql' => \sprintf('(%s AND %s = :impersonator_id)', $isObject, $id), 'params' => ['impersonator_id' => $this->impersonatorId]];
     }
 }
