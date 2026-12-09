@@ -154,9 +154,11 @@ final readonly class RetentionPruner
                 ->first()
             ;
             if (null !== $boundary) {
-                \assert(\is_string($boundary->created_at) && is_numeric($boundary->id));
-                $createdAt = $boundary->created_at;
-                $id = (int) $boundary->id;
+                // a stdClass row (typed "object" by Illuminate 11)
+                $row = (array) $boundary;
+                \assert(\is_string($row['created_at']) && is_numeric($row['id']));
+                $createdAt = $row['created_at'];
+                $id = (int) $row['id'];
 
                 $statements[] = $this->delete(
                     $connection->table($auditTable)->where(static function (Builder $query) use ($createdAt, $id): void {
