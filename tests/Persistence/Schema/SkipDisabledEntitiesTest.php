@@ -157,6 +157,7 @@ final class SkipDisabledEntitiesTest extends TestCase
         // neither the skipped root nor the skipped entity indexed under a root is queried
         $this->assertSame([], iterator_to_array($reader->createRootQuery(Post::class, 1)->iterate(), false));
         $this->assertSame([], iterator_to_array($reader->createRootQuery(Author::class, 1)->iterate(), false));
+        $this->assertSame([Author::class], $reader->getReadableEntities(), 'A skipped model is not readable.');
     }
 
     public function testNewEntitiesTakeANewSnapshot(): void

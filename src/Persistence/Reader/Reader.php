@@ -229,7 +229,7 @@ final class Reader implements AuditReaderInterface
             // entries indexed under the root
             if ($configuration->hasRoots($entity)) {
                 $query = $this->buildQuery($entity, $queryOptions, false);
-                $query->setHistoryRoot(new RootFilter($rootClass, $rootId, $paths));
+                $query->addFilter(new RootFilter($rootClass, $rootId, $paths));
                 if ($self) {
                     // the root itself may be indexed under itself (root_resolver): its entries are read above
                     $query->addFilter(new ExcludedObjectFilter((string) $rootId));

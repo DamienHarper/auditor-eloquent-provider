@@ -188,6 +188,37 @@ final class ReaderFindTest extends TestCase
         $this->assertCount($all, $this->readAll($reader, new EntryCriteria(), 1_000));
     }
 
+    /**
+     * An entry without transaction id among the entries of a transaction, at the same date: PostgreSQL sorts a null
+     * first in descending order, the cursors compare it as an empty string.
+     */
+    public function testAnEntryWithoutTransactionIdInTheMiddleOfAPage(): void
+    {
+        $reader = new Reader($this->provider);
+        $query = $reader->createQuery(Post::class);
+        $all = $this->readAll($reader, new EntryCriteria(entities: [Post::class]), 1_000);
+        $id = null;
+        foreach ($all as $entry) {
+            if (\count(array_filter($all, static fn (Entry $other): bool => $other->transactionId === $entry->transactionId)) > 1) {
+                $id = $entry->id;
+
+                break;
+            }
+        }
+
+        $this->assertNotNull($id, 'A transaction with several entries.');
+        $query->getConnection()->statement(\sprintf('UPDATE %s SET transaction_id = NULL WHERE id = ?', $query->getTable()), [$id]);
+
+        $ids = static fn (array $entries): array => array_map(static fn (Entry $entry): ?int => $entry->id, $entries);
+        $expected = $ids($all);
+        sort($expected);
+        foreach ([1, 2] as $limit) {
+            $read = $ids($this->readAll($reader, new EntryCriteria(entities: [Post::class]), $limit));
+            sort($read);
+            $this->assertSame($expected, $read, \sprintf('Pages of %d entries.', $limit));
+        }
+    }
+
     public function testLegacyTablesNotUpgradedAreRefused(): void
     {
         $reader = new Reader($this->provider);

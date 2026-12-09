@@ -106,11 +106,6 @@ final class Query
     private ?string $entity = null;
 
     /**
-     * Root of the history the query reads (see RootQuery): its paths are those of the entries (Entry::$rootPath).
-     */
-    private ?RootFilter $historyRoot = null;
-
-    /**
      * Whether a null transaction id sorts as an empty string, like the cursors of RootQuery (by default, PostgreSQL
      * sorts nulls first in descending order, MySQL and SQLite last).
      */
@@ -398,17 +393,6 @@ final class Query
     }
 
     /**
-     * Makes the query read the history of a root: adds the root filter, whose paths are given to the entries
-     * (Entry::$rootPath) whatever the other root filters (of a read scope, for instance).
-     */
-    public function setHistoryRoot(RootFilter $filter): self
-    {
-        $this->historyRoot = $filter;
-
-        return $this->addFilter($filter);
-    }
-
-    /**
      * Sorts a null transaction id as an empty string, on every platform.
      *
      * @internal used by RootQuery
@@ -572,8 +556,8 @@ final class Query
     {
         $builder = $this->connection->table($this->table);
 
-        // the root of the history, or else the root filter of the query, or else of a constraint (a read scope)
-        $rootFilter = $this->historyRoot ?? $this->filters[self::ROOT][0] ?? array_find($this->constraints, static fn (array $filters): bool => [] !== $filters[self::ROOT])[self::ROOT][0] ?? null;
+        // the root filter of the query (the root of a history), or else of a constraint (a read scope)
+        $rootFilter = $this->filters[self::ROOT][0] ?? array_find($this->constraints, static fn (array $filters): bool => [] !== $filters[self::ROOT])[self::ROOT][0] ?? null;
         if ($rootFilter instanceof RootFilter) {
             // the path the entries were indexed under (see Entry::$rootPath)
             $rootPath = $rootFilter->getRootPathSQL($this);
