@@ -9,7 +9,9 @@ use DH\Auditor\Provider\Eloquent\Persistence\Reader\Reader;
 use DH\Auditor\Provider\Eloquent\Persistence\Schema\SchemaManager;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Post;
 use DH\Auditor\Provider\Eloquent\Tests\Traits\Schema\BlogSchemaSetupTrait;
+use Illuminate\Container\Container;
 use Illuminate\Database\Capsule\Manager;
+use Illuminate\Database\Connectors\ConnectionFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\MySqlConnection;
 use Illuminate\Database\Schema\Blueprint;
@@ -86,13 +88,16 @@ final class CompressionTest extends TestCase
     public function testTheTablePrefixOfTheConnectionIsHonoured(): void
     {
         $this->requiresMariaDb();
-        $connection = $this->getDefaultConnection();
-        $connection->setTablePrefix('app_');
+        // a connection of the same database whose tables are prefixed
+        $connection = new ConnectionFactory(new Container())->make([...$this->getDefaultConnection()->getConfig(), 'prefix' => 'app_'], 'prefixed');
+        $provider = $this->createEloquentProvider($this->createProviderConfiguration(['compression' => true]), $connection);
+        $provider->getConfiguration()->setEntities([Post::class => ['enabled' => true]]);
 
         try {
-            new SchemaManager($this->provider)->updateAuditSchema();
+            new SchemaManager($provider)->updateAuditSchema();
         } finally {
-            $connection->setTablePrefix('');
+            $provider->reset();
+            $connection->disconnect();
         }
 
         $this->assertSame(['diffs', 'extra_data'], $this->compressedColumns('app_posts_audit'));
