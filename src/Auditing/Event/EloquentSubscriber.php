@@ -339,7 +339,7 @@ final class EloquentSubscriber implements ResetInterface
         // Inside a test transaction, no TransactionCommitting is fired when a transaction of the application commits:
         // its changes are written by an after-commit callback, registered first on each transaction that begins so
         // that it runs before the callbacks of the application (those of the deepest transactions run first).
-        if (1 < $level && $this->isInTestTransaction($connection)) {
+        if ($this->isInTestTransaction($connection)) {
             $connection->afterCommit(fn () => $this->flushTestTransaction($connection));
         }
     }
@@ -505,7 +505,8 @@ final class EloquentSubscriber implements ResetInterface
     /**
      * Whether the connection runs inside a test transaction (Laravel's RefreshDatabase and DatabaseTransactions
      * traits): a transaction of level 1, begun without events and never committed, that the transaction manager of
-     * the connection leaves out of the transactions after-commit callbacks wait for. The subscriber treats it like the
+     * the connection leaves out of the transactions after-commit callbacks wait for (any pending transaction of the
+     * connection it leaves out: Laravel begins the test transaction first). The subscriber treats it like the
      * database itself, as Laravel does for these callbacks.
      */
     private function isInTestTransaction(Connection $connection): bool
@@ -522,7 +523,7 @@ final class EloquentSubscriber implements ResetInterface
         $applicable = $manager->callbackApplicableTransactions()->all();
         $name = $connection->getName();
         foreach ($manager->getPendingTransactions() as $record) {
-            if ($record instanceof DatabaseTransactionRecord && $record->connection === $name && 1 === $record->level && !\in_array($record, $applicable, true)) {
+            if ($record instanceof DatabaseTransactionRecord && $record->connection === $name && !\in_array($record, $applicable, true)) {
                 return true;
             }
         }
