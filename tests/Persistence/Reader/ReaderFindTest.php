@@ -240,12 +240,14 @@ final class ReaderFindTest extends TestCase
         $this->assertNotSame([], $reader->find(new EntryCriteria(entities: [Author::class]))->entries, 'The other tables are still read.');
         $this->assertNotSame([], $reader->find(new EntryCriteria(rootClass: Author::class, rootId: '1'))->entries, 'The history of another root does not read the table (no roots).');
 
-        // root paths leave the root's own table out (a root resolver: free paths)
+        // root paths leave the root's own table out
         $configuration = $this->provider->getConfiguration();
         $this->assertInstanceOf(Configuration::class, $configuration);
-        $configuration->setRootResolver(static fn (): array => []);
-        new SchemaManager($this->provider)->createRootIndexTable($this->provider->getStorageServiceForEntity(Author::class));
-        $this->assertSame([], $reader->find(new EntryCriteria(entities: [Author::class], rootClass: Post::class, rootId: '1', rootPaths: ['post']))->entries, 'Root paths leave the table of the root out.');
+        $entities = $configuration->getEntities();
+        $entities[Comment::class]['roots'] = ['post'];
+        $configuration->setEntities($entities);
+        new SchemaManager($this->provider)->createRootIndexTable($this->provider->getStorageServiceForEntity(Comment::class));
+        $this->assertSame([], $reader->find(new EntryCriteria(rootClass: Post::class, rootId: '1', rootPaths: ['post']))->entries, 'Root paths leave the table of the root out.');
     }
 
     /**
