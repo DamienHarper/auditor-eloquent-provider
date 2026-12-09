@@ -29,7 +29,7 @@ final class JsonFilterTest extends TestCase
      * Extra data of the authors created by createAuthors(), by name.
      */
     private const array EXTRA_DATA = [
-        'it' => ['department' => 'IT', 'level' => 3, 'admin' => true, 'user' => ['role' => 'admin'], 'ratio' => 1.5, 'path' => 'a/b', 'name' => 'Émile', 'note' => null, 'tags' => ['a', 'b'], 'codes' => ['7' => 'x']],
+        'it' => ['department' => 'IT', 'level' => 3, 'admin' => true, 'user' => ['role' => 'admin'], 'ratio' => 1.5, 'path' => 'a/b', 'name' => 'Émile', 'note' => null, 'tags' => ['a', 'b'], 'codes' => ['7' => 'x'], 'clé/1' => 'v'],
         'sales' => ['department' => 'Sales', 'level' => '3', 'admin' => false, 'user' => ['role' => 'user'], 'note' => 'x'],
         'percent' => ['department' => 'I%'],
         'none' => null,
@@ -176,6 +176,12 @@ final class JsonFilterTest extends TestCase
         yield 'NOT IN leaves out the missing keys and the JSON nulls' => [new JsonFilter('extra_data', 'note', ['y'], 'NOT IN'), ['sales']];
 
         yield 'NOT LIKE leaves out the JSON nulls' => [new JsonFilter('extra_data', 'note', 'y%', 'NOT LIKE'), ['sales']];
+
+        yield 'key with a slash and an accent' => [new JsonFilter('extra_data', 'clé/1', 'w', '!='), ['it']];
+
+        yield 'LIKE with a slash' => [new JsonFilter('extra_data', 'path', 'a/%', 'LIKE'), ['it']];
+
+        yield 'LIKE with an accent' => [new JsonFilter('extra_data', 'name', 'É%', 'LIKE'), ['it']];
 
         yield 'IN' => [new JsonFilter('extra_data', 'department', ['IT', 'Sales'], 'IN'), ['it', 'sales']];
 
@@ -325,6 +331,12 @@ final class JsonFilterTest extends TestCase
         yield 'NOT IN leaves out the missing keys and the JSON nulls' => [new JsonFilter('extra_data', 'note', ['y'], 'NOT IN'), ['sales']];
 
         yield 'NOT LIKE leaves out the JSON nulls' => [new JsonFilter('extra_data', 'note', 'y%', 'NOT LIKE'), ['sales']];
+
+        yield 'key with a slash and an accent' => [new JsonFilter('extra_data', 'clé/1', 'w', '!='), ['it']];
+
+        yield 'LIKE with a slash' => [new JsonFilter('extra_data', 'path', 'a/%', 'LIKE'), ['it']];
+
+        yield 'LIKE with an accent' => [new JsonFilter('extra_data', 'name', 'É%', 'LIKE'), ['it']];
 
         yield 'IN' => [new JsonFilter('extra_data', 'department', ['IT', 'Sales'], 'IN'), ['it', 'sales']];
 

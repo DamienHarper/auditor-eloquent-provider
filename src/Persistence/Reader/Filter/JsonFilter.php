@@ -172,7 +172,12 @@ final readonly class JsonFilter implements QueryAwareFilterInterface
             return [\sprintf('(CAST(%s AS jsonb) #>> ARRAY[%s])', $this->column, implode(', ', $keys)), $params];
         }
 
-        $params = ['json_path' => '$'.implode('', array_map(static fn (string $key): string => '."'.$key.'"', $this->keys))];
+        // MariaDB matches the keys of a text column as they are written: escaped by json_encode() (slashes, non-ASCII
+        // characters)
+        $quote = JsonPlatformHelper::MARIADB === $platform
+            ? static fn (string $key): string => json_encode($key, JSON_THROW_ON_ERROR)
+            : static fn (string $key): string => '"'.$key.'"';
+        $params = ['json_path' => '$'.implode('', array_map(static fn (string $key): string => '.'.$quote($key), $this->keys))];
 
         if (JsonPlatformHelper::SQLITE === $platform) {
             // json_extract() returns typed values: booleans as 1 and 0, numbers as numbers
@@ -203,14 +208,17 @@ final readonly class JsonFilter implements QueryAwareFilterInterface
 
     /**
      * LIKE patterns on the raw JSON text, for the databases without JSON support: they look for the last key of the
-     * path anywhere in the document, and suppose the JSON written without spaces. Like the native SQL, a document
-     * without the key only matches IS NULL.
+     * path anywhere in the document, and suppose the JSON written by the provider (json_encode(), no spaces). Like the
+     * native SQL, a missing key or a JSON null only matches IS NULL; but a JSON null under the same last key anywhere
+     * in the document leaves the row out of the negative operators.
      *
      * @return array{sql: string, params: array<string, string>}
      */
     private function fallbackSql(): array
     {
-        $key = '"'.$this->escapeLike($this->keys[\count($this->keys) - 1]).'":';
+        // the key and the values as the provider writes them: json_encode() escapes the slashes and the non-ASCII
+        // characters
+        $key = $this->escapeLike(json_encode($this->keys[\count($this->keys) - 1], JSON_THROW_ON_ERROR)).':';
         $like = \sprintf("%s LIKE :%%s ESCAPE '!'", $this->column);
         $notLike = \sprintf("%s NOT LIKE :%%s ESCAPE '!'", $this->column);
 
@@ -227,13 +235,13 @@ final readonly class JsonFilter implements QueryAwareFilterInterface
         }
 
         if (\in_array($this->operator, ['LIKE', 'NOT LIKE'], true)) {
-            // the pattern of the caller as a string value of the key, without escape character (the pattern may use
-            // any): a % or a _ of the key matches any character there
-            $params = ['json_like' => '%"'.$this->keys[\count($this->keys) - 1].'":"'.$this->text($this->value, $this->operator).'"%'];
+            // the pattern of the caller as a string value of the key, its % and _ kept as wildcards
+            $pattern = str_replace('!', '!!', mb_substr(json_encode($this->text($this->value, $this->operator), JSON_THROW_ON_ERROR), 1, -1));
+            $params = ['json_like' => '%'.$key.'"'.$pattern.'"%'];
 
             return 'LIKE' === $this->operator
-                ? ['sql' => \sprintf('%s LIKE :json_like', $this->column), 'params' => $params]
-                : ['sql' => \sprintf('(%s AND %s NOT LIKE :json_like)', $present, $this->column), 'params' => [...$params, ...$presentParams]];
+                ? ['sql' => \sprintf($like, 'json_like'), 'params' => $params]
+                : ['sql' => \sprintf('(%s AND %s)', $present, \sprintf($notLike, 'json_like')), 'params' => [...$params, ...$presentParams]];
         }
 
         $positive = \in_array($this->operator, ['=', 'IN'], true);
