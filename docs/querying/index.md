@@ -294,8 +294,9 @@ $reader->find(new EntryCriteria(rootClass: App\Model\Author::class, rootId: '1',
 - Without `entities`, the models the current user cannot read are skipped, in the history of a root too; naming one
   throws `AccessDeniedException`. The read scope applies to every audit table read.
 - The audit tables read must be upgraded to schema v2 (`updateAuditSchema()`), otherwise `find()` throws an
-  `InvalidArgumentException`; in an upgraded table, `transactionId` also finds the entries written before schema v2
-  by their `transaction_hash`.
+  `InvalidArgumentException` (with a root, only the tables of the root and of the models with roots are read); in an
+  upgraded table, the entries written before schema v2 stand for their transaction by their `transaction_hash`:
+  `transactionId` finds them, and a page keeps them whole.
 - `since` is inclusive and `until` exclusive, compared to the microsecond in the auditor timezone. `changedFields`
   needs a database with JSON search, like `ChangedFieldFilter`.
 - With a root, `entities` narrows the models read (the root's own included), as the `include` option of

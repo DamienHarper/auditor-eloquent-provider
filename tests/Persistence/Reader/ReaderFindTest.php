@@ -249,7 +249,8 @@ final class ReaderFindTest extends TestCase
         foreach ([Post::class, Comment::class] as $entity) {
             $table = $reader->createQuery($entity)->getTable();
             Manager::connection()->statement(\sprintf('ALTER TABLE %s ADD transaction_hash VARCHAR(40) NULL', $table));
-            foreach (['hash-1', 'hash-2'] as $hash) {
+            // the most recent transaction first: the ids do not give the order of the transactions
+            foreach (['hash-2', 'hash-1'] as $hash) {
                 Manager::table($table)->insert(['schema_version' => 1, 'type' => 'update', 'object_id' => '1', 'diffs' => '{}', 'transaction_hash' => $hash, 'created_at' => '2030-01-01 00:00:00']);
             }
         }
