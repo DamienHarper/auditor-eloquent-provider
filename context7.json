@@ -1,0 +1,17 @@
+{
+  "$schema": "https://context7.com/schema/context7.json",
+  "projectTitle": "auditor-eloquent-provider",
+  "description": "Eloquent ORM provider for the auditor PHP audit log library: tracks inserts, updates, removals and many-to-many changes of Eloquent models in audit tables and queries them with a reader.",
+  "folders": [
+    "docs",
+    "skills"
+  ],
+  "excludeFiles": [
+    "contributing.md"
+  ],
+  "rules": [
+    "Laravel applications install damienharper/auditor-laravel, which requires and configures this provider.",
+    "Only changes made through Eloquent model events are audited: query builder bulk updates (Model::query()->update()) and raw SQL are not.",
+    "A Laravel application needs Laravel 13: auditor 5 requires Symfony 8.1 components, which Laravel 11 and 12 cannot install."
+  ]
+}
