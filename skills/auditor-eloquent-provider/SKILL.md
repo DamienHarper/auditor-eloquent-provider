@@ -1,0 +1,261 @@
+---
+name: auditor-eloquent-provider
+description: "Use when auditing Eloquent models with damienharper/auditor-eloquent-provider 1.x (the Eloquent provider of the auditor audit-log library) outside auditor-laravel or below it: standalone setup with Illuminate Database, configuration, #[Auditable]/#[Ignore]/#[Mask]/#[Security]/#[DiffLabel]/#[AuditRoot] attributes, audit tables, transactions, reading audits with the Reader, Query, filters and root histories, retention, snapshots and export. Targets the 1.x line (auditor 5.x)."
+---
+
+# auditor-eloquent-provider (1.x)
+
+Eloquent ORM provider of [`damienharper/auditor`](https://github.com/DamienHarper/auditor). It listens to Eloquent model
+events, turns the changes of audited models into audit entries (insert, update, remove, associate, dissociate) and writes
+them to one audit table per model table (`posts` → `posts_audit`). Inside a database transaction, the entries are
+written **in that transaction, just before its `COMMIT`**. It also reads them back (`Reader`, `Query`, filters, root
+histories).
+
+Namespace: `DH\Auditor\Provider\Eloquent`; core classes (`Auditor`, `Configuration`, attributes, `Entry`): `DH\Auditor`.
+The audit format (schema v2) is the one of `auditor-doctrine-provider` 2.x.
+
+## Laravel application? Use auditor-laravel
+
+In a Laravel application, install `damienharper/auditor-laravel` instead of wiring the provider by hand: it creates the
+`Auditor`, the provider and its services from `config/auditor.php`, wires the user, IP and role checks to `Auth` and
+`Gate`, and adds the Artisan commands and a viewer. Read its docs; this skill then still applies to attributes, audit
+tables and the `Reader`.
+
+## Versions
+
+| Provider | auditor (core) | PHP | Illuminate (database, events, container) | Symfony components |
+|---|---|---|---|---|
+| 1.x (current) | ^5.1 | >= 8.4 | 11, 12 or 13 | ^8.1 (`event-dispatcher`, `options-resolver`, `uid`) |
+
+A **Laravel** application needs **Laravel 13**: Laravel 11 and 12 pin Symfony 7, and auditor 5 needs Symfony 8.1.
+Illuminate Database 11 and 12 remain usable standalone. Supported databases: MySQL, MariaDB, PostgreSQL, SQLite.
+
+## Standalone setup
+
+```php
+use DH\Auditor\Auditor;
+use DH\Auditor\Configuration as AuditorConfiguration;
+use DH\Auditor\User\User;
+use DH\Auditor\Provider\Eloquent\Configuration;
+use DH\Auditor\Provider\Eloquent\EloquentProvider;
+use DH\Auditor\Provider\Eloquent\Persistence\Schema\SchemaManager;
+use DH\Auditor\Provider\Eloquent\Service\AuditingService;
+use DH\Auditor\Provider\Eloquent\Service\StorageService;
+use Illuminate\Database\Capsule\Manager;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Events\Dispatcher;
+use Symfony\Component\EventDispatcher\EventDispatcher;
+
+// 1. Eloquent (skip under Laravel). The Model dispatcher and the Connection dispatcher MUST be the same
+//    instance: the transaction events and the pivot events go through it.
+$capsule = new Manager();
+$capsule->addConnection([...]);
+$capsule->setAsGlobal();
+$capsule->bootEloquent();
+$dispatcher = new Dispatcher();
+Model::setEventDispatcher($dispatcher);
+Manager::connection()->setEventDispatcher($dispatcher);
+
+// 2. Core auditor: a Symfony dispatcher (NOT the Illuminate one) carries the LifecycleEvents to the providers
+$auditorConfiguration = new AuditorConfiguration(['timezone' => 'UTC']);
+$auditorConfiguration->setUserProvider(fn (): ?User => new User('42', 'alice', App\Models\User::class)); // id, username, class
+$auditorConfiguration->setSecurityProvider(fn (): array => [$clientIp, $guardName]);  // [ip, firewall]
+$auditor = new Auditor($auditorConfiguration, new EventDispatcher());
+
+// 3. Provider
+$provider = new EloquentProvider(new Configuration([
+    'table_suffix' => '_audit',
+    'entities' => [App\Models\Post::class => ['enabled' => true]], // merged with the #[Auditable] models
+]));
+$connection = Manager::connection();
+$provider->registerAuditingService(new AuditingService('default', $connection)); // subscribes to the model events
+$provider->registerStorageService(new StorageService('default', $connection));   // where audit rows are written
+$auditor->registerProvider($provider);
+
+// 4. Create / upgrade the audit tables (idempotent: safe on every deploy)
+(new SchemaManager($provider))->updateAuditSchema();
+```
+
+### Provider options (`DH\Auditor\Provider\Eloquent\Configuration`)
+
+| Option | Default | Purpose |
+|---|---|---|
+| `table_prefix` / `table_suffix` | `''` / `'_audit'` | Audit table name: `{prefix}{table}{suffix}` |
+| `ignored_columns` | `[]` | Attributes never audited, for every model |
+| `entities` | `[]` | Per model: `enabled`, `ignored_columns`, `audited_columns` (allowlist), `roles` (`['view' => [...]]`), `masks`, `roots`, `diff_label_resolvers`, `max_age`, `max_entries` |
+| `storage_mapper` | `null` | `fn (string $model, array $storageServices): StorageService`; **required** with several storage services |
+| `mask_secret` | `null` | Key of the `MaskStrategy::KeyedHash` hashes |
+| `full_snapshot_on_remove` | `false` | A `remove` entry records every audited attribute as `old` |
+| `skip_disabled_entities` | `false` | No audit table for models configured `enabled: false` |
+| `ignored_columns_resolver` | `null` | `fn (Model $model): list<string>`, attributes to ignore per model instance |
+| `entity_label_resolver` | `null` | `fn (Model $model): ?string`, label of a model in the diffs |
+| `root_resolver` | `null` | `fn (Model $model): array<string, ?Model>`, extra audit roots |
+| `read_scope` | `null` | `fn (Query $query, string $model): void`, restricts every query of the reader |
+| `batch_size` | `0` | Write the entries of a transaction with multi-row `INSERT` statements |
+| `compression` | `false` | MariaDB only: `diffs` / `extra_data` as `JSON COMPRESSED` |
+| `viewer` | `true` | Viewer settings read by the integrations |
+
+Column options take **attribute names** (the keys of `$model->getAttributes()`). Ignoring always wins over
+`audited_columns`. At runtime: `$configuration->enableAuditFor(Post::class)` / `disableAuditFor()`,
+`$provider->isAudited(Post::class)`, `isAuditedField(Post::class, 'title')`, and `$auditor->disableAuditing()`.
+
+## Model attributes (from the core, `DH\Auditor\Attribute`)
+
+```php
+use DH\Auditor\Attribute\{Auditable, AuditRoot, DiffLabel, Ignore, Mask, Security};
+use DH\Auditor\Masking\MaskStrategy;
+
+#[Auditable]                                    // enabled: true, maxAge: 'P7Y', maxEntries: 10_000 optional
+#[Security(view: ['ROLE_ADMIN'])]               // only declares roles: the core role_checker enforces them
+#[Ignore(field: 'remember_token')]              // class form with field: (model attributes are not PHP properties)
+#[Mask(field: 'password')]                      // stored as "***"
+#[Mask(field: 'email', strategy: MaskStrategy::KeyedHash)] // HMAC-SHA256 keyed with mask_secret
+#[DiffLabel(resolver: CategoryResolver::class, field: 'category_id')] // {value, label} in the diffs
+#[AuditRoot('post')]                            // index the entries under the post of the comment
+#[AuditRoot('post.author')]                     // and under its author
+class Comment extends Model
+{
+    public function post(): BelongsTo { return $this->belongsTo(Post::class); }
+}
+```
+
+- `#[Auditable]` adds a model; a model listed in `entities` is audited without it. Programmatic options win option by
+  option; `ignored_columns` and `roots` are merged, `masks` and `diff_label_resolvers` merged field by field.
+- `#[DiffLabel]` resolvers (`DH\Auditor\Contract\DiffLabelResolverInterface`) are looked up through a PSR-11 container:
+  `$provider->setDiffLabelResolverLocator($container)`; without it, values are stored without label.
+- `#[AuditRoot]` paths are chains of single-valued relations (`belongsTo`, `hasOne`, `morphOne`, `morphTo`,
+  `hasOneThrough`); a collection relation throws.
+- A `keyed_hash` mask without `mask_secret` throws at the first event of the model, before anything is written.
+
+## What is recorded
+
+- `insert`, `update`, `remove`: field diffs of the audited attributes, as `{"source": {...}, "changes": {"title":
+  {"old": ..., "new": ...}}}`. A generated (incrementing) key is left out of the insert changes (the `source` holds it).
+- Attributes with a JSON cast (`array`, `json`, `object`, `collection`, `AsArrayObject`, `AsCollection`; not the
+  encrypted casts) are recorded as JSON deep diffs, listed in `deep_diffs`.
+- `associate`, `dissociate`: many-to-many changes, **only through a custom pivot model**
+  (`->belongsToMany(Tag::class)->using(PostTag::class)`); a plain `attach()` / `detach()` writes raw SQL and fires no
+  model event.
+- `forceDelete()` of a soft-deleted model is a `remove`.
+
+## Transactions
+
+- Inside `DB::transaction()` / `beginTransaction()`, the changes are buffered and written in that transaction, just
+  before its `COMMIT`; a failure rolls the transaction back and the exception is thrown.
+- Nested transactions belong to the outermost one; a rolled-back nested transaction leaves no entries.
+- Outside a transaction (auto-commit), each entry is written right after the save, in its own statement.
+- Laravel test transactions (`RefreshDatabase`, `DatabaseTransactions`) are handled: changes outside an application
+  transaction are written right away, those of an application transaction when it commits.
+- Audit entries stored on another connection are written before the `COMMIT`, but outside its transaction.
+- Long-running workers (queue, Octane): call `$provider->reset()` between jobs (`ResetInterface`) to clear the cached
+  statements and the transaction state.
+
+## Audit tables (schema v2)
+
+Columns: `id`, `schema_version` (2), `type`, `object_id`, `discriminator`, `transaction_id` (ULID), `diffs` (JSON),
+`extra_data` (JSON), `blame_id`, `blame` (JSON: `username`, `user_fqdn`, `user_firewall`, `ip`, plus `impersonator`
+and `via`), `created_at` (microseconds). `{table_prefix}audit_root` indexes entries under their audit roots.
+`SchemaManager::updateAuditSchema()` creates missing tables and **upgrades legacy tables in place** (no migrate
+command): old rows keep `schema_version` 1 and stay readable.
+
+## Reading audits
+
+```php
+use DH\Auditor\Provider\Eloquent\Persistence\Reader\Reader;
+use DH\Auditor\Provider\Eloquent\Persistence\Reader\Query;
+use DH\Auditor\Provider\Eloquent\Persistence\Reader\Filter\{DateRangeFilter, JsonFilter};
+
+$reader = new Reader($provider);
+$query = $reader->createQuery(Post::class, ['object_id' => 42, 'type' => 'update', 'page_size' => 20]);
+$entries = $query->execute();         // list<Entry>, most recent first
+$total = $query->count();
+$result = $reader->paginate($query, page: 2, pageSize: 25);
+
+$query->addFilter(new DateRangeFilter(Query::CREATED_AT, new \DateTimeImmutable('-7 days')));
+$query->addFilter(new JsonFilter('extra_data', 'tenant', $tenantId));   // value at a JSON path, compared as text
+$reader->getAuditsByTransactionId($ulid);                               // every entry of one transaction
+```
+
+- `createQuery()` options: `object_id`, `type`, `blame_id` (`user_id`), `transaction_id`, `changed_field`,
+  `blame_origin` (`http`, `console`, `messenger`, `system`), `root` (`[RootClass, id, paths?]`), `page`, `page_size`.
+- Filters (`...\Reader\Filter\`): `SimpleFilter`, `DateRangeFilter` (inclusive bounds, compared to the microsecond
+  and without conversion: give them in the auditor timezone), `RangeFilter`, `NullFilter`, `JsonFilter`, `ChangedFieldFilter`, `BlameOriginFilter`,
+  `ImpersonatorFilter`, `RootFilter`. `ChangedFieldFilter`, `BlameOriginFilter` and `ImpersonatorFilter` need native
+  JSON (MySQL 5.7, MariaDB 10.2.3, PostgreSQL 9.4, SQLite 3.38); `JsonFilter` falls back to `LIKE` patterns without it
+  (`strict: true` throws instead).
+- A model whose `view` roles the user lacks throws `AccessDeniedException` (through the core `role_checker`).
+- Pages of actions: `$query->transactions(limit: 25, offset: 0)` (`TransactionSummary` list) and
+  `countTransactions()`, rather than paginating entries.
+- History of a root across audit tables: `$reader->createRootQuery(Post::class, 42)` → `RootQuery`;
+  `fetch(20, after: $cursor)` or `fetchTransactions(20)` return a `RootPage` (`entries`, `group()`, `lastCursor`).
+  Only the role of the root is checked.
+- Provider-agnostic: `$reader->find(new EntryCriteria(...), 20, $after)` returns an `EntryPage` (core
+  `AuditReaderInterface`); `getReadableEntities()` lists the models the user can read.
+- `$reader->getLastChanges(Post::class, 42, ['title'])` gives the last `Change` per field;
+  `getFieldHistory(Post::class, 42, 'title')` returns a `Query`.
+
+### `Entry` (`DH\Auditor\Model\Entry`)
+
+`$entry->type` is a plain string, `$entry->extraData` is already decoded (no `json_decode()`), `$entry->blame` is the
+decoded blame with the `username`, `userFqdn`, `userFirewall`, `ip`, `impersonator` and `via` shortcuts;
+`getDiffs()` returns the `changes`, `getDiffSource()` / `getDiffTarget()` the summaries, `isDeepDiff($field)` tells a
+JSON deep diff. There is no `transactionHash`: `transactionId` is a ULID.
+
+## Retention, snapshots, export
+
+Services for commands or scheduled jobs (auditor-laravel wraps them in `audit:clean`, `audit:snapshot`,
+`audit:export`, `audit:roots:rebuild`):
+
+- `Persistence\Retention\RetentionPruner`: `pruneEntity($model, $policy, $defaultCutoff, dryRun:)` deletes by
+  `max_age` / `max_entries` (from the options or `#[Auditable(maxAge:, maxEntries:)]`) and the orphan root rows.
+- `Auditing\Snapshot\Snapshotter`: `snapshot(Post::class, batchSize: 500)` records the current rows as `insert`
+  entries flagged `"snapshot": true`, skipping models that already have a history unless `force: true`.
+- `Persistence\Export\AuditExporter`: `export($write, format: 'ndjson'|'json'|'csv', entities: [...], from:, to:,
+  anonymize:)` through the `Reader` (roles and `read_scope` apply).
+- `Auditing\Root\RootIndexRebuilder`: `rebuild(?array $models, bool $dryRun)` indexes existing entries under their
+  roots by replaying the diffs.
+
+## Several databases
+
+Register one `AuditingService` per audited connection and one `StorageService` per audit connection. With more than
+one `StorageService`, `storage_mapper` is **required** (otherwise `ProviderException`). Audits on another connection
+are not atomic with the application transaction.
+
+## What is NOT audited
+
+- Query builder bulk operations (`Model::query()->update([...])`, `delete()` on a query), `DB::statement()` and raw
+  SQL: they fire no model event.
+- `attach()` / `detach()` / `sync()` without a custom pivot model (`->using()`).
+- Models with a composite primary key.
+- Changes made while `$auditor->disableAuditing()` is in force or the model is disabled.
+
+## Common mistakes
+
+- Giving Eloquent and the connection two different Illuminate dispatchers: no pivot entries, and the transaction
+  events are lost.
+- Passing the Illuminate dispatcher to `new Auditor()`: it takes a Symfony `EventDispatcherInterface`.
+- Putting `#[Ignore]` / `#[Mask]` / `#[DiffLabel]` on a PHP property for a model attribute: model attributes are
+  not declared properties, so use the class-level form with `field:`.
+- Putting SQL expressions or relation names in `ignored_columns` / `audited_columns`: they take attribute names.
+- Paginating entries to show N actions per page: use `transactions()` / `fetchTransactions()`.
+- Calling `json_decode()` on `$entry->extraData`, or reading `$entry->transactionHash`.
+- Reading `$payload['id']` in a `LifecycleEvent` listener with `batch_size > 0`: buffered entries have no id yet.
+- Registering several `StorageService`s without `storage_mapper`.
+- Forgetting `updateAuditSchema()` after adding an audited model or a `root_resolver`.
+- Not calling `$provider->reset()` between the jobs of a long-running worker.
+
+## Documentation
+
+Published docs (https://damienharper.github.io/auditor-docs/auditor-eloquent-provider):
+
+- Quick start: https://damienharper.github.io/auditor-docs/auditor-eloquent-provider/getting-started/quick-start
+- Configuration: https://damienharper.github.io/auditor-docs/auditor-eloquent-provider/providers/eloquent/configuration
+- Attributes: https://damienharper.github.io/auditor-docs/auditor-eloquent-provider/providers/eloquent/attributes
+- Schema, retention, snapshots and export: https://damienharper.github.io/auditor-docs/auditor-eloquent-provider/providers/eloquent/schema
+- Services and workers: https://damienharper.github.io/auditor-docs/auditor-eloquent-provider/providers/eloquent/services
+- Multi-database: https://damienharper.github.io/auditor-docs/auditor-eloquent-provider/providers/eloquent/multi-database
+- Querying: https://damienharper.github.io/auditor-docs/auditor-eloquent-provider/querying
+- Filters: https://damienharper.github.io/auditor-docs/auditor-eloquent-provider/querying/filters
+- Entry: https://damienharper.github.io/auditor-docs/auditor-eloquent-provider/querying/entry
+- Extra data: https://damienharper.github.io/auditor-docs/auditor-eloquent-provider/extra-data
+- Laravel integration: https://github.com/DamienHarper/auditor-laravel
