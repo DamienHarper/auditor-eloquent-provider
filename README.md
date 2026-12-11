@@ -17,21 +17,33 @@ transaction is rolled back. Outside a transaction, they are written right away. 
 MariaDB, PostgreSQL and SQLite, and should work with the other databases of Illuminate Database,
 which are not tested.
 
-- **Laravel application?** Laravel 13 is required: `auditor` 5 needs Symfony 8.1 components, which
-  Laravel 11 and 12 cannot install. Illuminate Database 11 and 12 remain supported for standalone use.
+- **Laravel application?** Install [`auditor-laravel`](https://github.com/DamienHarper/auditor-laravel) instead:
+  it requires this package and wires everything (configuration, Artisan commands, viewer). Laravel 13 is required:
+  `auditor` 5 needs Symfony 8.1 components, which Laravel 11 and 12 cannot install. Illuminate Database 11 and 12
+  remain supported for standalone use.
 - **Bulk queries are not audited:** `Model::query()->update([...])` and `Model::query()->delete()` bypass the
   Eloquent model events. Many-to-many changes are audited through a custom `Pivot` model.
 
 
+## Using an AI coding agent?
+This package ships an [Agent Skill](https://agentskills.io) in [`skills/auditor-eloquent-provider/`](skills/auditor-eloquent-provider/SKILL.md)
+(`vendor/damienharper/auditor-eloquent-provider/skills/` once installed) describing the provider. The copy in `vendor/` matches your installed version; the marketplace serves the current major.
+With Claude Code:
+```
+/plugin marketplace add DamienHarper/auditor
+/plugin install auditor-eloquent-provider@auditor
+```
+The documentation is also available as [llms.txt](https://damienharper.github.io/auditor-docs/llms.txt).
+
+
 ## Official Documentation
-`auditor-eloquent-provider` documentation can be found in the [docs/](docs/) folder: start with the
-[installation](docs/getting-started/installation.md) and the [quick start](docs/getting-started/quick-start.md).
+`auditor-eloquent-provider` documentation can be found [here](https://damienharper.github.io/auditor-docs/auditor-eloquent-provider) or locally in the [docs/](docs/) folder.
 
 
 ## Version Information
 | Version | Status                      | Requirements                                                 |
 |:--------|:----------------------------|:-------------------------------------------------------------|
-| 1.x     | Active development :rocket: | PHP >= 8.4, Illuminate Database 11, 12 or 13, auditor >= 5.0 |
+| 1.x     | Active development :rocket: | PHP >= 8.4, Illuminate Database 11, 12 or 13, auditor >= 5.1 |
 
 Changelog is available in the [releases](https://github.com/DamienHarper/auditor-eloquent-provider/releases).
 
