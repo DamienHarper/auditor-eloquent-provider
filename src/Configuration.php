@@ -121,7 +121,7 @@ final class Configuration implements ConfigurationInterface
             return $config['enabled'];
         }
 
-        // "viewer" is disabled by default
+        // a value that is neither a bool nor an array disables the viewer
         return \is_bool($config) && $config;
     }
 
@@ -655,6 +655,22 @@ final class Configuration implements ConfigurationInterface
             ->setAllowedTypes('batch_size', 'int')
             ->setAllowedValues('batch_size', static fn (int $value): bool => $value >= 0)
             ->setAllowedTypes('compression', 'bool')
+            // descriptions of the generated options table of docs/providers/eloquent/configuration.md
+            ->setInfo('table_prefix', 'Prefix of the audit table names')
+            ->setInfo('table_suffix', 'Suffix of the audit table names')
+            ->setInfo('ignored_columns', 'Columns ignored in every model (see [Ignored Columns](#-ignored-columns))')
+            ->setInfo('entities', 'Audited models and their options, keyed by class name (see [Model Configuration](#-model-configuration))')
+            ->setInfo('viewer', 'Enables the audit viewer of an integration, or configures it (see [Viewer Configuration](#-viewer-configuration))')
+            ->setInfo('storage_mapper', 'Callable, or class name of an invokable class without constructor arguments, choosing the storage service of a model; required with several storage services (see [Storage Mapper](#-storage-mapper))')
+            ->setInfo('mask_secret', 'Key of the `#[Mask(strategy: MaskStrategy::KeyedHash)]` hashes (`setMaskSecret()` at runtime)')
+            ->setInfo('full_snapshot_on_remove', 'Records every audited attribute of a removed model (see [Full Snapshot on Remove](#-full-snapshot-on-remove))')
+            ->setInfo('skip_disabled_entities', 'No audit table for the models disabled by their configuration (see [Skipping Disabled Entities](#-skipping-disabled-entities))')
+            ->setInfo('ignored_columns_resolver', 'Callable returning the attributes to ignore for a model (see [Ignoring Columns per Model Instance](#ignoring-columns-per-model-instance))')
+            ->setInfo('entity_label_resolver', 'Callable building the label of a model written in the diffs (see [Model Labels](#-model-labels))')
+            ->setInfo('read_scope', 'Callable applied to every query the reader creates, to restrict what can be read (see [Read scope](../../querying/index.md#-read-scope))')
+            ->setInfo('root_resolver', 'Callable returning extra audit roots of a model (see [`#[AuditRoot]`](attributes.md#-auditroot))')
+            ->setInfo('batch_size', 'Rows buffered in a transaction before they are written with multi-row `INSERT` statements (0 or more), 0 for one `INSERT` per entry (see [Batch INSERT](#-batch-insert))')
+            ->setInfo('compression', 'Stores the `diffs` and `extra_data` columns compressed, MariaDB only (see [Compression](#-compression))')
         ;
     }
 

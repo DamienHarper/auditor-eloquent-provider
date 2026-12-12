@@ -36,23 +36,27 @@ $configuration = new Configuration([
 
 ### Options Reference
 
-| Option           | Type              | Default    | Description                                      |
-|------------------|-------------------|------------|--------------------------------------------------|
-| `table_prefix`   | `string`          | `''`       | Prefix for audit table names                     |
-| `table_suffix`   | `string`          | `'_audit'` | Suffix for audit table names                     |
-| `ignored_columns`| `array`           | `[]`       | Columns to ignore globally across all models     |
-| `entities`       | `array`           | `[]`       | Model-specific configuration                     |
-| `viewer`         | `bool\|array`     | `true`     | Enable/configure the audit viewer                |
-| `storage_mapper` | `callable\|null`  | `null`     | Callback to route audits to storage services     |
-| `mask_secret`    | `string\|null`    | `null`     | Key of the `#[Mask(strategy: MaskStrategy::KeyedHash)]` hashes (`setMaskSecret()` at runtime; see [the mask secret](https://damienharper.github.io/auditor-docs/auditor/concepts/masking#-the-mask-secret)) |
-| `full_snapshot_on_remove` | `bool`   | `false`    | Record every audited attribute of a removed model (see below) |
-| `skip_disabled_entities` | `bool`    | `false`    | No audit table for models disabled by their configuration (see below) |
-| `ignored_columns_resolver` | `callable\|null` | `null` | Returns the attributes to ignore for a given model (see below) |
-| `entity_label_resolver` | `callable\|null` | `null` | Builds the label of a model written in the diffs (see below) |
-| `root_resolver` | `callable\|null` | `null` | Returns extra audit roots of a model (see [`#[AuditRoot]`](attributes.md#-auditroot)) |
-| `read_scope`    | `callable\|null` | `null` | Applied to every query the reader creates, to restrict what can be read (see [Read scope](../../querying/index.md#-read-scope)) |
-| `batch_size`     | `int`             | `0`        | Write the entries of a transaction with multi-row `INSERT` statements (see below) |
-| `compression`    | `bool`            | `false`    | Store `diffs`/`extra_data` compressed (MariaDB, see below) |
+<!-- reference:options -->
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `table_prefix` | `string` | `''` | Prefix of the audit table names |
+| `table_suffix` | `string` | `'_audit'` | Suffix of the audit table names |
+| `ignored_columns` | `array` | `[]` | Columns ignored in every model (see [Ignored Columns](#-ignored-columns)) |
+| `entities` | `array` | `[]` | Audited models and their options, keyed by class name (see [Model Configuration](#-model-configuration)) |
+| `viewer` | `bool\|array` | `true` | Enables the audit viewer of an integration, or configures it (see [Viewer Configuration](#-viewer-configuration)) |
+| `storage_mapper` | `null\|string\|callable` | `null` | Callable, or class name of an invokable class without constructor arguments, choosing the storage service of a model; required with several storage services (see [Storage Mapper](#-storage-mapper)) |
+| `mask_secret` | `null\|string` | `null` | Key of the `#[Mask(strategy: MaskStrategy::KeyedHash)]` hashes (`setMaskSecret()` at runtime) |
+| `full_snapshot_on_remove` | `bool` | `false` | Records every audited attribute of a removed model (see [Full Snapshot on Remove](#-full-snapshot-on-remove)) |
+| `skip_disabled_entities` | `bool` | `false` | No audit table for the models disabled by their configuration (see [Skipping Disabled Entities](#-skipping-disabled-entities)) |
+| `ignored_columns_resolver` | `null\|callable` | `null` | Callable returning the attributes to ignore for a model (see [Ignoring Columns per Model Instance](#ignoring-columns-per-model-instance)) |
+| `entity_label_resolver` | `null\|callable` | `null` | Callable building the label of a model written in the diffs (see [Model Labels](#-model-labels)) |
+| `read_scope` | `null\|callable` | `null` | Callable applied to every query the reader creates, to restrict what can be read (see [Read scope](../../querying/index.md#-read-scope)) |
+| `root_resolver` | `null\|callable` | `null` | Callable returning extra audit roots of a model (see [`#[AuditRoot]`](attributes.md#-auditroot)) |
+| `batch_size` | `int` | `0` | Rows buffered in a transaction before they are written with multi-row `INSERT` statements (0 or more), 0 for one `INSERT` per entry (see [Batch INSERT](#-batch-insert)) |
+| `compression` | `bool` | `false` | Stores the `diffs` and `extra_data` columns compressed, MariaDB only (see [Compression](#-compression)) |
+<!-- /reference -->
+
+Where to keep the mask secret and what changing it does: [The mask secret](https://damienharper.github.io/auditor-docs/auditor/concepts/masking#-the-mask-secret).
 
 ## 📛 Table Naming
 
