@@ -75,10 +75,13 @@ final class TransactionProcessorTest extends TestCase
         $entry = $entries[0];
         $diffs = $entry->getDiffs();
         $this->assertSame(Post::class, $diffs['source']['class']);
+        $this->assertSame('tags', $diffs['source']['field']);
         $this->assertSame(Tag::class, $diffs['target']['class']);
         $this->assertSame('tags', $diffs['target']['table']);
         $this->assertNotNull($diffs['target']['id']);
-        $this->assertSame(Tag::class.'#'.$diffs['target']['id'], $diffs['target']['label']);
+        $this->assertNull($diffs['target']['field']);
+        // the related model is read for its label (Tag::__toString())
+        $this->assertSame((string) Tag::query()->findOrFail($diffs['target']['id']), $diffs['target']['label']);
         $this->assertTrue($diffs['is_owning_side']);
         $this->assertSame('post_tag', $diffs['join_table']);
         $target = $entry->getDiffTarget();

@@ -135,7 +135,8 @@ class Comment extends Model
   encrypted casts) are recorded as JSON deep diffs, listed in `deep_diffs`.
 - `associate`, `dissociate`: many-to-many changes, **only through a custom pivot model**
   (`->belongsToMany(Tag::class)->using(PostTag::class)`); a plain `attach()` / `detach()` writes raw SQL and fires no
-  model event.
+  model event. The entry is recorded on the parent under the relation name (`source.field`: `tags`), with the label
+  of the related model (`target.label`); `ignored_columns` / `#[Ignore(field: 'tags')]` skip a relation.
 - `forceDelete()` of a soft-deleted model is a `remove`.
 
 ## Transactions
@@ -236,7 +237,8 @@ are not atomic with the application transaction.
 - Passing the Illuminate dispatcher to `new Auditor()`: it takes a Symfony `EventDispatcherInterface`.
 - Putting `#[Ignore]` / `#[Mask]` / `#[DiffLabel]` on a PHP property for a model attribute: model attributes are
   not declared properties, so use the class-level form with `field:`.
-- Putting SQL expressions or relation names in `ignored_columns` / `audited_columns`: they take attribute names.
+- Putting SQL expressions in `ignored_columns` / `audited_columns`: they take attribute names (and, in
+  `ignored_columns`, many-to-many relation names).
 - Paginating entries to show N actions per page: use `transactions()` / `fetchTransactions()`.
 - Calling `json_decode()` on `$entry->extraData`, or reading `$entry->transactionHash`.
 - Reading `$payload['id']` in a `LifecycleEvent` listener with `batch_size > 0`: buffered entries have no id yet.

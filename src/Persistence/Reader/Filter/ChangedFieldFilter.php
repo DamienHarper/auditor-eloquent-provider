@@ -14,8 +14,8 @@ use DH\Auditor\Provider\Eloquent\Persistence\Reader\Query;
  * Matches, whatever the operation type:
  *  - schema v2 entries whose `changes` contain the field: inserts, updates, and removes recorded with a full snapshot;
  *  - legacy entries (schema_version = 1) of type insert or update whose diff has the field as a top-level key;
- *  - associate/dissociate entries recorded on the field (`source.field`). The pivot entries written by this provider
- *    do not know their relation (`source.field` is null): they never match.
+ *  - associate/dissociate entries recorded on the field (`source.field`): the relation of a pivot entry, null (never
+ *    matched) when the pivot model was saved or deleted outside of the relation methods.
  *
  * Removes recorded without a full snapshot carry no field and never match. Given several fields, an entry matches when
  * it touches any of them. Requires native JSON support (see JsonPlatformHelper::isJsonSearchSupported()).

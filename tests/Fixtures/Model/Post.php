@@ -47,4 +47,12 @@ class Post extends Model implements \Stringable
     {
         return $this->belongsToMany(Tag::class, 'post_tag')->using(PostTagPivot::class);
     }
+
+    /**
+     * Table post_comment: only created by the tests that use it.
+     */
+    public function featuredComments(): BelongsToMany
+    {
+        return $this->belongsToMany(Comment::class, 'post_comment')->using(PostCommentPivot::class);
+    }
 }

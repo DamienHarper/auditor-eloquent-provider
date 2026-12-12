@@ -103,12 +103,17 @@ With `full_snapshot_on_remove`, `changes` holds every audited attribute before t
 **`associate` / `dissociate`** (`getDiffs()` returns the whole diff)
 ```json
 {
-  "source": { "id": 1, "class": "App\\Model\\Post", "label": "Post #1", "table": "posts", "field": null },
-  "target": { "id": 5, "class": "App\\Model\\Tag", "label": "App\\Model\\Tag#5", "table": "tags", "field": null },
+  "source": { "id": 1, "class": "App\\Model\\Post", "label": "Post #1", "table": "posts", "field": "tags" },
+  "target": { "id": 5, "class": "App\\Model\\Tag", "label": "php", "table": "tags", "field": null },
   "is_owning_side": true,
   "join_table": "post_tag"
 }
 ```
+
+`source.field` is the relation method the pivot model was saved or deleted through (`attach()`, `detach()`,
+`sync()`, `toggle()`…), null for a pivot model saved or deleted by the application itself. `target.field` is always
+null: Eloquent does not tell the inverse relation. The target is labelled like any model (see the
+`entity_label_resolver` option).
 
 The key of the model is written under the name of its key column; `pkName` names that column when it is not `id`.
 

@@ -16,6 +16,7 @@ use Illuminate\Database\Connection;
 use Illuminate\Database\DatabaseTransactionRecord;
 use Illuminate\Database\DatabaseTransactionsManager;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\Pivot;
 use Illuminate\Database\Events\TransactionBeginning;
 use Illuminate\Database\Events\TransactionCommitted;
@@ -33,6 +34,12 @@ use Symfony\Contracts\Service\ResetInterface;
  */
 final class EloquentSubscriber implements ResetInterface
 {
+    /**
+     * Frames read to find the relation of a pivot model: the model events of Laravel and the listeners that wrap them
+     * (Telescope, Debugbar…) sit between the relation and the subscriber.
+     */
+    private const int PIVOT_BACKTRACE_LIMIT = 64;
+
     /** @var array<string, Transaction> Active transactions keyed by connection name */
     private array $transactions = [];
 
@@ -579,27 +586,7 @@ final class EloquentSubscriber implements ResetInterface
      */
     private function handlePivotCreated(Pivot $model): void
     {
-        $parent = $model->pivotParent;
-        if (!$parent instanceof Model || !$this->provider->isAudited($parent)) {
-            return;
-        }
-
-        $relatedId = $model->getAttribute($model->getRelatedKey());
-        $relatedClass = $model->pivotRelated instanceof Model ? $model->pivotRelated::class : null;
-        $joinTable = $model->getTable();
-
-        $target = new PivotTarget($relatedId);
-        $mapping = [
-            'target_id' => $relatedId,
-            'target_class' => $relatedClass,
-            'join_table' => $joinTable,
-            'relation' => null,
-        ];
-
-        $transaction = $this->getOrCreateTransaction($model->getConnection()->getName());
-        $transaction->associate($parent, $target, $mapping);
-        $this->collectRoots($transaction, $parent);
-        $this->maybeFlush($model->getConnection());
+        $this->handlePivot($model, true);
     }
 
     /**
@@ -608,6 +595,11 @@ final class EloquentSubscriber implements ResetInterface
      */
     private function handlePivotDeleted(Pivot $model): void
     {
+        $this->handlePivot($model, false);
+    }
+
+    private function handlePivot(Pivot $model, bool $attached): void
+    {
         $parent = $model->pivotParent;
         if (!$parent instanceof Model || !$this->provider->isAudited($parent)) {
             return;
@@ -615,19 +607,44 @@ final class EloquentSubscriber implements ResetInterface
 
         $relatedId = $model->getAttribute($model->getRelatedKey());
         $relatedClass = $model->pivotRelated instanceof Model ? $model->pivotRelated::class : null;
-        $joinTable = $model->getTable();
 
         $target = new PivotTarget($relatedId);
         $mapping = [
             'target_id' => $relatedId,
             'target_class' => $relatedClass,
-            'join_table' => $joinTable,
-            'relation' => null,
+            'join_table' => $model->getTable(),
+            'relation' => $this->pivotRelationName($model, $parent),
         ];
 
         $transaction = $this->getOrCreateTransaction($model->getConnection()->getName());
-        $transaction->dissociate($parent, $target, $mapping);
+        if ($attached) {
+            $transaction->associate($parent, $target, $mapping);
+        } else {
+            $transaction->dissociate($parent, $target, $mapping);
+        }
+
         $this->collectRoots($transaction, $parent);
         $this->maybeFlush($model->getConnection());
+    }
+
+    /**
+     * Name of the relation method a pivot model is saved or deleted through ("tags" for $post->tags()->attach()), or
+     * null when it is not found.
+     *
+     * A pivot model does not know its relation: the BelongsToMany (or MorphToMany) that saves or deletes it in
+     * attach(), detach(), sync(), toggle()… is read from the call stack: the innermost one with the parent and the
+     * table of the pivot. A pivot saved or deleted by the application itself, outside of these methods, has no
+     * relation.
+     */
+    private function pivotRelationName(Pivot $pivot, Model $parent): ?string
+    {
+        foreach (debug_backtrace(DEBUG_BACKTRACE_PROVIDE_OBJECT | DEBUG_BACKTRACE_IGNORE_ARGS, self::PIVOT_BACKTRACE_LIMIT) as $frame) {
+            $relation = $frame['object'] ?? null;
+            if ($relation instanceof BelongsToMany && $relation->getParent() === $parent && $relation->getTable() === $pivot->getTable()) {
+                return $relation->getRelationName();
+            }
+        }
+
+        return null;
     }
 }

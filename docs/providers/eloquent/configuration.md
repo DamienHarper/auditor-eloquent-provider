@@ -164,8 +164,8 @@ $configuration = new Configuration([
 $configuration->setIgnoredColumnsResolver(static fn (Model $model): array => []);
 ```
 
-- The resolver is called for every audited model, once per insert, update and (with `full_snapshot_on_remove`)
-  removal, with the model as it is when its audit entries are built: when the database transaction commits, or
+- The resolver is called for every audited model, once per insert, update, many-to-many entry and (with
+  `full_snapshot_on_remove`) removal, with the model as it is when its audit entries are built: when the database transaction commits, or
   right after the change in auto-commit mode. Keep it cheap.
 - It must return a list of attribute names; anything else throws an `UnexpectedValueException`.
 - Its result is added to the ignored columns: a resolver can ignore more attributes, never audit an attribute that
@@ -185,8 +185,10 @@ Ignoring always wins: an attribute listed in `audited_columns` but ignored by an
 
 > [!NOTE]
 > These rules apply to the attributes recorded in the diffs. Many-to-many changes are recorded as `associate` /
-> `dissociate` entries of the parent model and are not filtered by column: unlike Doctrine, Eloquent does not tell
-> which relation a pivot model belongs to.
+> `dissociate` entries of the parent model, under the name of the relation method (`source.field`, `tags` for
+> `$post->tags()->attach($tag)`): as with Doctrine, a relation named in the global or model `ignored_columns`, with
+> `#[Ignore(field: 'tags')]` or by the `ignored_columns_resolver` is not audited. `audited_columns` does not filter
+> them.
 
 ## 🏷️ Model Configuration
 
@@ -279,7 +281,10 @@ $configuration->setEntityLabelResolver(null);
   `__toString()`, otherwise `Class#key`. A `Stringable` is accepted.
 - It runs when the entries are written (at the commit, or right after the change in auto-commit mode) and must not
   write to the audited connection: an exception it throws rolls the transaction back.
-- The target of a many-to-many entry is not loaded: its label stays `Class#key`.
+- It also labels the target of a many-to-many entry: the related models are read when the entries are written, once
+  per class and transaction, without global scopes (a model of the transaction, such as one detached then deleted, is
+  taken as it is). A class without `__toString()` is not read when no resolver is set: its label is `Class#key`, as
+  is the label of a related model that no longer exists.
 - The label is written in clear: keep masked values out of it.
 
 ## 🧬 JSON Deep Diffs
