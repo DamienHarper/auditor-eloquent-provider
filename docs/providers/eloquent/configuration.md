@@ -44,7 +44,7 @@ $configuration = new Configuration([
 | `entities`       | `array`           | `[]`       | Model-specific configuration                     |
 | `viewer`         | `bool\|array`     | `true`     | Enable/configure the audit viewer                |
 | `storage_mapper` | `callable\|null`  | `null`     | Callback to route audits to storage services     |
-| `mask_secret`    | `string\|null`    | `null`     | Key of the `#[Mask(strategy: MaskStrategy::KeyedHash)]` hashes (`setMaskSecret()` at runtime) |
+| `mask_secret`    | `string\|null`    | `null`     | Key of the `#[Mask(strategy: MaskStrategy::KeyedHash)]` hashes (`setMaskSecret()` at runtime; see [the mask secret](https://damienharper.github.io/auditor-docs/auditor/concepts/masking#-the-mask-secret)) |
 | `full_snapshot_on_remove` | `bool`   | `false`    | Record every audited attribute of a removed model (see below) |
 | `skip_disabled_entities` | `bool`    | `false`    | No audit table for models disabled by their configuration (see below) |
 | `ignored_columns_resolver` | `callable\|null` | `null` | Returns the attributes to ignore for a given model (see below) |
