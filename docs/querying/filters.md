@@ -1,3 +1,7 @@
+---
+description: "Reference of the filters of Eloquent audit queries: simple, date range, range, null, JSON, changed field, blame origin, impersonator and audit root."
+---
+
 # Filters Reference
 
 > **Fine-grained control over audit queries**

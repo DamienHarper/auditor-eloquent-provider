@@ -1,3 +1,7 @@
+---
+description: "Reference of the #[Auditable], #[Ignore], #[Mask], #[DiffLabel], #[AuditRoot] and #[Security] PHP attributes on Eloquent models."
+---
+
 # Attributes Reference
 
 > **Configure model auditing with PHP 8 attributes**
@@ -189,6 +193,8 @@ class Post extends BaseModel
 
 Records the change of a field without its values: the entry tells that the field changed, its old and new values are
 replaced.
+[Masking sensitive fields](https://damienharper.github.io/auditor-docs/auditor/concepts/masking) explains the strategies and their limits for every
+provider.
 
 ### Namespace
 

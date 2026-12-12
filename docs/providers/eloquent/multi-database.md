@@ -1,3 +1,7 @@
+---
+description: "Store the audit entries of Eloquent models in a separate database with storage services and a storage mapper, and what it means for transactions."
+---
+
 # Multi-Database Setup
 
 > **Store audit entries in a separate database**

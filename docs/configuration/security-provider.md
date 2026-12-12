@@ -1,3 +1,7 @@
+---
+description: "Record the client IP address and the context of each change with a security provider callable, in Laravel or standalone, behind a proxy or in a worker."
+---
+
 # Security Provider Configuration
 
 > **Capture contextual security information for each audit event**

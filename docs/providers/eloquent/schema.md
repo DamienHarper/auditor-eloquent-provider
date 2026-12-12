@@ -1,3 +1,7 @@
+---
+description: "Create and update the audit tables of Eloquent models with the SchemaManager: table structure, naming, schema changes and database-specific notes."
+---
+
 # Schema Management
 
 > **Create and manage audit tables in your database**

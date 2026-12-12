@@ -1,8 +1,14 @@
+---
+description: "Reference of the Entry model returned by the Eloquent Reader: properties, blame fields, diffs of schema v1 and v2, extra data and timezone."
+---
+
 # Entry Reference
 
 > **The audit log entry model**
 
 An `Entry` object represents a single audit log record. It is returned by `Query::execute()` and is part of the `damienharper/auditor` core library.
+What an entry records (operations, diffs envelope, blame, transactions) is described once for every provider in
+[Audit entries](https://damienharper.github.io/auditor-docs/auditor/concepts/entries).
 
 ## 📦 The Entry Class
 
