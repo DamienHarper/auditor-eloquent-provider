@@ -1,4 +1,5 @@
 ---
+description: "Overview of auditor-eloquent-provider, the Eloquent ORM provider of auditor: features, architecture, supported databases and compatible versions."
 id: index
 title: Introduction
 slug: /
@@ -134,6 +135,7 @@ The EloquentProvider supports the following RDBMS:
 - [EloquentProvider](providers/eloquent/index.md)
 - [Querying Audits](querying/index.md)
 - [Extra Data](extra-data.md)
+- [Audit entries](https://damienharper.github.io/auditor-docs/auditor/concepts/entries): what an entry records, in the core
 
 ## Related Projects
 

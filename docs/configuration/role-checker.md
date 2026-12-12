@@ -1,3 +1,7 @@
+---
+description: "Restrict who can read the audit entries of each Eloquent model with a role checker callable, combined with the #[Security] attribute."
+---
+
 # Role Checker Configuration
 
 > **Control access to audit logs with fine-grained permissions**

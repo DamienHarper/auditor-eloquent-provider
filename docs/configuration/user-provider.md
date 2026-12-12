@@ -1,3 +1,7 @@
+---
+description: "Record who changed each Eloquent model with a user provider callable, in requests, Artisan commands and queue workers, and read the user back."
+---
+
 # User Provider Configuration
 
 > **Identify who made changes to audited models**

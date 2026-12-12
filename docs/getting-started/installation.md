@@ -1,3 +1,7 @@
+---
+description: "Install the Eloquent provider of auditor with Composer, check its requirements, and choose between standalone use and the auditor-laravel integration."
+---
+
 # Installation
 
 > **Install auditor-eloquent-provider using Composer**

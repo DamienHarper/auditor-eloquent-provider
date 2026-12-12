@@ -1,8 +1,13 @@
+---
+description: "Options of the auditor Configuration with Eloquent (enabled, timezone, user provider, security provider, role checker) and where the provider options go."
+---
+
 # Configuration Reference
 
 > **All configuration options available in auditor**
 
-This section covers all configuration options available in the auditor core.
+This section covers all configuration options available in the auditor core, as used with Eloquent; the
+[core documentation](https://damienharper.github.io/auditor-docs/auditor/configuration) describes them for every provider.
 
 ## ⚙️ Auditor Configuration
 

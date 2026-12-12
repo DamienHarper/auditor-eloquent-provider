@@ -1,3 +1,7 @@
+---
+description: "All EloquentProvider options: table prefix and suffix, ignored and audited columns, model options, labels, deep diffs, batch INSERT, compression, storage."
+---
+
 # EloquentProvider Configuration
 
 > **All configuration options for the EloquentProvider**

@@ -1,3 +1,7 @@
+---
+description: "Audit Eloquent models without Laravel in a few steps: boot Eloquent, configure auditor and the EloquentProvider, mark models, create the audit tables."
+---
+
 # Quick Start Guide
 
 > **Set up auditing for your Eloquent models in minutes**
