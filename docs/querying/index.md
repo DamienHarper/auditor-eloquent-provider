@@ -1,3 +1,7 @@
+---
+description: "Read the audit entries of Eloquent models with the Reader and Query: pagination, transactions, the history of a root, field-level queries and read scope."
+---
+
 # Querying Audits
 
 > **Read and query audit entries with the Reader and Query APIs**

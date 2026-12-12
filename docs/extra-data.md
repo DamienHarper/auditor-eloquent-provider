@@ -1,3 +1,7 @@
+---
+description: "Attach extra data to the audit entries of Eloquent models with the extra_data_provider callable or a LifecycleEvent listener, then read it back from Entry."
+---
+
 # Extra Data
 
 > **Attach custom contextual information to audit entries**

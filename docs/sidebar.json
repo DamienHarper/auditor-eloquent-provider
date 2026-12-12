@@ -1,0 +1,98 @@
+[
+  {
+    "type": "doc",
+    "id": "index",
+    "label": "Introduction"
+  },
+  {
+    "type": "category",
+    "label": "Getting started",
+    "items": [
+      "getting-started/installation",
+      "getting-started/quick-start"
+    ]
+  },
+  {
+    "type": "category",
+    "label": "Guides",
+    "items": [
+      {
+        "type": "doc",
+        "id": "providers/eloquent/index",
+        "label": "How it works"
+      },
+      {
+        "type": "doc",
+        "id": "providers/eloquent/schema",
+        "label": "Audit tables"
+      },
+      {
+        "type": "doc",
+        "id": "querying/index",
+        "label": "Querying audits"
+      },
+      {
+        "type": "doc",
+        "id": "extra-data",
+        "label": "Extra data"
+      },
+      {
+        "type": "doc",
+        "id": "configuration/user-provider",
+        "label": "User provider"
+      },
+      {
+        "type": "doc",
+        "id": "configuration/security-provider",
+        "label": "Security provider"
+      },
+      {
+        "type": "doc",
+        "id": "configuration/role-checker",
+        "label": "Role checker"
+      },
+      {
+        "type": "doc",
+        "id": "providers/eloquent/services",
+        "label": "Services"
+      },
+      {
+        "type": "doc",
+        "id": "providers/eloquent/multi-database",
+        "label": "Multi-database"
+      }
+    ]
+  },
+  {
+    "type": "category",
+    "label": "Reference",
+    "items": [
+      {
+        "type": "doc",
+        "id": "configuration/index",
+        "label": "auditor configuration"
+      },
+      {
+        "type": "doc",
+        "id": "providers/eloquent/configuration",
+        "label": "Provider configuration"
+      },
+      {
+        "type": "doc",
+        "id": "providers/eloquent/attributes",
+        "label": "Attributes"
+      },
+      {
+        "type": "doc",
+        "id": "querying/entry",
+        "label": "Entry"
+      },
+      {
+        "type": "doc",
+        "id": "querying/filters",
+        "label": "Filters"
+      }
+    ]
+  },
+  "contributing"
+]

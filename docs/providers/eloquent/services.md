@@ -1,3 +1,7 @@
+---
+description: "The AuditingService and StorageService of the EloquentProvider: one or several connections, retrieving the services, and long-running queue workers."
+---
+
 # Services
 
 > **AuditingService and StorageService — the building blocks of the EloquentProvider**

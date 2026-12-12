@@ -1,3 +1,7 @@
+---
+description: "How the EloquentProvider audits Eloquent models: model and pivot events, audits written in the same transaction, supported databases and limitations."
+---
+
 # EloquentProvider
 
 > **The Eloquent ORM provider for the auditor library**
