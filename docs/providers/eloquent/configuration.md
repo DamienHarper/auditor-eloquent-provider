@@ -281,10 +281,12 @@ $configuration->setEntityLabelResolver(null);
   `__toString()`, otherwise `Class#key`. A `Stringable` is accepted.
 - It runs when the entries are written (at the commit, or right after the change in auto-commit mode) and must not
   write to the audited connection: an exception it throws rolls the transaction back.
-- It also labels the target of a many-to-many entry: the related models are read when the entries are written, once
-  per class and transaction, without global scopes (a model of the transaction, such as one detached then deleted, is
-  taken as it is). A class without `__toString()` is not read when no resolver is set: its label is `Class#key`, as
-  is the label of a related model that no longer exists.
+- It also labels the target of a many-to-many entry: the related models are read when the entries are written, by
+  the related key of the relation, once per class and transaction, without global scopes (a model of the transaction,
+  such as one detached then deleted, is taken as it is). In auto-commit mode each pivot is written on its own, so each
+  one costs a read: wrap a large `attach()` / `sync()` in a transaction. A class without `__toString()` is not read
+  when no resolver is set: its label is `Class#key`, as is the label of a related model that no longer exists. An
+  exception of that read rolls the transaction back, like one of the resolver.
 - The label is written in clear: keep masked values out of it.
 
 ## 🧬 JSON Deep Diffs

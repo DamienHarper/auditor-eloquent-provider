@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace DH\Auditor\Provider\Eloquent\Auditing\Transaction;
 
 use DH\Auditor\Blame\BlameContext;
+use DH\Auditor\Event\Dto\AbstractAssociationEventDto;
 use DH\Auditor\Event\LifecycleEvent;
 use DH\Auditor\Model\TransactionInterface;
 use DH\Auditor\Model\TransactionType;
@@ -63,9 +64,11 @@ final class TransactionProcessor implements TransactionProcessorInterface
         try {
             $this->processInsertions($transaction);
             $this->processUpdates($transaction);
-            $targets = $this->pivotTargets($transaction);
-            $this->processAssociations($transaction, $targets);
-            $this->processDissociations($transaction, $targets);
+            $associated = $this->auditedPivots($transaction->getAssociated());
+            $dissociated = $this->auditedPivots($transaction->getDissociated());
+            $targets = $this->pivotTargets($transaction, [...$associated, ...$dissociated]);
+            $this->processPivots(TransactionType::Associate, $associated, $transaction->getTransactionId(), $targets);
+            $this->processPivots(TransactionType::Dissociate, $dissociated, $transaction->getTransactionId(), $targets);
             $this->processDeletions($transaction);
         } finally {
             $this->currentTransaction = null;
@@ -310,53 +313,62 @@ final class TransactionProcessor implements TransactionProcessorInterface
     }
 
     /**
-     * @param array<class-string, array<string, Model>> $targets see pivotTargets()
+     * The associate or dissociate DTOs whose relation is audited: as with Doctrine, a relation ignored as a column of
+     * its model (ignored_columns, #[Ignore], ignored_columns_resolver) is not.
+     *
+     * @param array<array-key, AbstractAssociationEventDto> $dtos
+     *
+     * @return list<AbstractAssociationEventDto>
      */
-    private function processAssociations(Transaction $transaction, array $targets): void
+    private function auditedPivots(array $dtos): array
     {
-        foreach ($transaction->getAssociated() as $dto) {
+        $audited = [];
+        foreach ($dtos as $dto) {
             $source = $dto->source;
             \assert($source instanceof Model);
 
-            $this->auditPivot(TransactionType::Associate, $source, $dto->getTarget(), $dto->getMapping(), $transaction->getTransactionId(), $targets);
+            $relation = $dto->getMapping()['relation'] ?? null;
+            if (\is_string($relation)) {
+                [$ignoredColumns] = $this->columnFilter($source, $this->entityConfig($source::class));
+                if (isset($ignoredColumns[$relation])) {
+                    continue;
+                }
+            }
+
+            $audited[] = $dto;
+        }
+
+        return $audited;
+    }
+
+    /**
+     * @param list<AbstractAssociationEventDto>                        $dtos
+     * @param array<class-string, array<string, array<string, Model>>> $targets see pivotTargets()
+     */
+    private function processPivots(TransactionType $type, array $dtos, string $transactionId, array $targets): void
+    {
+        foreach ($dtos as $dto) {
+            $source = $dto->source;
+            \assert($source instanceof Model);
+
+            $this->auditPivot($type, $source, $dto->getTarget(), $dto->getMapping(), $transactionId, $targets);
         }
     }
 
     /**
-     * @param array<class-string, array<string, Model>> $targets see pivotTargets()
-     */
-    private function processDissociations(Transaction $transaction, array $targets): void
-    {
-        foreach ($transaction->getDissociated() as $dto) {
-            $source = $dto->source;
-            \assert($source instanceof Model);
-
-            $this->auditPivot(TransactionType::Dissociate, $source, $dto->getTarget(), $dto->getMapping(), $transaction->getTransactionId(), $targets);
-        }
-    }
-
-    /**
-     * @param array<string, mixed>                      $mapping
-     * @param array<class-string, array<string, Model>> $targets the related models of the pivot entries, by class and key
+     * @param array<string, mixed>                                     $mapping
+     * @param array<class-string, array<string, array<string, Model>>> $targets see pivotTargets()
      */
     private function auditPivot(TransactionType $type, Model $source, object $target, array $mapping, string $transactionId, array $targets): void
     {
         $relation = \is_string($mapping['relation'] ?? null) ? $mapping['relation'] : null;
         $joinTable = \is_string($mapping['join_table'] ?? null) ? $mapping['join_table'] : null;
 
-        if (null !== $relation) {
-            // as with Doctrine, a relation ignored as a column of the model (ignored_columns, #[Ignore], resolver) is not audited
-            [$ignoredColumns] = $this->columnFilter($source, $this->entityConfig($source::class));
-            if (isset($ignoredColumns[$relation])) {
-                return;
-            }
-        }
-
         if ($target instanceof PivotTarget) {
-            $class = \is_string($mapping['target_class'] ?? null) ? $mapping['target_class'] : null;
+            $class = $this->targetClass($mapping);
             $key = $this->keyString($target->id);
-            if (null !== $class && null !== $key && isset($targets[$class][$key])) {
-                $target = $targets[$class][$key];
+            if (null !== $class && null !== $key) {
+                $target = $targets[$class][$this->relatedKeyName($class, $mapping)][$key] ?? $target;
             }
         }
 
@@ -381,31 +393,35 @@ final class TransactionProcessor implements TransactionProcessorInterface
     }
 
     /**
-     * The related models of the pivot entries of $transaction, by class and key, for their labels: the models of the
-     * transaction first (a model detached then deleted is gone from the table when the entries are written), then the
-     * others, read with one query per class, without global scopes. Classes whose label needs no model (no
-     * entity_label_resolver, no __toString() of their own) are not read: their label is Class#key.
+     * The related models of the pivot entries $dtos, by class, related key (the column of the related model the pivot
+     * points to: its primary key unless the relation sets another one) and key value, for their labels: the models of
+     * the transaction first (a model detached then deleted is gone from the table when the entries are written), then
+     * the others, read with one query per class and related key, without global scopes. Classes whose label needs no
+     * model (no entity_label_resolver, no __toString() of their own) are not read: their label is Class#key.
      *
-     * @return array<class-string, array<string, Model>>
+     * @param list<AbstractAssociationEventDto> $dtos
+     *
+     * @return array<class-string, array<string, array<string, Model>>>
      */
-    private function pivotTargets(Transaction $transaction): array
+    private function pivotTargets(Transaction $transaction, array $dtos): array
     {
         $configuration = $this->provider->getConfiguration();
         \assert($configuration instanceof Configuration);
         $hasResolver = null !== $configuration->getEntityLabelResolver();
 
+        $labelled = [];
         $wanted = [];
-        foreach ([...$transaction->getAssociated(), ...$transaction->getDissociated()] as $dto) {
+        foreach ($dtos as $dto) {
             $target = $dto->getTarget();
             $mapping = $dto->getMapping();
-            $class = \is_string($mapping['target_class'] ?? null) ? $mapping['target_class'] : null;
+            $class = $this->targetClass($mapping);
             $key = $target instanceof PivotTarget ? $this->keyString($target->id) : null;
-            if (null === $class || null === $key || !is_subclass_of($class, Model::class)) {
+            if (null === $class || null === $key) {
                 continue;
             }
 
-            if ($hasResolver || $this->hasOwnToString(new $class())) {
-                $wanted[$class][$key] = $target->id;
+            if ($labelled[$class] ??= $hasResolver || $this->hasOwnToString(new $class())) {
+                $wanted[$class][$this->relatedKeyName($class, $mapping)][$key] = $target->id;
             }
         }
 
@@ -414,33 +430,64 @@ final class TransactionProcessor implements TransactionProcessorInterface
         }
 
         $targets = [];
-        foreach ([$transaction->getInserted(), $transaction->getUpdated(), $transaction->getRemoved(), $transaction->getAssociated(), $transaction->getDissociated()] as $dtos) {
-            foreach ($dtos as $dto) {
+        foreach ([$transaction->getInserted(), $transaction->getUpdated(), $transaction->getRemoved(), $transaction->getAssociated(), $transaction->getDissociated()] as $transactionDtos) {
+            foreach ($transactionDtos as $dto) {
                 $model = $dto->source;
                 if (!$model instanceof Model || !isset($wanted[$model::class])) {
                     continue;
                 }
 
-                $key = $this->keyString($model->getKey());
-                if (null !== $key && isset($wanted[$model::class][$key])) {
-                    $targets[$model::class][$key] = $model;
-                    unset($wanted[$model::class][$key]);
+                foreach (array_keys($wanted[$model::class]) as $keyName) {
+                    $key = $this->keyString($model->getAttribute($keyName));
+                    if (null !== $key && isset($wanted[$model::class][$keyName][$key])) {
+                        $targets[$model::class][$keyName][$key] = $model;
+                        unset($wanted[$model::class][$keyName][$key]);
+                    }
                 }
             }
         }
 
-        foreach ($wanted as $class => $ids) {
-            foreach (array_chunk(array_values($ids), self::TARGET_CHUNK_SIZE) as $chunk) {
-                foreach ($class::query()->withoutGlobalScopes()->whereKey($chunk)->get() as $model) {
-                    $key = $this->keyString($model->getKey());
-                    if (null !== $key) {
-                        $targets[$class][$key] = $model;
+        foreach ($wanted as $class => $byKeyName) {
+            foreach ($byKeyName as $keyName => $ids) {
+                foreach (array_chunk(array_values($ids), self::TARGET_CHUNK_SIZE) as $chunk) {
+                    foreach ($class::query()->withoutGlobalScopes()->whereIn($keyName, $chunk)->get() as $model) {
+                        \assert($model instanceof Model);
+                        $key = $this->keyString($model->getAttribute($keyName));
+                        if (null !== $key) {
+                            $targets[$class][$keyName][$key] = $model;
+                        }
                     }
                 }
             }
         }
 
         return $targets;
+    }
+
+    /**
+     * @param array<string, mixed> $mapping
+     *
+     * @return null|class-string<Model>
+     */
+    private function targetClass(array $mapping): ?string
+    {
+        $class = $mapping['target_class'] ?? null;
+
+        return \is_string($class) && is_subclass_of($class, Model::class) ? $class : null;
+    }
+
+    /**
+     * The column of the related model a pivot entry points to: the related key of its relation, or the primary key
+     * when the relation is not known.
+     *
+     * @param class-string<Model>  $class
+     * @param array<string, mixed> $mapping
+     */
+    private function relatedKeyName(string $class, array $mapping): string
+    {
+        $relatedKey = $mapping['related_key'] ?? null;
+
+        return \is_string($relatedKey) ? $relatedKey : new $class()->getKeyName();
     }
 
     private function keyString(mixed $key): ?string
@@ -450,7 +497,7 @@ final class TransactionProcessor implements TransactionProcessorInterface
 
     /**
      * Summary of the target of a pivot change: the related model when it was read (see pivotTargets()), otherwise
-     * Class#id as label.
+     * Class#key as label, the key written under the name of the related key.
      *
      * @param array<string, mixed> $mapping
      *
@@ -463,20 +510,19 @@ final class TransactionProcessor implements TransactionProcessorInterface
         }
 
         $id = $target instanceof PivotTarget ? $target->id : null;
-        $class = \is_string($mapping['target_class'] ?? null) ? $mapping['target_class'] : null;
+        $class = $this->targetClass($mapping);
         $keyName = 'id';
         $table = null;
 
-        if (null !== $class && is_subclass_of($class, Model::class)) {
-            $related = new $class();
-            $keyName = $related->getKeyName();
-            $table = $related->getTable();
+        if (null !== $class) {
+            $keyName = $this->relatedKeyName($class, $mapping);
+            $table = new $class()->getTable();
         }
 
         $summary = [
             $keyName => $id,
-            'class' => $class,
-            'label' => ($class ?? 'unknown').(null === $id ? '' : '#'.(\is_scalar($id) || $id instanceof \Stringable ? (string) $id : '')),
+            'class' => $class ?? (\is_string($mapping['target_class'] ?? null) ? $mapping['target_class'] : null),
+            'label' => ($class ?? 'unknown').(null === $id ? '' : '#'.($this->keyString($id) ?? '')),
             'table' => $table,
             'field' => null,
         ];

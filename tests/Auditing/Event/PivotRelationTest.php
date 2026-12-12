@@ -93,6 +93,40 @@ final class PivotRelationTest extends TestCase
         $this->assertSame('Hello', $this->lastEntry(Tag::class, TransactionType::ASSOCIATE)->getDiffTarget()['label'] ?? null);
     }
 
+    public function testTheTargetIsReadByTheRelatedKeyOfTheRelation(): void
+    {
+        Manager::schema()->create('post_tag_title', static function (Blueprint $table): void {
+            $table->unsignedInteger('post_id');
+            $table->string('tag_title', 255);
+        });
+        $post = $this->post('Hello');
+        $two = $this->tag('placeholder');
+        $one = $this->tag('placeholder');
+        // the title of each tag is the primary key of the other one
+        $two->update(['title' => (string) $one->id]);
+        $one->update(['title' => (string) $two->id]);
+
+        $post->tagsByTitle()->attach($one->title);
+        // deleted in the same transaction: found among the models of the transaction, by its related key
+        $this->getDefaultConnection()->transaction(static function () use ($post, $two): void {
+            $post->tagsByTitle()->attach($two->title);
+            $two->delete();
+        });
+
+        $this->assertSame(
+            [$one->title, $two->title],
+            array_map(static fn (Entry $entry): ?string => $entry->getDiffTarget()['label'] ?? null, $this->entries(Post::class, TransactionType::ASSOCIATE)),
+        );
+
+        // a related model that no longer exists: its key is written under the name of the related key
+        Tag::query()->whereKey($one->id)->toBase()->delete();
+        $post->tagsByTitle()->detach($one->title);
+        $target = $this->lastEntry(Post::class, TransactionType::DISSOCIATE)->getDiffTarget();
+        $this->assertSame($one->title, $target['title'] ?? null);
+        $this->assertSame('title', $target['pkName'] ?? null);
+        $this->assertSame(Tag::class.'#'.$one->title, $target['label'] ?? null);
+    }
+
     public function testEachRelationOfAModelIsRecordedUnderItsName(): void
     {
         $this->createPostCommentTable();
@@ -118,7 +152,7 @@ final class PivotRelationTest extends TestCase
         $queries = array_column($connection->getQueryLog(), 'query');
         $connection->disableQueryLog();
 
-        $this->assertSame([], array_values(array_filter($queries, static fn (string $query): bool => str_contains($query, 'comments'))), 'Comment has no label: it is not read.');
+        $this->assertSame([], $this->selectsFrom($queries, 'comments'), 'Comment has no label: it is not read.');
         $this->assertSame(Comment::class.'#'.$comment->id, $this->lastEntry(Post::class, TransactionType::ASSOCIATE)->getDiffTarget()['label'] ?? null);
     }
 
@@ -146,7 +180,7 @@ final class PivotRelationTest extends TestCase
         $queries = array_column($connection->getQueryLog(), 'query');
         $connection->disableQueryLog();
 
-        $this->assertCount(1, array_filter($queries, static fn (string $query): bool => str_starts_with($query, 'select') && str_contains($query, 'tags')));
+        $this->assertCount(1, $this->selectsFrom($queries, 'tags'));
         $this->assertSame(
             ['php', 'laravel', 'auditor'],
             array_map(static fn (Entry $entry): ?string => $entry->getDiffTarget()['label'] ?? null, $this->entries(Post::class, TransactionType::ASSOCIATE)),
@@ -190,10 +224,15 @@ final class PivotRelationTest extends TestCase
         ]);
         [$post, $tag, $comment] = [$this->post('Hello'), $this->tag('php'), $this->comment()];
 
+        $connection = $this->getDefaultConnection();
+        $connection->enableQueryLog();
         $post->tags()->attach($tag->id);
         $post->featuredComments()->attach($comment->id);
         $post->tags()->detach($tag->id);
+        $queries = array_column($connection->getQueryLog(), 'query');
+        $connection->disableQueryLog();
 
+        $this->assertSame([], $this->selectsFrom($queries, 'tags'), 'The targets of an ignored relation are not read.');
         $this->assertSame(
             [['associate', 'featuredComments']],
             array_map(static fn (Entry $entry): array => [$entry->type, $entry->getDiffSource()['field'] ?? null], $this->entries(Post::class)),
@@ -362,6 +401,16 @@ final class PivotRelationTest extends TestCase
         usort($entries, static fn (Entry $a, Entry $b): int => $a->id <=> $b->id);
 
         return $entries;
+    }
+
+    /**
+     * @param list<string> $queries
+     *
+     * @return list<string> the queries of $queries that select from $table
+     */
+    private function selectsFrom(array $queries, string $table): array
+    {
+        return array_values(array_filter($queries, static fn (string $query): bool => 1 === preg_match('/^select .* from [`"]?'.preg_quote($table, '/').'[`"]?(\s|$)/i', $query)));
     }
 
     private function lastEntry(string $entity, string $type): Entry

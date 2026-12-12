@@ -34,12 +34,6 @@ use Symfony\Contracts\Service\ResetInterface;
  */
 final class EloquentSubscriber implements ResetInterface
 {
-    /**
-     * Frames read to find the relation of a pivot model: the model events of Laravel and the listeners that wrap them
-     * (Telescope, Debugbar…) sit between the relation and the subscriber.
-     */
-    private const int PIVOT_BACKTRACE_LIMIT = 64;
-
     /** @var array<string, Transaction> Active transactions keyed by connection name */
     private array $transactions = [];
 
@@ -608,12 +602,14 @@ final class EloquentSubscriber implements ResetInterface
         $relatedId = $model->getAttribute($model->getRelatedKey());
         $relatedClass = $model->pivotRelated instanceof Model ? $model->pivotRelated::class : null;
 
+        $relation = $this->pivotRelation($model, $parent);
         $target = new PivotTarget($relatedId);
         $mapping = [
             'target_id' => $relatedId,
             'target_class' => $relatedClass,
             'join_table' => $model->getTable(),
-            'relation' => $this->pivotRelationName($model, $parent),
+            'relation' => $relation?->getRelationName(),
+            'related_key' => $relation?->getRelatedKeyName(),
         ];
 
         $transaction = $this->getOrCreateTransaction($model->getConnection()->getName());
@@ -628,20 +624,21 @@ final class EloquentSubscriber implements ResetInterface
     }
 
     /**
-     * Name of the relation method a pivot model is saved or deleted through ("tags" for $post->tags()->attach()), or
-     * null when it is not found.
+     * The relation a pivot model is saved or deleted through ($post->tags() for $post->tags()->attach()), or null when
+     * it is not found. Its name is the relation method, its related key the column of the related model the pivot
+     * points to.
      *
      * A pivot model does not know its relation: the BelongsToMany (or MorphToMany) that saves or deletes it in
      * attach(), detach(), sync(), toggle()… is read from the call stack: the innermost one with the parent and the
      * table of the pivot. A pivot saved or deleted by the application itself, outside of these methods, has no
      * relation.
      */
-    private function pivotRelationName(Pivot $pivot, Model $parent): ?string
+    private function pivotRelation(Pivot $pivot, Model $parent): ?BelongsToMany
     {
-        foreach (debug_backtrace(DEBUG_BACKTRACE_PROVIDE_OBJECT | DEBUG_BACKTRACE_IGNORE_ARGS, self::PIVOT_BACKTRACE_LIMIT) as $frame) {
+        foreach (debug_backtrace(DEBUG_BACKTRACE_PROVIDE_OBJECT | DEBUG_BACKTRACE_IGNORE_ARGS) as $frame) {
             $relation = $frame['object'] ?? null;
             if ($relation instanceof BelongsToMany && $relation->getParent() === $parent && $relation->getTable() === $pivot->getTable()) {
-                return $relation->getRelationName();
+                return $relation;
             }
         }
 
