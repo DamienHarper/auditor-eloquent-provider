@@ -112,8 +112,8 @@ final class ChangedFieldFilterTest extends TestCase
         $this->assertSame(['insert'], $this->types($reader->createQuery(Post::class, ['changed_field' => 'title', 'page_size' => null])->execute()));
         $this->assertSame(['update'], $this->types($reader->createQuery(Post::class, ['changed_field' => 'author_id', 'page_size' => null])->execute()));
         $this->assertSame(['insert', 'update'], $this->types($reader->createQuery(Author::class, ['changed_field' => 'fullname', 'page_size' => null])->execute()));
-        // the pivot entries do not know their relation (source.field is null)
-        $this->assertCount(0, $reader->createQuery(Post::class, ['changed_field' => 'tags', 'page_size' => null])->execute());
+        // the pivot entries are recorded on their relation (source.field)
+        $this->assertSame(['associate', 'dissociate'], $this->types($reader->createQuery(Post::class, ['changed_field' => 'tags', 'page_size' => null])->execute()));
         $this->assertCount(0, $reader->createQuery(Post::class, ['changed_field' => 'source', 'page_size' => null])->execute(), 'Association envelope keys are not fields.');
     }
 

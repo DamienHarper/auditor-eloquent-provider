@@ -220,7 +220,8 @@ $query = $reader->createQuery(Post::class, ['changed_field' => ['title', 'body']
 
 The field name must be made of letters, digits and underscores (possibly dotted), otherwise an
 `InvalidArgumentException` is thrown. It is always passed to the database as a bound parameter. The pivot entries
-(`associate`, `dissociate`) are not found: they do not record the relation they were made through.
+(`associate`, `dissociate`) are found by the name of their relation (`changed_field => 'tags'`), unless their pivot
+model was saved or deleted outside of the relation methods.
 
 > [!NOTE]
 > `ChangedFieldFilter` requires native JSON support (MySQL 5.7+, MariaDB 10.2.3+, PostgreSQL 9.4+, SQLite 3.38+) and
