@@ -274,6 +274,8 @@ provider (such as an MCP server) reads entries by criteria, across audit tables,
 
 ```php
 use DH\Auditor\Reader\EntryCriteria;
+use DH\Auditor\Reader\FieldValue;
+use DH\Auditor\Reader\ValueSide;
 
 $reader->getReadableEntities(); // audited models whose "view" role the current user has, sorted
 
@@ -292,6 +294,27 @@ while (true) {
 // history of an object, or of an audit root
 $reader->find(new EntryCriteria(entities: [App\Model\Post::class], objectId: '42', types: ['update']));
 $reader->find(new EntryCriteria(rootClass: App\Model\Author::class, rootId: '1', rootPaths: ['post.author']));
+
+// who, how and what (auditor 5.2)
+$reader->find(new EntryCriteria(origins: ['console', 'messenger']));       // changes made by commands and workers
+$reader->find(new EntryCriteria(anonymous: true));                         // changes made without user
+$reader->find(new EntryCriteria(impersonatorId: '1'));                     // changes made while user 1 impersonated someone
+$reader->find(new EntryCriteria(entities: [App\Model\Order::class], fieldValues: [
+    new FieldValue('status', 'cancelled'),                                 // changed to "cancelled"
+    new FieldValue('total', 0, ValueSide::Old),                            // from 0
+]));
+$reader->find(new EntryCriteria(extraData: ['route' => 'orders.cancel']));
+```
+
+The `Reader` also implements `DH\Auditor\Reader\AuditStatisticsInterface`, with the same criteria:
+
+```php
+$count = $reader->count(new EntryCriteria(since: new \DateTimeImmutable('-30 days')));
+$count->entries;                         // number of entries
+$count->actions;                         // number of actions (transactions), each counted once
+$count->entities[App\Model\Post::class]; // ['entries' => …, 'actions' => …]
+
+$reader->countActionsByDay(new EntryCriteria(entities: [App\Model\Post::class])); // ['2026-12-01' => 4, …]
 ```
 
 - A page is extended past `limit` to keep its last transaction whole.
@@ -301,8 +324,17 @@ $reader->find(new EntryCriteria(rootClass: App\Model\Author::class, rootId: '1',
   `InvalidArgumentException` (with a root, only the tables of the root and of the models with roots are read); in an
   upgraded table, the entries written before schema v2 stand for their transaction by their `transaction_hash`:
   `transactionId` finds them, and a page keeps them whole.
-- `since` is inclusive and `until` exclusive, compared to the microsecond in the auditor timezone. `changedFields`
-  needs a database with JSON search, like `ChangedFieldFilter`.
+- `since` is inclusive and `until` exclusive, compared to the microsecond in the auditor timezone. `changedFields`,
+  `impersonated` / `impersonatorId`, `fieldValues` and `extraData` need a database with JSON search, like
+  `ChangedFieldFilter`, `ImpersonatorFilter`, `FieldValueFilter` and `JsonFilter` on which they rest; `origins` rests on
+  `BlameOriginFilter`, `anonymous` on a `NullFilter` of `blame_id`.
+- A `FieldValue` compares the old or new value recorded in the diff as text, as JSON writes it (`42` and `"42"` match
+  the number and the string, `true` the boolean and `1`, the raw old value of a boolean column), the raw value of a
+  `#[DiffLabel]` attribute; a relation is searched through its foreign key (`author_id`). A `#[Mask]` attribute only
+  matches its masked value. Several criteria must all match.
+- `count()` counts an action that wrote in the audit tables of several models once (twice when these tables are on two
+  connections), and once for each of these models in `entities`. `countActionsByDay()` gives the days as stored, in the
+  auditor timezone; an action whose entries span midnight counts on each of its days.
 - With a root, `entities` narrows the models read (the root's own included), as the `include` option of
   `createRootQuery()`.
 
