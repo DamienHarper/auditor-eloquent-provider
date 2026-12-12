@@ -177,11 +177,7 @@ final class Query
         // all the matching entries, whatever page the query reads (as the Doctrine provider counts them)
         $builder = $this->buildQueryBuilder()->cloneWithout(['limit', 'offset', 'orders']);
 
-        try {
-            return (int) $builder->count('id');
-        } catch (\Exception) {
-            return 0;
-        }
+        return (int) $builder->count('id');
     }
 
     /**
@@ -307,6 +303,45 @@ final class Query
         }
 
         return $count;
+    }
+
+    /**
+     * Number of transactions read by several queries, each on its own audit table, by day of their entries ("Y-m-d" as
+     * stored, days in ascending order, the days without any left out): a transaction that wrote in several tables of
+     * one connection is counted once a day (one that wrote in the audit tables of two connections, twice), one whose
+     * entries span midnight on each of its days.
+     *
+     * @param list<Query> $queries
+     *
+     * @return array<string, int>
+     */
+    public static function countTransactionsByDayOf(array $queries): array
+    {
+        $counts = [];
+        foreach (self::byConnection($queries) as $group) {
+            if (1 === \count($group)) {
+                $rows = $group[0]->countTransactionsByDay();
+            } else {
+                $union = self::union($group, static fn (Query $query): Builder => $query->buildTransactionQueryBuilder()
+                    ->selectRaw(\sprintf('%s, DATE(%s) AS day', $query->transactionSelect(), self::CREATED_AT))
+                    ->distinct(), false);
+                $rows = [];
+                foreach ($group[0]->connection->query()->fromSub($union, 'u')->selectRaw('day, COUNT(*) AS actions')->groupBy('day')->orderBy('day')->get() as $row) {
+                    $row = (array) $row;
+                    if (\is_scalar($row['day'] ?? null) && is_numeric($row['actions'] ?? null)) {
+                        $rows[(string) $row['day']] = (int) $row['actions'];
+                    }
+                }
+            }
+
+            foreach ($rows as $day => $actions) {
+                $counts[$day] = ($counts[$day] ?? 0) + $actions;
+            }
+        }
+
+        ksort($counts);
+
+        return $counts;
     }
 
     public function addFilter(FilterInterface $filter): self

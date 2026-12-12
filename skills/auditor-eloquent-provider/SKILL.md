@@ -191,7 +191,10 @@ $reader->getAuditsByTransactionId($ulid);                               // every
   `fetch(20, after: $cursor)` or `fetchTransactions(20)` return a `RootPage` (`entries`, `group()`, `lastCursor`).
   Only the role of the root is checked.
 - Provider-agnostic: `$reader->find(new EntryCriteria(...), 20, $after)` returns an `EntryPage` (core
-  `AuditReaderInterface`); `getReadableEntities()` lists the models the user can read.
+  `AuditReaderInterface`); `getReadableEntities()` lists the models the user can read. With auditor 5.2, the
+  `origins`, `anonymous`, `impersonated`/`impersonatorId`, `fieldValues` (`new FieldValue('status', 'cancelled')`,
+  `FieldValueFilter`) and `extraData` criteria; `count($criteria)` (an `EntryCount`: entries, actions, per model) and
+  `countActionsByDay($criteria)` count with the same criteria (`AuditStatisticsInterface`).
 - `$reader->getLastChanges(Post::class, 42, ['title'])` gives the last `Change` per field;
   `getFieldHistory(Post::class, 42, 'title')` returns a `Query`.
 

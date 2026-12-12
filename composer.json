@@ -14,7 +14,7 @@
   "prefer-stable": true,
   "require": {
     "php": ">=8.4",
-    "damienharper/auditor": "^5.1",
+    "damienharper/auditor": "^5.2@dev",
     "illuminate/database": "^11.0 || ^12.0 || ^13.0",
     "illuminate/events": "^11.0 || ^12.0 || ^13.0",
     "illuminate/container": "^11.0 || ^12.0 || ^13.0",

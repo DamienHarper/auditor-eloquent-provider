@@ -18,6 +18,7 @@ Filters allow you to restrict the results returned by a `Query`. They can be add
 | `JsonFilter`       | `JsonFilter`      | Filter by a value inside a JSON column   |
 | `NullFilter`       | `NullFilter`      | Filter for NULL / NOT NULL values        |
 | `ChangedFieldFilter` | `ChangedFieldFilter` | Entries whose diff touches a field     |
+| `FieldValueFilter` | `FieldValueFilter` | Entries that changed an attribute from or to a value |
 | `BlameOriginFilter` | `BlameOriginFilter` | Entries made from some origins (web request, command…) |
 | `ImpersonatorFilter` | `ImpersonatorFilter` | Entries made while a user impersonated another one |
 
@@ -232,6 +233,26 @@ model was saved or deleted outside of the relation methods.
 > [!TIP]
 > The predicate cannot use an index: the database reads the `diffs` of every row left by the other filters. Combine it
 > with `object_id` or a date range on large audit tables.
+
+## 🔎 FieldValueFilter
+
+Keeps the entries (schema v2) that changed an attribute from or to a value: the old or new value of the attribute in
+the `changes` of the diff, read as text, is compared with the value as JSON writes it (`42` and `"42"` match the number
+and the string, `true` the boolean and `1`, the raw value of a boolean column). The raw value of a `#[DiffLabel]` attribute is compared too; a `#[Mask]`
+attribute only matches its masked value. A relation is searched through its foreign key (`author_id`).
+
+```php
+use DH\Auditor\Provider\Eloquent\Persistence\Reader\Filter\FieldValueFilter;
+use DH\Auditor\Reader\ValueSide;
+
+$query->addFilter(new FieldValueFilter('status', 'cancelled'));        // changed to "cancelled"
+$query->addFilter(new FieldValueFilter('total', 0, ValueSide::Old));   // changed from 0
+$query->addFilter(new FieldValueFilter('author_id', 12));              // given to author #12
+```
+
+It is what the `fieldValues` criterion of `Reader::find()` uses. Several filters must all match. Like
+`ChangedFieldFilter`, it requires native JSON support and throws an `InvalidArgumentException` otherwise, and its
+predicate cannot use an index.
 
 ## 🧭 BlameOriginFilter
 
