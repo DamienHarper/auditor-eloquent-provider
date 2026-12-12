@@ -214,6 +214,50 @@ final class PivotRelationTest extends TestCase
         $this->assertSame(Tag::class.'#'.$tag->id, $this->lastEntry(Post::class, TransactionType::DISSOCIATE)->getDiffTarget()['label'] ?? null);
     }
 
+    public function testAFailingEntityLabelResolverGivesTheKeyAsLabel(): void
+    {
+        $this->createPostCommentTable();
+        [$post, $comment] = [$this->post('Hello'), $this->comment()];
+        $this->configuration()->setEntityLabelResolver(static fn (Model $model): ?string => $model instanceof Comment ? throw new \RuntimeException('No label') : null);
+
+        $this->getDefaultConnection()->transaction(static function () use ($post, $comment): void {
+            $post->featuredComments()->attach($comment->id);
+        });
+
+        $this->assertSame(Comment::class.'#'.$comment->id, $this->lastEntry(Post::class, TransactionType::ASSOCIATE)->getDiffTarget()['label'] ?? null);
+        $this->assertSame([$comment->id], $post->featuredComments()->pluck('comments.id')->all(), 'The change is committed.');
+    }
+
+    public function testAFailingReadOfTheTargetsGivesTheKeyAsLabel(): void
+    {
+        [$post, $tag] = [$this->post('Hello'), $this->tag('php')];
+        Model::getEventDispatcher()?->listen('eloquent.retrieved: '.Tag::class, static fn (): never => throw new \RuntimeException('Not now'));
+
+        $this->getDefaultConnection()->transaction(static function () use ($post, $tag): void {
+            $post->tags()->attach($tag->id);
+        });
+
+        $this->assertSame(Tag::class.'#'.$tag->id, $this->lastEntry(Post::class, TransactionType::ASSOCIATE)->getDiffTarget()['label'] ?? null);
+        $this->assertSame(1, $this->getDefaultConnection()->table('post_tag')->count(), 'The change is committed.');
+    }
+
+    /**
+     * A failed statement aborts a PostgreSQL transaction: the read is made in a savepoint, so that the audit entries
+     * and the change are still written.
+     */
+    public function testAFailingQueryOfTheTargetsLeavesTheTransactionUsable(): void
+    {
+        [$post, $tag] = [$this->post('Hello'), $this->tag('php')];
+        Manager::schema()->drop('tags');
+
+        $this->getDefaultConnection()->transaction(static function () use ($post, $tag): void {
+            $post->tags()->attach($tag->id);
+        });
+
+        $this->assertSame(Tag::class.'#'.$tag->id, $this->lastEntry(Post::class, TransactionType::ASSOCIATE)->getDiffTarget()['label'] ?? null);
+        $this->assertSame(1, $this->getDefaultConnection()->table('post_tag')->count(), 'The change is committed.');
+    }
+
     public function testARelationIgnoredAsAColumnIsNotAudited(): void
     {
         $this->createPostCommentTable();

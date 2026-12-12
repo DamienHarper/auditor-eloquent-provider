@@ -16,6 +16,7 @@ use DH\Auditor\Provider\Eloquent\Model\PivotTarget;
 use DH\Auditor\Provider\Eloquent\Model\RootReference;
 use DH\Auditor\Provider\Eloquent\Model\Transaction;
 use DH\Auditor\Transaction\TransactionProcessorInterface;
+use Illuminate\Database\Connection;
 use Illuminate\Database\Eloquent\Model;
 
 /**
@@ -32,6 +33,11 @@ final class TransactionProcessor implements TransactionProcessorInterface
      * Keys per query when the related models of the pivot entries are read for their labels.
      */
     private const int TARGET_CHUNK_SIZE = 500;
+
+    /**
+     * Savepoint of the read of the related models of the pivot entries, on PostgreSQL (see readTargets()).
+     */
+    private const string TARGETS_SAVEPOINT = 'auditor_pivot_targets';
 
     private ?\DateTimeZone $dateTimeZone = null;
 
@@ -364,17 +370,23 @@ final class TransactionProcessor implements TransactionProcessorInterface
         $relation = \is_string($mapping['relation'] ?? null) ? $mapping['relation'] : null;
         $joinTable = \is_string($mapping['join_table'] ?? null) ? $mapping['join_table'] : null;
 
+        $targetSummary = null;
         if ($target instanceof PivotTarget) {
             $class = $this->targetClass($mapping);
             $key = $this->keyString($target->id);
-            if (null !== $class && null !== $key) {
-                $target = $targets[$class][$this->relatedKeyName($class, $mapping)][$key] ?? $target;
+            $related = null === $class || null === $key ? null : $targets[$class][$this->relatedKeyName($class, $mapping)][$key] ?? null;
+            if (null !== $related) {
+                try {
+                    $targetSummary = $this->summarize($related, ['field' => null]);
+                } catch (\Throwable) {
+                    // best effort: a failing entity_label_resolver gives the Class#key label, the change is still committed
+                }
             }
         }
 
         $diff = [
             'source' => $this->summarize($source, ['field' => $relation]),
-            'target' => $this->summarizeTarget($target, $mapping),
+            'target' => $targetSummary ?? $this->summarizeTarget($target, $mapping),
             'is_owning_side' => true,
         ];
 
@@ -450,8 +462,7 @@ final class TransactionProcessor implements TransactionProcessorInterface
         foreach ($wanted as $class => $byKeyName) {
             foreach ($byKeyName as $keyName => $ids) {
                 foreach (array_chunk(array_values($ids), self::TARGET_CHUNK_SIZE) as $chunk) {
-                    foreach ($class::query()->withoutGlobalScopes()->whereIn($keyName, $chunk)->get() as $model) {
-                        \assert($model instanceof Model);
+                    foreach ($this->readTargets($class, $keyName, $chunk) as $model) {
                         $key = $this->keyString($model->getAttribute($keyName));
                         if (null !== $key) {
                             $targets[$class][$keyName][$key] = $model;
@@ -462,6 +473,52 @@ final class TransactionProcessor implements TransactionProcessorInterface
         }
 
         return $targets;
+    }
+
+    /**
+     * The models of $class whose $keyName is in $keys, without global scopes; none when the read fails (best effort: the
+     * targets are then labelled Class#key and the change is still committed). Inside a transaction on PostgreSQL, where
+     * a failed statement aborts the transaction, the read is made in a savepoint.
+     *
+     * @param class-string<Model> $class
+     * @param list<mixed>         $keys
+     *
+     * @return list<Model>
+     */
+    private function readTargets(string $class, string $keyName, array $keys): array
+    {
+        $query = $class::query()->withoutGlobalScopes()->whereIn($keyName, $keys);
+        $connection = $query->getConnection();
+        \assert($connection instanceof Connection);
+        $savepoint = $connection->transactionLevel() > 0 && 'pgsql' === $connection->getDriverName() ? self::TARGETS_SAVEPOINT : null;
+
+        try {
+            if (null !== $savepoint) {
+                $connection->getPdo()->exec('SAVEPOINT '.$savepoint);
+            }
+
+            $models = [];
+            foreach ($query->get() as $model) {
+                \assert($model instanceof Model);
+                $models[] = $model;
+            }
+
+            if (null !== $savepoint) {
+                $connection->getPdo()->exec('RELEASE SAVEPOINT '.$savepoint);
+            }
+
+            return $models;
+        } catch (\Throwable) {
+            if (null !== $savepoint) {
+                try {
+                    $connection->getPdo()->exec('ROLLBACK TO SAVEPOINT '.$savepoint);
+                } catch (\Throwable) {
+                    // the connection is gone: the commit fails anyway
+                }
+            }
+
+            return [];
+        }
     }
 
     /**

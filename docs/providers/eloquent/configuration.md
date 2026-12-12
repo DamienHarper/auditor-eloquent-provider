@@ -285,8 +285,10 @@ $configuration->setEntityLabelResolver(null);
   the related key of the relation, once per class and transaction, without global scopes (a model of the transaction,
   such as one detached then deleted, is taken as it is). In auto-commit mode each pivot is written on its own, so each
   one costs a read: wrap a large `attach()` / `sync()` in a transaction. A class without `__toString()` is not read
-  when no resolver is set: its label is `Class#key`, as is the label of a related model that no longer exists. An
-  exception of that read rolls the transaction back, like one of the resolver.
+  when no resolver is set: its label is `Class#key`, as is the label of a related model that no longer exists. That
+  label is best effort: when the read of the related models or the resolver throws for a target, the target is
+  labelled `Class#key` and the change is still committed (on PostgreSQL, the read is made in a savepoint, so that a
+  failed query does not abort the transaction).
 - The label is written in clear: keep masked values out of it.
 
 ## 🧬 JSON Deep Diffs
