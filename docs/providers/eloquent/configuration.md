@@ -552,11 +552,8 @@ $provider->isAuditedField($post, 'content');                  // also applies th
 // Given this model with attributes:
 #[Auditable]
 #[Security(view: ['ROLE_USER'])]
-class Post extends Model
-{
-    #[Ignore]
-    protected string $cached = '';
-}
+#[Ignore(field: 'cached')]
+class Post extends Model {}
 
 // And this programmatic config:
 $configuration = new Configuration([
