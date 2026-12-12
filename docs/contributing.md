@@ -115,6 +115,19 @@ the auditor packages.
 4. Link it from the related pages, with relative links to the `.md` files.
 5. If you move or remove a page, map its former path to its new one in `docs/redirects.json`.
 
+### Generated Blocks
+
+The options table of [Configuration](providers/eloquent/configuration.md) is generated from the code: names, allowed
+types and defaults of the provider options, with the description given by `setInfo()` in
+`Configuration::configureOptions()`. It sits between a `<!-- reference:options -->` line and a `<!-- /reference -->`
+line: do not edit it by hand. After changing an option, run:
+
+```bash
+composer docs:reference
+```
+
+`DocsReferenceTest` fails while the table is not up to date.
+
 A pull request that changes `docs/` builds the site with it and checks every link (`docs-check` workflow); the
 built site is attached to the run. To preview locally, from a clone of
 [auditor-docs](https://github.com/DamienHarper/auditor-docs) next to this repository:
