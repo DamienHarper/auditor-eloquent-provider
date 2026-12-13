@@ -83,5 +83,8 @@ Model::setEventDispatcher($dispatcher);
 Manager::connection()->setEventDispatcher($dispatcher);
 ```
 
+### Performance guards
+`tests/Persistence/StatementCountTest.php` asserts the exact number of statements prepared and executed on the audit tables (and every read) per scenario and `batch_size`, through `tests/Fixtures/StatementLog` (`PDO::ATTR_STATEMENT_CLASS` on the connection's PDO: attach it before the provider prepares anything, a statement keeps its class; `exec()` and `unprepared()` are not seen). A change that adds a statement fails it: update the expected values only for a change that saves one, or that is meant. `benchmarks/AuditBench.php` (`composer bench`, `BENCH_N`, `BENCH_BATCH_SIZE`, `BENCH_DATABASE_URL`) runs on each pull request through `.github/workflows/bench.yml`, against the base branch (`benchmarks/report.php`, not blocking); dispatched by hand against the previous tag before a release.
+
 ### Tests
 `SchemaSetupTrait` (`tests/Traits/Schema/SchemaSetupTrait.php`) bootstraps a fresh Capsule per test and reads the `DATABASE_URL` env var to build the connection config (falls back to SQLite `:memory:`). All tests inherit this trait; `tearDown` drops all tables with FK constraints disabled, then resets the provider and disconnects (otherwise the connections, held in reference cycles, pile up until the GC runs and PostgreSQL refuses new clients under coverage). A test class that declares its own `setUp()`/`tearDown()` replaces the trait's: alias it (`use BlogSchemaSetupTrait { tearDown as private dropTables; }`) and call it, `parent::tearDown()` would skip it. With MySQL/MariaDB, JSON columns do not keep the order of the keys: compare decoded arrays after `ksort()`.

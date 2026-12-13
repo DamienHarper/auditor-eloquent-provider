@@ -58,6 +58,39 @@ make rector-check
 
 All commands run inside Docker — no local PHP installation is required.
 
+## ⚡ Performance
+
+Two guards catch a performance regression before a release: a test that counts statements, and benchmarks.
+
+### Statement count tests
+
+Time is noisy, the number of statements is not. `tests/Persistence/StatementCountTest.php` counts the statements prepared and executed on the audit tables (and every read) for each scenario (one create or several outside of a transaction, creates, updates, removals and attachments in a transaction, models with roots) and each `batch_size`, and compares them with exact values. A change that prepares a statement again for each change, or reads once per model, fails this test on every platform before any benchmark shows it; a change that saves a statement updates the expected values. The counts come from `tests/Fixtures/StatementLog`, installed on the PDO connection (`PDO::ATTR_STATEMENT_CLASS`).
+
+### Benchmarks
+
+`benchmarks/AuditBench.php` (PHPBench) measures the auditing of model events: creates in a transaction and outside of any transaction (`benchInsertAutoCommit`, the cost per change), updates, removals and pivot attachments, each next to a `…WithoutAuditor` twin that runs the same writes without auditor (the difference is the cost of auditing).
+
+```bash
+composer bench                                    # run (in-memory SQLite)
+XDEBUG_MODE=off composer bench:baseline           # on the base branch: store a baseline tagged "before"
+XDEBUG_MODE=off composer bench:compare            # on your branch: compare with it
+composer bench -- --filter=benchInsertAutoCommit  # one subject
+```
+
+- `BENCH_N`: models per subject (default `50`).
+- `BENCH_BATCH_SIZE`: the `batch_size` option (`0`, a size, or `auto`; default: the provider's, `auto`).
+- `BENCH_DATABASE_URL`: a database server instead of in-memory SQLite, e.g. `pgsql://postgres:postgres@127.0.0.1:5432/auditor` or `mysql://root:password@127.0.0.1:3306/auditor`. Every table of that database is dropped first: use a disposable one.
+
+Compare back to back, on the same machine, with the same `BENCH_N` and `XDEBUG_MODE=off`: a difference is meaningful when it exceeds the `rstdev` of both runs.
+
+### Benchmarks in CI
+
+The `Benchmarks` workflow (`.github/workflows/bench.yml`) runs on every pull request that changes `src/`, `benchmarks/`, `composer.json` or `phpbench.json`: it checks out the base branch next to the pull request, gives it the benchmarks and the dependencies of the pull request, and runs both back to back on the same runner, on SQLite, MySQL and PostgreSQL with `batch_size: 'auto'`. `benchmarks/report.php` compares the median times of the two runs: the table goes into the job summaries and into a comment of the pull request, updated on each push (not for a pull request from a fork, whose token cannot comment).
+
+- A subject is flagged `⚠️ slower` when it is slower by more than 15 % **and** by more than the noise (the larger relative standard deviation of the two runs). The `…WithoutAuditor` subjects do not run the code of the package: their difference is the noise of the runner, they are never flagged.
+- The workflow never fails on a slower subject: GitHub runners are noisy. Measure a flagged subject again locally, back to back, before drawing a conclusion.
+- **Before a release**, run it by hand (Actions → Benchmarks → Run workflow) with `base` set to the previous release tag, `base_requires` set to the upstream packages of that release (e.g. `damienharper/auditor:5.2.0`, so that a change of the core shows too) and `full` on: MariaDB and `batch_size: 0` are added to the matrix.
+
 ## 📐 Coding Standards
 
 This project follows [Symfony coding standards](https://symfony.com/doc/current/contributing/code/standards.html) and is enforced by PHP-CS-Fixer. Run `make cs-fix` before submitting a pull request.
