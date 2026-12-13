@@ -25,6 +25,7 @@
   },
   "require-dev": {
     "ext-pdo": "*",
+    "phpbench/phpbench": "^1.4",
     "phpunit/phpunit": "^11.0 || ^13.0"
   },
   "autoload": {
@@ -34,13 +35,17 @@
   },
   "autoload-dev": {
     "psr-4": {
-      "DH\\Auditor\\Provider\\Eloquent\\Tests\\": "tests/"
+      "DH\\Auditor\\Provider\\Eloquent\\Tests\\": "tests/",
+      "DH\\Auditor\\Provider\\Eloquent\\Benchmarks\\": "benchmarks/"
     }
   },
   "scripts": {
     "test": "./vendor/bin/phpunit --colors=always --no-coverage",
     "test:coverage": "XDEBUG_MODE=coverage ./vendor/bin/phpunit --colors=always",
     "testdox": "./vendor/bin/phpunit --colors=always --testdox --no-coverage",
+    "bench": "vendor/bin/phpbench run --report=aggregate",
+    "bench:baseline": "vendor/bin/phpbench run --report=aggregate --tag=before --store",
+    "bench:compare": "vendor/bin/phpbench run --report=aggregate --ref=before --progress=plain",
     "docs:reference": "php tests/Docs/generate.php",
     "cs-fix": "tools/php-cs-fixer/vendor/bin/php-cs-fixer fix --using-cache=no --verbose --ansi --allow-unsupported-php-version=yes",
     "cs-check": "tools/php-cs-fixer/vendor/bin/php-cs-fixer fix --using-cache=no --verbose --ansi --dry-run --allow-unsupported-php-version=yes",
