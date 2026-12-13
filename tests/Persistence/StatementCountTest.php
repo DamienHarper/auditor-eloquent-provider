@@ -1,0 +1,318 @@
+<?php
+
+declare(strict_types=1);
+
+namespace DH\Auditor\Provider\Eloquent\Tests\Persistence;
+
+use DH\Auditor\Provider\Eloquent\Configuration;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Comment;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Post;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Tag;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\StatementLog;
+use DH\Auditor\Provider\Eloquent\Tests\Traits\Schema\BlogSchemaSetupTrait;
+use Illuminate\Database\Capsule\Manager;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Events\Dispatcher;
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\Small;
+use PHPUnit\Framework\TestCase;
+
+/**
+ * Statements the auditing adds to a write, per scenario and batch size: a guard against performance regressions.
+ *
+ * The counts are exact, on every platform: a change that adds a statement (a prepare() per entry, a read per model)
+ * fails here before any benchmark shows it, and a change that removes one updates the expectation. Only the statements
+ * of the auditing are counted: those on the audit tables, and the reads (the scenarios read nothing themselves).
+ *
+ * @internal
+ */
+#[Small]
+final class StatementCountTest extends TestCase
+{
+    use BlogSchemaSetupTrait {
+        tearDown as private dropTables;
+    }
+
+    private const int CHANGES = 3;
+
+    private StatementLog $log;
+
+    protected function tearDown(): void
+    {
+        StatementLog::detach($this->getDefaultConnection()->getPdo());
+        $this->dropTables();
+    }
+
+    /**
+     * @param array<string, array{prepared: int, executed: int}> $expected
+     */
+    #[DataProvider('provideOneCreateInAutoCommitModeCases')]
+    public function testOneCreateInAutoCommitMode(int|string $batchSize, array $expected): void
+    {
+        $this->useBatchSize($batchSize);
+
+        $this->createPosts(1);
+
+        $this->assertStatements($expected);
+    }
+
+    /**
+     * @return iterable<string, array{int|string, array<string, array{prepared: int, executed: int}>}>
+     */
+    public static function provideOneCreateInAutoCommitModeCases(): iterable
+    {
+        $expected = ['INSERT posts_audit' => self::statements(1, 1)];
+
+        yield 'batch_size 0' => [0, $expected];
+
+        yield 'batch_size auto' => [Configuration::BATCH_SIZE_AUTO, $expected];
+
+        yield 'batch_size 2' => [2, $expected];
+    }
+
+    /**
+     * Each change is written right away: its INSERT statement is prepared once and executed for every change.
+     *
+     * @param array<string, array{prepared: int, executed: int}> $expected
+     */
+    #[DataProvider('provideSeveralCreatesInAutoCommitModeCases')]
+    public function testSeveralCreatesInAutoCommitMode(int|string $batchSize, array $expected): void
+    {
+        $this->useBatchSize($batchSize);
+
+        $this->createPosts(self::CHANGES);
+
+        $this->assertStatements($expected);
+    }
+
+    /**
+     * @return iterable<string, array{int|string, array<string, array{prepared: int, executed: int}>}>
+     */
+    public static function provideSeveralCreatesInAutoCommitModeCases(): iterable
+    {
+        $expected = ['INSERT posts_audit' => self::statements(1, self::CHANGES)];
+
+        yield 'batch_size 0' => [0, $expected];
+
+        yield 'batch_size auto' => [Configuration::BATCH_SIZE_AUTO, $expected];
+
+        yield 'batch_size 2' => [2, $expected];
+    }
+
+    /**
+     * @param array<string, array{prepared: int, executed: int}> $expected
+     */
+    #[DataProvider('provideCreatesInATransactionCases')]
+    public function testCreatesInATransaction(int|string $batchSize, array $expected): void
+    {
+        $this->useBatchSize($batchSize);
+
+        $this->getDefaultConnection()->transaction(fn () => $this->createPosts(self::CHANGES));
+
+        $this->assertStatements($expected);
+    }
+
+    /**
+     * @return iterable<string, array{int|string, array<string, array{prepared: int, executed: int}>}>
+     */
+    public static function provideCreatesInATransactionCases(): iterable
+    {
+        // one statement per entry
+        yield 'batch_size 0' => [0, ['INSERT posts_audit' => self::statements(1, self::CHANGES)]];
+
+        // one multi-row statement
+        yield 'batch_size auto' => [Configuration::BATCH_SIZE_AUTO, ['INSERT posts_audit' => self::statements(1, 1)]];
+
+        // two rows once the batch is full, the last one at the commit
+        yield 'batch_size 2' => [2, ['INSERT posts_audit' => self::statements(2, 2)]];
+    }
+
+    /**
+     * @param array<string, array{prepared: int, executed: int}> $expected
+     */
+    #[DataProvider('provideUpdatesInATransactionCases')]
+    public function testUpdatesInATransaction(int|string $batchSize, array $expected): void
+    {
+        $posts = Post::query()->orderBy('id')->limit(self::CHANGES)->get();
+        $this->useBatchSize($batchSize);
+
+        $this->getDefaultConnection()->transaction(static function () use ($posts): void {
+            foreach ($posts as $post) {
+                $post->title = 'Updated '.$post->id;
+                $post->save();
+            }
+        });
+
+        $this->assertStatements($expected);
+    }
+
+    /**
+     * @return iterable<string, array{int|string, array<string, array{prepared: int, executed: int}>}>
+     */
+    public static function provideUpdatesInATransactionCases(): iterable
+    {
+        return self::provideCreatesInATransactionCases();
+    }
+
+    /**
+     * @param array<string, array{prepared: int, executed: int}> $expected
+     */
+    #[DataProvider('provideRemovalsInATransactionCases')]
+    public function testRemovalsInATransaction(int|string $batchSize, array $expected): void
+    {
+        $tags = Tag::query()->orderBy('id')->limit(self::CHANGES)->get();
+        $this->useBatchSize($batchSize);
+
+        $this->getDefaultConnection()->transaction(static function () use ($tags): void {
+            foreach ($tags as $tag) {
+                $tag->delete();
+            }
+        });
+
+        $this->assertStatements(array_combine(
+            array_map(static fn (string $key): string => str_replace('posts_audit', 'tags_audit', $key), array_keys($expected)),
+            $expected
+        ));
+    }
+
+    /**
+     * @return iterable<string, array{int|string, array<string, array{prepared: int, executed: int}>}>
+     */
+    public static function provideRemovalsInATransactionCases(): iterable
+    {
+        return self::provideCreatesInATransactionCases();
+    }
+
+    /**
+     * The labels of the targets of the pivot entries are read once per class and transaction.
+     *
+     * @param array<string, array{prepared: int, executed: int}> $expected
+     */
+    #[DataProvider('provideAttachmentsInATransactionCases')]
+    public function testAttachmentsInATransaction(int|string $batchSize, array $expected): void
+    {
+        $post = new Post();
+        $post->title = 'Tagged';
+        $post->body = 'Body';
+        $post->save();
+        $tagIds = Tag::query()->orderBy('id')->limit(self::CHANGES)->pluck('id')->all();
+        $this->useBatchSize($batchSize);
+
+        $this->getDefaultConnection()->transaction(static function () use ($post, $tagIds): void {
+            foreach ($tagIds as $tagId) {
+                $post->tags()->attach($tagId);
+            }
+        });
+
+        $this->assertStatements($expected);
+    }
+
+    /**
+     * @return iterable<string, array{int|string, array<string, array{prepared: int, executed: int}>}>
+     */
+    public static function provideAttachmentsInATransactionCases(): iterable
+    {
+        $read = ['SELECT tags' => self::statements(1, 1)];
+
+        yield 'batch_size 0' => [0, ['INSERT posts_audit' => self::statements(1, self::CHANGES)] + $read];
+
+        yield 'batch_size auto' => [Configuration::BATCH_SIZE_AUTO, ['INSERT posts_audit' => self::statements(1, 1)] + $read];
+
+        yield 'batch_size 2' => [2, ['INSERT posts_audit' => self::statements(2, 2)] + $read];
+    }
+
+    /**
+     * Each entry of a model with roots adds a row to the root index; a root already loaded is not read again.
+     *
+     * @param array<string, array{prepared: int, executed: int}> $expected
+     */
+    #[DataProvider('provideCreatesWithRootsInATransactionCases')]
+    public function testCreatesWithRootsInATransaction(int|string $batchSize, array $expected): void
+    {
+        $post = Post::query()->findOrFail(1);
+        $this->useBatchSize($batchSize, [Comment::class => ['enabled' => true, 'roots' => ['post']]]);
+
+        $this->getDefaultConnection()->transaction(static function () use ($post): void {
+            for ($i = 1; $i <= self::CHANGES; ++$i) {
+                $comment = new Comment();
+                $comment->body = 'Comment '.$i;
+                $comment->author = 'Author '.$i;
+                $comment->post()->associate($post);
+                $comment->save();
+            }
+        });
+
+        $this->assertStatements($expected);
+    }
+
+    /**
+     * @return iterable<string, array{int|string, array<string, array{prepared: int, executed: int}>}>
+     */
+    public static function provideCreatesWithRootsInATransactionCases(): iterable
+    {
+        yield 'batch_size 0' => [0, [
+            'INSERT audit_root' => self::statements(1, self::CHANGES),
+            'INSERT comments_audit' => self::statements(1, self::CHANGES),
+        ]];
+
+        yield 'batch_size auto' => [Configuration::BATCH_SIZE_AUTO, [
+            'INSERT audit_root' => self::statements(1, 1),
+            'INSERT comments_audit' => self::statements(1, 1),
+        ]];
+
+        // an entry and its root row fill the batch: each flush writes one row per table, by the single-row statements
+        yield 'batch_size 2' => [2, [
+            'INSERT audit_root' => self::statements(1, self::CHANGES),
+            'INSERT comments_audit' => self::statements(1, self::CHANGES),
+        ]];
+    }
+
+    /**
+     * @return array{prepared: int, executed: int}
+     */
+    private static function statements(int $prepared, int $executed): array
+    {
+        return ['prepared' => $prepared, 'executed' => $executed];
+    }
+
+    /**
+     * @param array<string, array{prepared: int, executed: int}> $expected
+     */
+    private function assertStatements(array $expected): void
+    {
+        ksort($expected);
+        $this->assertSame($expected, $this->log->counts(
+            static fn (string $verb, string $table): bool => 'SELECT' === $verb || str_ends_with($table, '_audit') || 'audit_root' === $table
+        ));
+    }
+
+    /**
+     * A provider with this batch size, then the statements counted from now on.
+     *
+     * @param array<class-string<Model>, array<string, mixed>> $entities
+     */
+    private function useBatchSize(int|string $batchSize, array $entities = []): void
+    {
+        $dispatcher = new Dispatcher();
+        Model::setEventDispatcher($dispatcher);
+        Manager::connection()->setEventDispatcher($dispatcher);
+        $this->provider = $this->createEloquentProvider($this->createProviderConfiguration(['batch_size' => $batchSize]));
+        $this->configureEntities();
+        if ([] !== $entities) {
+            $this->provider->getConfiguration()->setEntities($entities + $this->provider->getConfiguration()->getEntities());
+            $this->setupAuditSchemas();
+        }
+
+        $this->log = StatementLog::attach($this->getDefaultConnection()->getPdo());
+    }
+
+    private function createPosts(int $count): void
+    {
+        for ($i = 1; $i <= $count; ++$i) {
+            $post = new Post();
+            $post->title = 'Post '.$i;
+            $post->body = 'Body '.$i;
+            $post->save();
+        }
+    }
+}
