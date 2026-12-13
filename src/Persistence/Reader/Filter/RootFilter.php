@@ -13,6 +13,11 @@ use DH\Auditor\Provider\Eloquent\Persistence\Reader\Query;
 final readonly class RootFilter implements QueryAwareFilterInterface
 {
     /**
+     * First SQLite version that compares row values: older ones get the EXISTS form.
+     */
+    private const string SQLITE_ROW_VALUES_VERSION = '3.15.0';
+
+    /**
      * @param list<string> $paths root paths to keep, all when empty
      */
     public function __construct(
@@ -54,7 +59,16 @@ final readonly class RootFilter implements QueryAwareFilterInterface
      */
     public function getSQLForQuery(Query $query): array
     {
-        return $this->subquery($query, 'EXISTS (SELECT 1', 'root_'.$this->hash());
+        $param = 'root_'.$this->hash();
+        $table = $query->getTable();
+
+        if (!$this->supportsRowValues($query)) {
+            return $this->subquery($query, 'EXISTS (SELECT 1', $param, \sprintf(' AND r.object_id = %1$s.object_id AND r.transaction_id = %1$s.transaction_id)', $table));
+        }
+
+        // An uncorrelated subquery: the database reads the index of the root once, instead of once per audit row
+        // (SQLite ran the EXISTS form for each row of the audit table).
+        return $this->subquery($query, \sprintf('(%1$s.object_id, %1$s.transaction_id) IN (SELECT r.object_id, r.transaction_id', $table), $param, ')');
     }
 
     /**
@@ -65,7 +79,21 @@ final readonly class RootFilter implements QueryAwareFilterInterface
      */
     public function getRootPathSQL(Query $query): array
     {
-        return $this->subquery($query, '(SELECT MIN(r.root_path)', 'root_path_'.$this->hash());
+        return $this->subquery($query, '(SELECT MIN(r.root_path)', 'root_path_'.$this->hash(), \sprintf(' AND r.object_id = %1$s.object_id AND r.transaction_id = %1$s.transaction_id)', $query->getTable()));
+    }
+
+    /**
+     * Whether the platform compares row values with IN: (a, b) IN (SELECT x, y …), which SQLite does from 3.15.
+     */
+    private function supportsRowValues(Query $query): bool
+    {
+        $connection = $query->getConnection();
+
+        return match ($connection->getDriverName()) {
+            'sqlite' => version_compare($connection->getServerVersion(), self::SQLITE_ROW_VALUES_VERSION, '>='),
+            'mysql', 'mariadb', 'pgsql' => true,
+            default => false,
+        };
     }
 
     private function hash(): string
@@ -77,16 +105,16 @@ final readonly class RootFilter implements QueryAwareFilterInterface
     /**
      * @return array{sql: string, params: array<string, mixed>}
      */
-    private function subquery(Query $query, string $select, string $param): array
+    private function subquery(Query $query, string $select, string $param, string $end): array
     {
         $table = $query->getTable();
         $sql = \sprintf(
-            '%1$s FROM %2$s r WHERE r.root_class = :%3$s_class AND r.root_id = :%3$s_id AND r.audit_table = :%3$s_table AND r.object_id = %4$s.object_id AND r.transaction_id = %4$s.transaction_id%5$s)',
+            '%1$s FROM %2$s r WHERE r.root_class = :%3$s_class AND r.root_id = :%3$s_id AND r.audit_table = :%3$s_table%4$s%5$s',
             $select,
             $query->getRootIndexTable(),
             $param,
-            $table,
             [] === $this->paths ? '' : \sprintf(' AND r.root_path IN (:%s_paths)', $param),
+            $end,
         );
 
         $params = [

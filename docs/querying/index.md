@@ -82,6 +82,13 @@ foreach ($query->iterate() as $row) {
 }
 ```
 
+`iterate()` keeps memory flat whatever the number of rows: when the order of the query ends with the id (the default
+order, `created_at` then `id`, does), it reads the rows by batches of 1,000, each one starting after the last row of the
+previous one (on SQLite, MySQL, MariaDB and PostgreSQL). Another order, or another platform, is read with one
+statement through `cursor()`, which MySQL and PostgreSQL send whole to PHP. Since each batch is a statement of its own,
+rows written while the iteration runs are read too when they sort after the last row read; run it in a
+`REPEATABLE READ` transaction for a fixed view.
+
 ## 📃 Pagination
 
 ```php
@@ -152,6 +159,25 @@ found them. The other pages group the entries the filters keep, in the database:
 reads, or would read, more than 50,000 entries (very large transactions), an upgraded legacy table (it keeps its
 `transaction_hash` column), and several tables of one connection, read in one statement. On a large table without a
 selective filter, such a page costs a pass over the table, and so does `countTransactions()`.
+
+To read deep pages without that pass, page by cursor: `transactionsAfter($after, $limit)` returns the transactions
+that come after the `TransactionSummary` `$after`, in the same order, as a "show older actions" link does. The walk
+starts at `$after`, so every page costs about as much as the first one, at any depth:
+
+```php
+$page = $query->transactions(limit: 25);
+while ([] !== $page) {
+    // ...
+    $page = $query->transactionsAfter(end($page), limit: 25);
+}
+```
+
+The cursor stands where `$after` was listed: at its `createdAt`, then its transaction id (or its `entryId`, for an
+entry without transaction id), so a transaction written again or pruned since does not move it. A transaction listed
+after the cursor that gets a newer entry moves before it, and is left out of the next pages. `$after` must come
+from the same audit table: an entry of another table is refused. A cursor page groups the table, like an offset page,
+in an upgraded legacy table, or when its walk reads more than 50,000 entries (very large transactions). It reads one
+audit table: `transactionsOf()` has no cursor variant.
 
 `countTransactionsByDay()` counts the transactions the query reads by day of their entries, for an activity graph:
 

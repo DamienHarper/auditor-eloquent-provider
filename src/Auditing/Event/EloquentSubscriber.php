@@ -482,9 +482,7 @@ final class EloquentSubscriber implements ResetInterface
      */
     private function process(Transaction $transaction): void
     {
-        $configuration = $this->provider->getConfiguration();
-        \assert($configuration instanceof Configuration);
-        $batchSize = $configuration->getBatchSize();
+        $batchSize = $this->provider->batchSize();
         if ($batchSize < 1) {
             $this->provider->getTransactionManager()->process($transaction);
 
