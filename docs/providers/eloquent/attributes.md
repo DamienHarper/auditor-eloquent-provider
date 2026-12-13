@@ -13,7 +13,7 @@ Auditor uses PHP 8 attributes to configure Eloquent model auditing. These attrib
 | Attribute       | Target   | Description                               |
 |-----------------|----------|-------------------------------------------|
 | `#[Auditable]`  | Class    | Marks a model for auditing                |
-| `#[Ignore]`     | Property | Excludes a property from auditing         |
+| `#[Ignore]`     | Class or property | Excludes a field from auditing   |
 | `#[Security]`   | Class    | Defines who can view model audits         |
 | `#[Mask]`       | Property or class | Records a change without its values |
 | `#[DiffLabel]`  | Property or class | Records the values of a field with a readable label |
@@ -98,7 +98,7 @@ $configuration->enableAuditFor(Post::class);
 
 ## 🚫 #[Ignore]
 
-Excludes a property from being tracked in audits.
+Excludes a field from the audit: its changes are not recorded.
 
 ### Namespace
 
@@ -108,6 +108,9 @@ use DH\Auditor\Attribute\Ignore;
 
 ### Usage
 
+Eloquent attributes are not PHP properties: put `#[Ignore]` on the class and name the field, as the column is named.
+The attribute is repeatable:
+
 ```php
 <?php
 
@@ -116,29 +119,18 @@ use DH\Auditor\Attribute\Ignore;
 use Illuminate\Database\Eloquent\Model;
 
 #[Auditable]
+#[Ignore(field: 'password')]        // Password changes won't be logged
+#[Ignore(field: 'remember_token')]  // Tokens shouldn't be in audit logs
 class User extends Model
 {
     protected $fillable = ['name', 'email', 'password'];
-
-    #[Ignore]  // Password changes won't be logged
-    protected string $password = '';
-
-    #[Ignore]  // Tokens shouldn't be in audit logs
-    protected ?string $remember_token = null;
 }
 ```
 
-### On the class
-
-Eloquent models seldom declare a property per column: put `#[Ignore]` on the class and name the field. The attribute
-is repeatable:
-
-```php
-#[Auditable]
-#[Ignore(field: 'password')]
-#[Ignore(field: 'remember_token')]
-class User extends Model {}
-```
+> [!WARNING]
+> `#[Ignore]` also works on a property, whose name is then the field (`$remember_token`, not `$rememberToken`), but do
+> not declare properties for the attributes of an Eloquent model: inside the class, `$this->password` would read and
+> write the PHP property instead of the attribute of the model.
 
 ### Parameters
 
@@ -150,25 +142,14 @@ class User extends Model {}
 
 ```php
 #[Auditable]
-class User extends Model
-{
-    // Security-sensitive fields
-    #[Ignore]
-    protected string $password = '';
-
-    #[Ignore]
-    protected ?string $remember_token = null;
-
-    #[Ignore]
-    protected ?string $two_factor_secret = null;
-
-    // Frequently changing but low-value fields
-    #[Ignore]
-    protected ?int $login_count = null;
-
-    #[Ignore]
-    protected ?\DateTimeInterface $last_activity_at = null;
-}
+// Security-sensitive fields
+#[Ignore(field: 'password')]
+#[Ignore(field: 'remember_token')]
+#[Ignore(field: 'two_factor_secret')]
+// Frequently changing but low-value fields
+#[Ignore(field: 'login_count')]
+#[Ignore(field: 'last_activity_at')]
+class User extends Model {}
 ```
 
 ### Inheritance
@@ -177,11 +158,8 @@ The `#[Ignore]` attribute is inherited through the class hierarchy:
 
 ```php
 #[Auditable]
-class BaseModel extends Model
-{
-    #[Ignore]
-    protected ?string $internal_cache = null;
-}
+#[Ignore(field: 'internal_cache')]
+class BaseModel extends Model {}
 
 class Post extends BaseModel
 {
@@ -501,6 +479,10 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 
 #[Auditable]
 #[Security(view: ['ROLE_ADMIN', 'ROLE_USER_AUDITOR'])]
+#[Ignore(field: 'password')]           // Don't audit password changes (security)
+#[Ignore(field: 'remember_token')]     // Don't audit tokens
+#[Ignore(field: 'two_factor_secret')]  // Don't audit two-factor secrets
+#[Ignore(field: 'last_login_at')]      // Frequent updates, low audit value
 class User extends Model
 {
     protected $table = 'users';
@@ -510,18 +492,6 @@ class User extends Model
         'email',
         'roles',
     ];
-
-    #[Ignore]  // Don't audit password changes (security)
-    protected string $password = '';
-
-    #[Ignore]  // Don't audit tokens
-    protected ?string $remember_token = null;
-
-    #[Ignore]  // Don't audit two-factor secrets
-    protected ?string $two_factor_secret = null;
-
-    #[Ignore]  // Frequent updates, low audit value
-    protected ?\DateTimeInterface $last_login_at = null;
 
     public function posts(): HasMany
     {

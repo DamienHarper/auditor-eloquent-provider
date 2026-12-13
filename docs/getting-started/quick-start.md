@@ -144,14 +144,12 @@ use Illuminate\Database\Eloquent\Model;
 
 #[Auditable]
 #[Security(view: ['ROLE_ADMIN'])]  // Optional: restrict who can view audits
+#[Ignore(field: 'internal_cache')]  // This field won't be audited
 class Post extends Model
 {
     protected $table = 'posts';
 
     protected $fillable = ['title', 'content', 'status'];
-
-    #[Ignore]  // This field won't be audited
-    protected string $internalCache = '';
 }
 ```
 
