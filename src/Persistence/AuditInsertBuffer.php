@@ -13,6 +13,10 @@ namespace DH\Auditor\Provider\Eloquent\Persistence;
  * another storage provider persisted the entry: its failure is kept and rethrown by the next flush(), so that the
  * commit fails instead of losing audit entries.
  *
+ * A statement of a single row (a change made outside a transaction, mostly) is the single-row statement of the
+ * provider, prepared once per connection and table: on PostgreSQL, whose driver prepares statements on the server,
+ * preparing and deallocating a statement for each change costs more than the multi-row INSERT saves.
+ *
  * @internal
  */
 final class AuditInsertBuffer implements \Countable
@@ -50,9 +54,16 @@ final class AuditInsertBuffer implements \Countable
     private ?\Throwable $failure = null;
 
     /**
-     * @param positive-int $batchSize rows buffered before they are written
+     * @param positive-int                                             $batchSize  rows buffered before they are written
+     * @param null|\Closure(\PDO, string, list<string>): \PDOStatement $prepareRow single-row INSERT statement of a table,
+     *                                                                             kept prepared by the caller across
+     *                                                                             transactions (a statement prepared for
+     *                                                                             each write without it)
      */
-    public function __construct(public readonly int $batchSize) {}
+    public function __construct(
+        public readonly int $batchSize,
+        private readonly ?\Closure $prepareRow = null,
+    ) {}
 
     /**
      * Buffers a row of $table, whose values are ordered like $columns, and writes every buffered row once $batchSize
@@ -138,6 +149,12 @@ final class AuditInsertBuffer implements \Countable
             // PostgreSQL gives the placeholders of an INSERT the types of their columns (JSON included): no cast needed
             $placeholders = '('.implode(', ', array_fill(0, \count($columns), '?')).')';
             foreach ($this->chunks($rows, $this->maxRowsPerStatement($pdo->getAttribute(\PDO::ATTR_DRIVER_NAME))) as $chunk) {
+                if (1 === \count($chunk) && $this->prepareRow instanceof \Closure) {
+                    ($this->prepareRow)($pdo, $table, $columns)->execute($chunk[0]);
+
+                    continue;
+                }
+
                 $statement = $pdo->prepare(\sprintf(
                     'INSERT INTO %s (%s) VALUES %s',
                     $table,

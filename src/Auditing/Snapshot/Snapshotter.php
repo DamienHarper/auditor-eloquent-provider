@@ -107,7 +107,7 @@ final readonly class Snapshotter
      */
     private function write(array $models, string $transactionId, bool $force, int $batchSize): int
     {
-        $buffer = new AuditInsertBuffer($batchSize);
+        $buffer = new AuditInsertBuffer($batchSize, $this->provider->prepareRowInsert(...));
         $previous = $this->provider->useInsertBuffer($buffer);
 
         try {

@@ -9,6 +9,7 @@ use DH\Auditor\Exception\InvalidArgumentException;
 use DH\Auditor\Provider\Eloquent\Auditing\Snapshot\SnapshotResult;
 use DH\Auditor\Provider\Eloquent\Auditing\Snapshot\Snapshotter;
 use DH\Auditor\Provider\Eloquent\Auditing\Transaction\TransactionProcessor;
+use DH\Auditor\Provider\Eloquent\EloquentProvider;
 use DH\Auditor\Provider\Eloquent\Persistence\Schema\SchemaManager;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Author;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Post;
@@ -166,6 +167,21 @@ final class SnapshotterTest extends TestCase
         $this->assertSame(['1', '2', '3'], array_column($rows, 'object_id'));
         $this->assertSame($rows[0]['transaction_id'], $rows[1]['transaction_id'], 'Models of a batch share a transaction id.');
         $this->assertNotSame($rows[1]['transaction_id'], $rows[2]['transaction_id']);
+    }
+
+    public function testABatchOfOneModelReusesThePreparedStatementOfTheProvider(): void
+    {
+        $statement = $this->provider->prepareRowInsert(
+            $this->provider->getStorageServiceForEntity(Author::class)->getConnection()->getPdo(),
+            new SchemaManager($this->provider)->getAuditTableName(Author::class),
+            EloquentProvider::COLUMNS,
+        );
+
+        new Snapshotter($this->provider)->snapshot(Author::class, batchSize: 2);
+
+        // batches of 2, then 1: the last one is written by the statement of the provider
+        $this->assertSame(1, $statement->rowCount());
+        $this->assertCount(3, $this->auditRows(Author::class));
     }
 
     public function testAnInterruptedRunKeepsTheBatchesWritten(): void
