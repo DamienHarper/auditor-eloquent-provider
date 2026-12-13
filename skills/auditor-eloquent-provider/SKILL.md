@@ -25,7 +25,7 @@ tables and the `Reader`.
 
 | Provider | auditor (core) | PHP | Illuminate (database, events, container) | Symfony components |
 |---|---|---|---|---|
-| 1.x (current) | ^5.1 | >= 8.4 | 11, 12 or 13 | ^8.1 (`event-dispatcher`, `options-resolver`, `uid`) |
+| 1.x (current) | ^5.2 | >= 8.4 | 11, 12 or 13 | ^8.1 (`event-dispatcher`, `options-resolver`, `uid`) |
 
 A **Laravel** application needs **Laravel 13**: Laravel 11 and 12 pin Symfony 7, and auditor 5 needs Symfony 8.1.
 Illuminate Database 11 and 12 remain usable standalone. Supported databases: MySQL, MariaDB, PostgreSQL, SQLite.

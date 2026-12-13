@@ -8,7 +8,7 @@ description: "Upgrade notes of the auditor Eloquent provider between minor versi
 
 ## ⬆️ Upgrading to 1.2
 
-1.2 needs no schema change: update the package, then check the points below.
+1.2 needs `damienharper/auditor` 5.2 and no schema change: update the packages, then check the points below.
 
 ### Behaviour changes
 
@@ -22,8 +22,15 @@ description: "Upgrade notes of the auditor Eloquent provider between minor versi
   (the default order does), on SQLite, MySQL, MariaDB and PostgreSQL: rows written while the iteration runs can be read
   too; run it in a `REPEATABLE READ` transaction for a fixed view (see
   [Executing a Query](querying/index.md#-executing-a-query)).
+- **`Query::count()`** lets a database error through (a missing audit table, for example) instead of returning `0`.
 
 ### New
 
-`Query::transactionsAfter()` reads the page of transactions after a `TransactionSummary`, at the cost of the page
-instead of the offset (see [Pages of transactions](querying/index.md#pages-of-transactions)).
+- `Query::transactionsAfter()` reads the page of transactions after a `TransactionSummary`, at the cost of the page
+  instead of the offset (see [Pages of transactions](querying/index.md#pages-of-transactions)).
+- `Reader::find()` reads the criteria of auditor 5.2: `origins`, `anonymous`, `impersonated` / `impersonatorId`,
+  `fieldValues` and `extraData`; the `Reader` implements the core `AuditStatisticsInterface`: `count()` and
+  `countActionsByDay()` count the entries and the actions with the same criteria (see
+  [Provider-agnostic reading](querying/index.md#-provider-agnostic-reading-find)).
+- `FieldValueFilter` keeps the entries that changed a field from or to a value (see
+  [FieldValueFilter](querying/filters.md#-fieldvaluefilter)).

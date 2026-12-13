@@ -43,7 +43,7 @@ The documentation is also available as [llms.txt](https://damienharper.github.io
 ## Version Information
 | Version | Status                      | Requirements                                                 |
 |:--------|:----------------------------|:-------------------------------------------------------------|
-| 1.x     | Active development :rocket: | PHP >= 8.4, Illuminate Database 11, 12 or 13, auditor >= 5.1 |
+| 1.x     | Active development :rocket: | PHP >= 8.4, Illuminate Database 11, 12 or 13, auditor >= 5.2 |
 
 Changelog is available in the [releases](https://github.com/DamienHarper/auditor-eloquent-provider/releases).
 
