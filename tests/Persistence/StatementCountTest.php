@@ -296,6 +296,7 @@ final class StatementCountTest extends TestCase
         $dispatcher = new Dispatcher();
         Model::setEventDispatcher($dispatcher);
         Manager::connection()->setEventDispatcher($dispatcher);
+        $this->provider->reset(); // its cached statements would keep the connection open after tearDown()
         $this->provider = $this->createEloquentProvider($this->createProviderConfiguration(['batch_size' => $batchSize]));
         $this->configureEntities();
         if ([] !== $entities) {

@@ -60,7 +60,16 @@ trait BenchSetupTrait
         $batchSize = getenv('BENCH_BATCH_SIZE');
         $options = ['table_prefix' => '', 'table_suffix' => '_audit'];
         if (\is_string($batchSize) && '' !== $batchSize) {
-            $options['batch_size'] = Configuration::BATCH_SIZE_AUTO === $batchSize ? $batchSize : max(0, (int) $batchSize);
+            if ('auto' === strtolower($batchSize)) {
+                // before 1.2.0 (a base run against an older tag), no 'auto': the default of that version
+                if (\defined(Configuration::class.'::BATCH_SIZE_AUTO')) {
+                    $options['batch_size'] = 'auto';
+                }
+            } elseif (ctype_digit($batchSize)) {
+                $options['batch_size'] = (int) $batchSize;
+            } else {
+                throw new \InvalidArgumentException(\sprintf('BENCH_BATCH_SIZE must be "auto" or a number of rows, "%s" given.', $batchSize));
+            }
         }
 
         $this->provider = new EloquentProvider(new Configuration($options));
