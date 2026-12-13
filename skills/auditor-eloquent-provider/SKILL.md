@@ -25,7 +25,7 @@ tables and the `Reader`.
 
 | Provider | auditor (core) | PHP | Illuminate (database, events, container) | Symfony components |
 |---|---|---|---|---|
-| 1.x (current) | ^5.1 | >= 8.4 | 11, 12 or 13 | ^8.1 (`event-dispatcher`, `options-resolver`, `uid`) |
+| 1.x (current) | ^5.2 | >= 8.4 | 11, 12 or 13 | ^8.1 (`event-dispatcher`, `options-resolver`, `uid`) |
 
 A **Laravel** application needs **Laravel 13**: Laravel 11 and 12 pin Symfony 7, and auditor 5 needs Symfony 8.1.
 Illuminate Database 11 and 12 remain usable standalone. Supported databases: MySQL, MariaDB, PostgreSQL, SQLite.
@@ -192,7 +192,10 @@ $reader->getAuditsByTransactionId($ulid);                               // every
   `fetch(20, after: $cursor)` or `fetchTransactions(20)` return a `RootPage` (`entries`, `group()`, `lastCursor`).
   Only the role of the root is checked.
 - Provider-agnostic: `$reader->find(new EntryCriteria(...), 20, $after)` returns an `EntryPage` (core
-  `AuditReaderInterface`); `getReadableEntities()` lists the models the user can read.
+  `AuditReaderInterface`); `getReadableEntities()` lists the models the user can read. With auditor 5.2, the
+  `origins`, `anonymous`, `impersonated`/`impersonatorId`, `fieldValues` (`new FieldValue('status', 'cancelled')`,
+  `FieldValueFilter`) and `extraData` criteria; `count($criteria)` (an `EntryCount`: entries, actions, per model) and
+  `countActionsByDay($criteria)` count with the same criteria (`AuditStatisticsInterface`).
 - `$reader->getLastChanges(Post::class, 42, ['title'])` gives the last `Change` per field;
   `getFieldHistory(Post::class, 42, 'title')` returns a `Query`.
 

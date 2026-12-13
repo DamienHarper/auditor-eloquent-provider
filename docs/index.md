@@ -125,7 +125,7 @@ The EloquentProvider supports the following RDBMS:
 
 | Version | Status                | Requirements                                              |
 |---------|-----------------------|-----------------------------------------------------------|
-| 1.x     | Active development 🚀 | PHP >= 8.4, Illuminate Database 11, 12 or 13, auditor >= 5.1  |
+| 1.x     | Active development 🚀 | PHP >= 8.4, Illuminate Database 11, 12 or 13, auditor >= 5.2  |
 
 ## Quick Links
 
