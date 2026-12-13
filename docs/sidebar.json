@@ -94,5 +94,10 @@
       }
     ]
   },
+  {
+    "type": "doc",
+    "id": "upgrade",
+    "label": "Upgrading"
+  },
   "contributing"
 ]

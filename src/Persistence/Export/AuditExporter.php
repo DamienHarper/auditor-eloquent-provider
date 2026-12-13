@@ -19,8 +19,8 @@ use DH\Auditor\Provider\Eloquent\Persistence\Retention\RetentionPruner;
  * entry, diffs and extra data as JSON), model after model, most recent entries first as the reader returns them.
  *
  * The entries are read through the Reader: the "view" roles of the models and the "read_scope" option apply. They
- * are read with Query::iterate() (a cursor): rows are hydrated one at a time, but PDO MySQL buffers the whole result
- * set of a model unless the connection turns PDO::MYSQL_ATTR_USE_BUFFERED_QUERY off.
+ * are read with Query::iterate(), by batches of 1,000 rows, and hydrated one at a time, so the memory stays flat
+ * whatever the number of entries.
  *
  * A CSV export without any entry writes nothing, not even the header line.
  */

@@ -91,7 +91,7 @@ $auditor->registerProvider($provider);
 | `entity_label_resolver` | `null` | `fn (Model $model): ?string`, label of a model in the diffs |
 | `root_resolver` | `null` | `fn (Model $model): array<string, ?Model>`, extra audit roots |
 | `read_scope` | `null` | `fn (Query $query, string $model): void`, restricts every query of the reader |
-| `batch_size` | `0` | Write the entries of a transaction with multi-row `INSERT` statements |
+| `batch_size` | `'auto'` | Multi-row `INSERT`s of a transaction's entries: `'auto'` = by 500 unless a listener after the auditor's subscriber can read the `id` or another storage provider stores the entries; `0` = one `INSERT` each, `id` in the payload |
 | `compression` | `false` | MariaDB only: `diffs` / `extra_data` as `JSON COMPRESSED` |
 | `viewer` | `true` | Viewer settings read by the integrations |
 
@@ -186,7 +186,8 @@ $reader->getAuditsByTransactionId($ulid);                               // every
   (`strict: true` throws instead).
 - A model whose `view` roles the user lacks throws `AccessDeniedException` (through the core `role_checker`).
 - Pages of actions: `$query->transactions(limit: 25, offset: 0)` (`TransactionSummary` list) and
-  `countTransactions()`, rather than paginating entries.
+  `countTransactions()`, rather than paginating entries; deep pages by cursor: `transactionsAfter(end($page), 25)`.
+- Large reads (exports): `$query->iterate()` yields raw rows by batches of 1,000 (keyset on the id), memory flat.
 - History of a root across audit tables: `$reader->createRootQuery(Post::class, 42)` → `RootQuery`;
   `fetch(20, after: $cursor)` or `fetchTransactions(20)` return a `RootPage` (`entries`, `group()`, `lastCursor`).
   Only the role of the root is checked.
@@ -244,7 +245,8 @@ are not atomic with the application transaction.
   `ignored_columns`, many-to-many relation names).
 - Paginating entries to show N actions per page: use `transactions()` / `fetchTransactions()`.
 - Calling `json_decode()` on `$entry->extraData`, or reading `$entry->transactionHash`.
-- Reading `$payload['id']` in a `LifecycleEvent` listener with `batch_size > 0`: buffered entries have no id yet.
+- Reading `$payload['id']` in a `LifecycleEvent` listener that runs before the auditor's subscriber (default priority)
+  with `batch_size` `'auto'` or `> 0`: buffered entries have no id yet (lower the priority, or set `batch_size: 0`).
 - Registering several `StorageService`s without `storage_mapper`.
 - Forgetting `updateAuditSchema()` after adding an audited model or a `root_resolver`.
 - Not calling `$provider->reset()` between the jobs of a long-running worker.
