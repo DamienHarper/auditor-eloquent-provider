@@ -4,10 +4,14 @@ declare(strict_types=1);
 
 namespace DH\Auditor\Provider\Eloquent\Tests\Persistence;
 
+use DH\Auditor\Auditor;
+use DH\Auditor\Configuration as AuditorConfiguration;
 use DH\Auditor\Event\LifecycleEvent;
+use DH\Auditor\EventSubscriber\AuditEventSubscriber;
 use DH\Auditor\Provider\AbstractProvider;
 use DH\Auditor\Provider\ConfigurationInterface;
 use DH\Auditor\Provider\Eloquent\Configuration;
+use DH\Auditor\Provider\Eloquent\EloquentProvider;
 use DH\Auditor\Provider\Eloquent\Persistence\AuditInsertBuffer;
 use DH\Auditor\Provider\Eloquent\Persistence\Schema\SchemaManager;
 use DH\Auditor\Provider\Eloquent\Service\StorageService;
@@ -15,11 +19,14 @@ use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Comment;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Post;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Tag;
 use DH\Auditor\Provider\Eloquent\Tests\Traits\Schema\BlogSchemaSetupTrait;
+use DH\Auditor\Provider\ProviderInterface;
 use Illuminate\Database\Capsule\Manager;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Events\Dispatcher;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Small;
 use PHPUnit\Framework\TestCase;
+use Symfony\Component\EventDispatcher\EventDispatcher;
 use Symfony\Component\OptionsResolver\Exception\InvalidOptionsException;
 
 /**
@@ -34,17 +41,138 @@ final class BatchInsertTest extends TestCase
 
     private const int BATCH_SIZE = 1_000;
 
-    public function testTheOptionIsOffByDefault(): void
+    public function testTheOptionIsAutoByDefault(): void
     {
-        $this->assertSame(0, new Configuration([])->getBatchSize());
+        $this->assertTrue(new Configuration([])->isBatchSizeAuto());
+        $this->assertSame(Configuration::AUTO_BATCH_SIZE, new Configuration([])->getBatchSize());
+        $this->assertTrue(new Configuration(['batch_size' => Configuration::BATCH_SIZE_AUTO])->isBatchSizeAuto());
+        $this->assertFalse(new Configuration(['batch_size' => 500])->isBatchSizeAuto());
         $this->assertSame(500, new Configuration(['batch_size' => 500])->getBatchSize());
+        $this->assertSame(0, new Configuration(['batch_size' => 0])->getBatchSize());
     }
 
-    public function testANegativeBatchSizeIsRefused(): void
+    #[DataProvider('provideAnInvalidBatchSizeIsRefusedCases')]
+    public function testAnInvalidBatchSizeIsRefused(int|string $batchSize): void
     {
         $this->expectException(InvalidOptionsException::class);
 
-        new Configuration(['batch_size' => -1]);
+        new Configuration(['batch_size' => $batchSize]);
+    }
+
+    /**
+     * @return iterable<string, array{int|string}>
+     */
+    public static function provideAnInvalidBatchSizeIsRefusedCases(): iterable
+    {
+        yield 'negative' => [-1];
+
+        yield 'another string' => ['500'];
+    }
+
+    public function testAutoBatchSizeBuffersWhenNothingCanReadTheIds(): void
+    {
+        $this->useBatchSize(Configuration::BATCH_SIZE_AUTO);
+        $payloads = $this->recordPayloadsBeforeTheAuditor();
+        $this->saveTwoComments();
+
+        $this->assertCount(2, $payloads);
+        foreach ($payloads as $payload) {
+            $this->assertArrayNotHasKey('id', $payload, 'A listener that runs before the auditor cannot read the id: the entries are buffered.');
+        }
+
+        $this->assertSame(2, Manager::table('comments_audit')->where('type', 'insert')->whereIn('object_id', Comment::query()->whereIn('body', ['First', 'Second'])->pluck('id')->map(strval(...))->all())->count());
+    }
+
+    #[DataProvider('provideAutoBatchSizeWritesOneByOneForALaterListenerCases')]
+    public function testAutoBatchSizeWritesOneByOneForALaterListener(int $priority): void
+    {
+        $this->useBatchSize(Configuration::BATCH_SIZE_AUTO);
+        $payloads = new \ArrayObject();
+        $this->provider->getAuditor()->getEventDispatcher()->addListener(LifecycleEvent::class, static function (LifecycleEvent $event) use ($payloads): void {
+            $payloads[] = $event->getPayload();
+        }, $priority);
+        $this->saveTwoComments();
+
+        $this->assertCount(2, $payloads);
+        foreach ($payloads as $payload) {
+            $this->assertIsInt($payload['id'] ?? null, 'A listener that runs after the auditor could read the id.');
+        }
+    }
+
+    /**
+     * @return iterable<string, array{int}>
+     */
+    public static function provideAutoBatchSizeWritesOneByOneForALaterListenerCases(): iterable
+    {
+        yield 'after the auditor' => [AuditEventSubscriber::PRIORITY - 1];
+
+        yield 'at the priority of the auditor, registered after it' => [AuditEventSubscriber::PRIORITY];
+    }
+
+    public function testAutoBatchSizeWritesOneByOneWhenTheAuditorIsNotListed(): void
+    {
+        $this->useBatchSize(Configuration::BATCH_SIZE_AUTO);
+        $dispatcher = $this->provider->getAuditor()->getEventDispatcher();
+        $subscribers = array_filter($dispatcher->getListeners(LifecycleEvent::class), static fn (mixed $listener): bool => $listener instanceof AuditEventSubscriber);
+        $this->assertCount(1, $subscribers);
+        $subscriber = reset($subscribers);
+        // a decorator of the subscriber
+        $dispatcher->removeListener(LifecycleEvent::class, $subscriber);
+        $payloads = new \ArrayObject();
+        $dispatcher->addListener(LifecycleEvent::class, static function (LifecycleEvent $event) use ($subscriber, $payloads): void {
+            $subscriber($event);
+            $payloads[] = $event->getPayload();
+        }, AuditEventSubscriber::PRIORITY);
+        $this->saveTwoComments();
+
+        $this->assertCount(2, $payloads);
+        foreach ($payloads as $payload) {
+            $this->assertIsInt($payload['id'] ?? null, 'Nothing tells which listeners run after the auditor.');
+        }
+    }
+
+    public function testAutoBatchSizeWritesOneByOneForALaterStorageProvider(): void
+    {
+        $this->useBatchSize(Configuration::BATCH_SIZE_AUTO);
+        $payloads = $this->recordPayloadsBeforeTheAuditor();
+        $other = $this->createStub(ProviderInterface::class);
+        $other->method('supportsStorage')->willReturn(true);
+        $auditor = $this->provider->getAuditor();
+        $auditor->registerProvider($other);
+        $this->assertSame(0, $this->provider->batchSize(), 'A storage provider registered after this one could read the id.');
+
+        $auditor->disableStorage($other);
+        $this->assertSame(Configuration::AUTO_BATCH_SIZE, $this->provider->batchSize(), 'A provider that does not store reads nothing.');
+        $this->saveTwoComments();
+        $this->assertCount(2, $payloads);
+        $this->assertArrayNotHasKey('id', $payloads[0]);
+    }
+
+    public function testAutoBatchSizeWritesOneByOneForAnEarlierStorageProvider(): void
+    {
+        $auditor = $this->createAuditor();
+        $other = $this->createStub(ProviderInterface::class);
+        $other->method('supportsStorage')->willReturn(true);
+        $auditor->registerProvider($other);
+        $provider = new EloquentProvider($this->createProviderConfiguration(['batch_size' => Configuration::BATCH_SIZE_AUTO]));
+        $provider->registerStorageService(new StorageService('default', $this->getDefaultConnection()));
+        $auditor->registerProvider($provider);
+
+        $this->assertSame(0, $provider->batchSize(), 'The failure of this provider is ignored while another one stores the entry, which a buffer cannot follow.');
+
+        $auditor->disableStorage($other);
+        $this->assertSame(Configuration::AUTO_BATCH_SIZE, $provider->batchSize());
+    }
+
+    public function testAutoBatchSizeFindsTheAuditorListedAsAMethod(): void
+    {
+        $auditor = new Auditor(new AuditorConfiguration(['timezone' => 'UTC']), new EventDispatcher(), false);
+        $auditor->getEventDispatcher()->addListener(LifecycleEvent::class, [new AuditEventSubscriber($auditor), '__invoke'], AuditEventSubscriber::PRIORITY);
+        $provider = new EloquentProvider($this->createProviderConfiguration(['batch_size' => Configuration::BATCH_SIZE_AUTO]));
+        $provider->registerStorageService(new StorageService('default', $this->getDefaultConnection()));
+        $auditor->registerProvider($provider);
+
+        $this->assertSame(Configuration::AUTO_BATCH_SIZE, $provider->batchSize());
     }
 
     public function testEveryEntryIsWritten(): void
@@ -349,12 +477,36 @@ final class BatchInsertTest extends TestCase
     }
 
     /**
+     * Records the payloads with a listener that runs before the auditor (it cannot read the ids).
+     *
+     * @return \ArrayObject<int, array<string, mixed>>
+     */
+    private function recordPayloadsBeforeTheAuditor(): \ArrayObject
+    {
+        /** @var \ArrayObject<int, array<string, mixed>> $payloads */
+        $payloads = new \ArrayObject();
+        $this->provider->getAuditor()->getEventDispatcher()->addListener(LifecycleEvent::class, static function (LifecycleEvent $event) use ($payloads): void {
+            $payloads[] = $event->getPayload();
+        });
+
+        return $payloads;
+    }
+
+    private function saveTwoComments(): void
+    {
+        $this->getDefaultConnection()->transaction(static function (): void {
+            Comment::create(['body' => 'First', 'author' => 'Yoda', 'post_id' => 1]);
+            Comment::create(['body' => 'Second', 'author' => 'Yoda', 'post_id' => 1]);
+        });
+    }
+
+    /**
      * Replaces the provider by one with another batch size, on a new event dispatcher so that the changes are not
      * audited twice.
      *
-     * @param int<0, max> $batchSize
+     * @param 'auto'|int<0, max> $batchSize
      */
-    private function useBatchSize(int $batchSize): void
+    private function useBatchSize(int|string $batchSize): void
     {
         $dispatcher = new Dispatcher();
         Model::setEventDispatcher($dispatcher);

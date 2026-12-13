@@ -307,8 +307,10 @@ written as `Entry::toArray()`.
   `+`, `-` or `@` (a user name, a field value) may be read as a formula by a spreadsheet, so import the file as text.
 - `to` is compared to the microsecond: to include a whole day, pass the end of the day
   (`->setTime(23, 59, 59, 999_999)`).
-- PDO MySQL buffers the whole result set of a query by default: to keep the memory flat on a large table, give the
-  storage connection `PDO::MYSQL_ATTR_USE_BUFFERED_QUERY => false` (in its `options`).
+- The entries are read by batches of 1,000 (see [Executing a Query](../../querying/index.md#-executing-a-query)), so
+  the memory stays flat whatever the size of the audit tables. Each batch is a statement of its own: entries written
+  while the export runs are exported too when they are older than the last one read; run it in a `REPEATABLE READ`
+  transaction for a fixed view.
 
 ## ⚡ Performance Considerations
 

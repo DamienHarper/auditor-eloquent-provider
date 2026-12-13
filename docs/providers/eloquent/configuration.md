@@ -29,7 +29,7 @@ $configuration = new Configuration([
     'entity_label_resolver' => null,
     'root_resolver' => null,
     'read_scope'    => null,
-    'batch_size'    => 0,
+    'batch_size'    => 'auto',
     'compression'   => false,
 ]);
 ```
@@ -52,7 +52,7 @@ $configuration = new Configuration([
 | `entity_label_resolver` | `null\|callable` | `null` | Callable building the label of a model written in the diffs (see [Model Labels](#-model-labels)) |
 | `read_scope` | `null\|callable` | `null` | Callable applied to every query the reader creates, to restrict what can be read (see [Read scope](../../querying/index.md#-read-scope)) |
 | `root_resolver` | `null\|callable` | `null` | Callable returning extra audit roots of a model (see [`#[AuditRoot]`](attributes.md#-auditroot)) |
-| `batch_size` | `int` | `0` | Rows buffered in a transaction before they are written with multi-row `INSERT` statements (0 or more), 0 for one `INSERT` per entry (see [Batch INSERT](#-batch-insert)) |
+| `batch_size` | `int\|string` | `'auto'` | Rows buffered in a transaction before they are written with multi-row `INSERT` statements (0 or more), 0 for one `INSERT` per entry, `'auto'` for 500 unless something can read the `id` of an entry (see [Batch INSERT](#-batch-insert)) |
 | `compression` | `bool` | `false` | Stores the `diffs` and `extra_data` columns compressed, MariaDB only (see [Compression](#-compression)) |
 <!-- /reference -->
 
@@ -375,25 +375,41 @@ $configuration = new Configuration([
 
 ## 📦 Batch INSERT
 
-By default (`batch_size: 0`), each audit entry is written with its own `INSERT` statement as soon as it is produced.
-A positive `batch_size` buffers the audit entries of the database transaction being committed and writes them with
-multi-row `INSERT` statements, which saves round trips to the database when a transaction changes many models:
+The audit entries of a database transaction can be written one `INSERT` statement each, as soon as they are produced,
+or buffered and written with multi-row `INSERT` statements, which saves round trips to the database when a transaction
+changes many models. `batch_size` chooses:
+
+| `batch_size`       | Audit entries of a transaction                                                                     |
+|--------------------|----------------------------------------------------------------------------------------------------|
+| `'auto'` (default) | buffered by 500, unless something can read their `id` (below): then one `INSERT` each              |
+| `0`                | one `INSERT` each; the `id` of each entry is added to its `LifecycleEvent` payload                 |
+| a positive number | buffered by that number, whatever reads them (`100` to `1000` is a good start)                     |
 
 ```php
 $configuration = new Configuration([
-    'batch_size' => 500,
+    'batch_size' => 0,      // one INSERT per audit entry, always
 ]);
 ```
 
-**Why is it off by default?** Only because of the `id`: a `LifecycleEvent` listener, or another storage provider, that
-reads `$payload['id']` gets no `id` from a buffered entry (see below). If nothing in your application reads it, a
-positive `batch_size` changes little else: the entries are still written in the same database transaction, and a
-failure still fails the commit. The only other difference shows with several storage providers (see "Failures fail
-the commit" below).
+**What `'auto'` looks at.** A buffered entry has no `id` yet when its `LifecycleEvent` is dispatched, so the provider
+buffers only when nothing could read that `id`. It writes the entries one by one when, at the commit:
+- a `LifecycleEvent` listener runs after the auditor's subscriber (priority below `AuditEventSubscriber::PRIORITY`,
+  -1,000,000, or at that priority), since the `id` is added to the payload when the subscriber persists the entry;
+- the auditor's subscriber is not listening (an event dispatcher the auditor was not built with);
+- another storage provider stores the entries: one registered after this one gets the payload once this provider has
+  added the `id`, and the auditor ignores the failure of this provider while another one stores the entry, which a
+  buffer written at the commit cannot follow (see "Failures fail the commit" below).
+
+A listener with the default priority runs before the subscriber and does not stop the buffering: it changes the payload
+before the entry is written, and has never seen the `id`. Code that reads `$event->getPayload()['id']` in another way
+(after dispatching a `LifecycleEvent` itself, for instance) should set `batch_size: 0`. Apart from the `id`, buffering
+changes little: the entries are still written in the same database transaction, and a failure still fails the commit.
+`Configuration::getBatchSize()` returns `500` for `'auto'` whether the entries are buffered or not:
+`isBatchSizeAuto()` tells the two apart.
 
 - **When**: the buffered audit entries are written right before the `COMMIT` of the outermost transaction, or as soon
   as `batch_size` rows are buffered (the rows of the audit root index count too, see below). In auto-commit mode (a change made outside of a transaction), the entries of
-  the change are written right after it, as without the option. Values between `100` and `1000` are a good start:
+  the change are written right after it, as with `batch_size: 0`. Values between `100` and `1000` are a good start:
   the larger the value, the fewer statements, but the more memory the buffer holds for a large transaction.
 - **Per-statement limit**: whatever `batch_size`, a single statement holds at most 99 rows on SQLite (bound parameter
   limit of older SQLite versions) and 500 rows on MySQL, MariaDB and PostgreSQL (99 on other drivers). A statement is
@@ -401,14 +417,15 @@ the commit" below).
   alone: MySQL and MariaDB reject a statement larger than their `max_allowed_packet` setting. Keep
   `max_allowed_packet` comfortably above 1 MiB, and above the size of your largest audit entry.
 - **No `id` in the payload**: the `LifecycleEvent` payload of a buffered audit entry has no `id` key, since the entry
-  is not written yet when it is persisted. With `batch_size: 0`, the provider adds the `id` of the inserted row to the
-  payload once the entry is written.
+  is not written yet when it is persisted. With `batch_size: 0` (or `'auto'` when something reads it), the provider adds the
+  `id` of the inserted row to the payload once the entry is written.
 - **Failures fail the commit**: if an audit entry cannot be buffered or the buffered entries cannot be written, the
   commit fails with the first of these failures (the database exception itself, not a `ProviderException`) and the
   transaction is rolled back, so that no change of an explicit transaction is committed without its audit entries.
-  Unlike `batch_size: 0`, this holds even when another storage provider persisted the entries: the auditor only
-  ignores the failure of a storage provider while the entry is persisted, and the buffered entries are written later.
-  Two cases are not covered, with or without the option: in auto-commit mode the change is already committed when
+  With a positive `batch_size`, unlike `0` (and `'auto'`, which then writes the entries one by one), this holds even
+  when another storage provider persisted the entries: the auditor only ignores the failure of a storage provider
+  while the entry is persisted, and the buffered entries are written later.
+  Two cases are not covered, whatever `batch_size`: in auto-commit mode the change is already committed when
   its audit entries fail to be written, and when the audit entries are stored on another connection than the audited
   changes, the statements written by an early flush are committed on their own.
 - **Outside of a commit**: `EloquentProvider::persist()` called directly still writes the audit entry immediately.

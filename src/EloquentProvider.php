@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace DH\Auditor\Provider\Eloquent;
 
 use DH\Auditor\Event\LifecycleEvent;
+use DH\Auditor\EventSubscriber\AuditEventSubscriber;
 use DH\Auditor\Exception\ProviderException;
 use DH\Auditor\Provider\AbstractProvider;
 use DH\Auditor\Provider\ConfigurationInterface;
@@ -176,6 +177,22 @@ final class EloquentProvider extends AbstractProvider implements ResetInterface
         $this->activeBuffer = $buffer;
 
         return $previous;
+    }
+
+    /**
+     * Batch size of the audit entries of a transaction: the `batch_size` option, or with "auto", AUTO_BATCH_SIZE unless
+     * something could read the id of a persisted entry, which a buffered entry does not have.
+     *
+     * @internal
+     */
+    public function batchSize(): int
+    {
+        \assert($this->configuration instanceof Configuration);   // helps PHPStan
+        if (!$this->configuration->isBatchSizeAuto()) {
+            return $this->configuration->getBatchSize();
+        }
+
+        return $this->canReadEntryIds() ? 0 : $this->configuration->getBatchSize();
     }
 
     public function persist(LifecycleEvent $event): void
@@ -425,5 +442,33 @@ final class EloquentProvider extends AbstractProvider implements ResetInterface
         }
 
         return $this;
+    }
+
+    /**
+     * Whether a LifecycleEvent listener runs after the auditor's subscriber, which persists the entries, and so gets the
+     * payload once this provider has added the id to it, or another storage provider persists them. Listeners are
+     * compared by their position in the sorted list, so that one of the same priority added later counts too.
+     */
+    private function canReadEntryIds(): bool
+    {
+        $auditor = $this->getAuditor();
+        $subscriberSeen = false;
+        foreach ($auditor->getEventDispatcher()->getListeners(LifecycleEvent::class) as $listener) {
+            if ($subscriberSeen) {
+                return true;
+            }
+
+            $subscriberSeen = $listener instanceof AuditEventSubscriber || (\is_array($listener) && ($listener[0] ?? null) instanceof AuditEventSubscriber);
+        }
+
+        if (!$subscriberSeen) {
+            // the subscriber is not listed as such (a listener wrapped by a decorator): nothing tells when the other
+            // listeners run
+            return true;
+        }
+
+        // another storage provider: one registered after this one gets the payload with the id, and the auditor ignores
+        // the failure of this one while another stores the entry, which a buffer written at the commit cannot follow
+        return array_any($auditor->getProviders(), fn (ProviderInterface $provider): bool => $provider !== $this && $provider->supportsStorage() && $auditor->isStorageEnabled($provider));
     }
 }

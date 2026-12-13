@@ -15,6 +15,16 @@ use Symfony\Component\OptionsResolver\OptionsResolver;
 
 final class Configuration implements ConfigurationInterface
 {
+    /**
+     * Value of the "batch_size" option that buffers the audit entries unless something can read their id.
+     */
+    public const string BATCH_SIZE_AUTO = 'auto';
+
+    /**
+     * Batch size of the "auto" value.
+     */
+    public const int AUTO_BATCH_SIZE = 500;
+
     private ?EloquentProvider $provider = null;
 
     private readonly string $tablePrefix;
@@ -79,6 +89,8 @@ final class Configuration implements ConfigurationInterface
 
     private readonly int $batchSize;
 
+    private readonly bool $batchSizeAuto;
+
     private readonly bool $compression;
 
     public function __construct(array $options)
@@ -107,7 +119,8 @@ final class Configuration implements ConfigurationInterface
         $this->entityLabelResolver = $config['entity_label_resolver'];
         $this->readScope = $config['read_scope'];
         $this->rootResolver = $config['root_resolver'];
-        $this->batchSize = $config['batch_size'];
+        $this->batchSizeAuto = self::BATCH_SIZE_AUTO === $config['batch_size'];
+        $this->batchSize = \is_int($config['batch_size']) ? $config['batch_size'] : self::AUTO_BATCH_SIZE;
         $this->compression = $config['compression'];
     }
 
@@ -511,14 +524,26 @@ final class Configuration implements ConfigurationInterface
     /**
      * Number of buffered audit entries that triggers writing them with multi-row INSERT statements.
      *
-     * 0 (the default) writes each audit entry with its own INSERT, as soon as it is produced. A positive value
-     * buffers the audit entries of the transaction being committed and writes them with multi-row INSERT statements
-     * right before the COMMIT, or as soon as this many entries are buffered; a statement holds at most the
-     * per-platform limit of rows.
+     * 0 writes each audit entry with its own INSERT, as soon as it is produced. A positive value buffers the audit
+     * entries of the transaction being committed and writes them with multi-row INSERT statements right before the
+     * COMMIT, or as soon as this many entries are buffered; a statement holds at most the per-platform limit of rows.
+     * With "auto" (the default), this returns AUTO_BATCH_SIZE even when the provider writes the entries one by one
+     * because something can read their id: isBatchSizeAuto() tells the two cases apart, and the provider decides at
+     * each database transaction.
      */
     public function getBatchSize(): int
     {
         return $this->batchSize;
+    }
+
+    /**
+     * Whether `batch_size` is "auto" (the default): the audit entries of a transaction are buffered by batches of
+     * AUTO_BATCH_SIZE unless a LifecycleEvent listener runs after the auditor's subscriber, or a storage provider is
+     * registered after this one, since they could read the id of a persisted entry; they are written one by one then.
+     */
+    public function isBatchSizeAuto(): bool
+    {
+        return $this->batchSizeAuto;
     }
 
     /**
@@ -636,7 +661,7 @@ final class Configuration implements ConfigurationInterface
                 'entity_label_resolver' => null,
                 'read_scope' => null,
                 'root_resolver' => null,
-                'batch_size' => 0,
+                'batch_size' => self::BATCH_SIZE_AUTO,
                 'compression' => false,
             ])
             ->setAllowedTypes('table_prefix', 'string')
@@ -652,8 +677,8 @@ final class Configuration implements ConfigurationInterface
             ->setAllowedTypes('entity_label_resolver', ['null', 'callable'])
             ->setAllowedTypes('read_scope', ['null', 'callable'])
             ->setAllowedTypes('root_resolver', ['null', 'callable'])
-            ->setAllowedTypes('batch_size', 'int')
-            ->setAllowedValues('batch_size', static fn (int $value): bool => $value >= 0)
+            ->setAllowedTypes('batch_size', ['int', 'string'])
+            ->setAllowedValues('batch_size', static fn (int|string $value): bool => \is_int($value) ? $value >= 0 : self::BATCH_SIZE_AUTO === $value)
             ->setAllowedTypes('compression', 'bool')
             // descriptions of the generated options table of docs/providers/eloquent/configuration.md
             ->setInfo('table_prefix', 'Prefix of the audit table names')
@@ -669,7 +694,7 @@ final class Configuration implements ConfigurationInterface
             ->setInfo('entity_label_resolver', 'Callable building the label of a model written in the diffs (see [Model Labels](#-model-labels))')
             ->setInfo('read_scope', 'Callable applied to every query the reader creates, to restrict what can be read (see [Read scope](../../querying/index.md#-read-scope))')
             ->setInfo('root_resolver', 'Callable returning extra audit roots of a model (see [`#[AuditRoot]`](attributes.md#-auditroot))')
-            ->setInfo('batch_size', 'Rows buffered in a transaction before they are written with multi-row `INSERT` statements (0 or more), 0 for one `INSERT` per entry (see [Batch INSERT](#-batch-insert))')
+            ->setInfo('batch_size', "Rows buffered in a transaction before they are written with multi-row `INSERT` statements (0 or more), 0 for one `INSERT` per entry, `'auto'` for 500 unless something can read the `id` of an entry (see [Batch INSERT](#-batch-insert))")
             ->setInfo('compression', 'Stores the `diffs` and `extra_data` columns compressed, MariaDB only (see [Compression](#-compression))')
         ;
     }
