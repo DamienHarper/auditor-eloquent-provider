@@ -272,6 +272,51 @@ final class BatchInsertTest extends TestCase
         $this->assertSame($before + 1, Manager::table('posts_audit')->count());
     }
 
+    public function testAutoCommitModeReusesThePreparedStatementOfTheProvider(): void
+    {
+        $pdo = $this->getDefaultConnection()->getPdo();
+        $statement = $this->provider->prepareRowInsert($pdo, 'posts_audit', EloquentProvider::COLUMNS);
+        $this->assertSame($statement, $this->provider->prepareRowInsert($pdo, 'posts_audit', EloquentProvider::COLUMNS), 'The statement is prepared once per connection and table.');
+
+        $post = Post::findOrFail(1);
+        $post->title = 'Auto-commit';
+        $post->save();
+
+        // a statement prepared for each change costs a round trip on PostgreSQL, which prepares on the server
+        $this->assertSame(1, $statement->rowCount(), 'A single buffered entry is written by the statement of the provider.');
+
+        $this->provider->reset();
+        $this->assertNotSame($statement, $this->provider->prepareRowInsert($pdo, 'posts_audit', EloquentProvider::COLUMNS), 'reset() forgets the prepared statements.');
+    }
+
+    public function testAStatementIsPreparedAgainForOtherColumns(): void
+    {
+        $pdo = $this->getDefaultConnection()->getPdo();
+        $statement = $this->provider->prepareRowInsert($pdo, 'posts_audit', EloquentProvider::COLUMNS);
+
+        $this->assertNotSame($statement, $this->provider->prepareRowInsert($pdo, 'posts_audit', ['type']));
+    }
+
+    public function testTheStatementsOfAConnectionNoLongerUsedAreReleased(): void
+    {
+        $storage = $this->getDefaultConnection()->getPdo();
+        $statement = $this->provider->prepareRowInsert($storage, 'posts_audit', EloquentProvider::COLUMNS);
+        $closed = new \PDO('sqlite::memory:');
+        $closed->exec('CREATE TABLE posts_audit (type TEXT)');
+        $this->provider->prepareRowInsert($closed, 'posts_audit', ['type']);
+        $released = \WeakReference::create($closed);
+        unset($closed);
+
+        // a PDO that no storage connection uses (one replaced by a reconnection) is kept by its statement until the
+        // next statement is prepared
+        $this->assertInstanceOf(\PDO::class, $released->get());
+
+        $this->provider->prepareRowInsert($storage, 'comments_audit', EloquentProvider::COLUMNS);
+
+        $this->assertNull($released->get(), 'The statements of a PDO no storage connection uses are dropped.');
+        $this->assertSame($statement, $this->provider->prepareRowInsert($storage, 'posts_audit', EloquentProvider::COLUMNS), 'The statements of the storage connections are kept.');
+    }
+
     public function testRootRowsAreWrittenToo(): void
     {
         $entities = $this->configuration()->getEntities();

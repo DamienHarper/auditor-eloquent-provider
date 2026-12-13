@@ -489,7 +489,7 @@ final class EloquentSubscriber implements ResetInterface
             return;
         }
 
-        $buffer = new AuditInsertBuffer($batchSize);
+        $buffer = new AuditInsertBuffer($batchSize, $this->provider->prepareRowInsert(...));
         $previous = $this->provider->useInsertBuffer($buffer);
 
         try {

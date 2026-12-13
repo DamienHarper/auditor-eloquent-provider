@@ -409,7 +409,8 @@ changes little: the entries are still written in the same database transaction, 
 
 - **When**: the buffered audit entries are written right before the `COMMIT` of the outermost transaction, or as soon
   as `batch_size` rows are buffered (the rows of the audit root index count too, see below). In auto-commit mode (a change made outside of a transaction), the entries of
-  the change are written right after it, as with `batch_size: 0`. Values between `100` and `1000` are a good start:
+  the change are written right after it, as with `batch_size: 0` and by the same prepared statement (a statement of a
+  single row is always that one, prepared once per connection and table). Values between `100` and `1000` are a good start:
   the larger the value, the fewer statements, but the more memory the buffer holds for a large transaction.
 - **Per-statement limit**: whatever `batch_size`, a single statement holds at most 99 rows on SQLite (bound parameter
   limit of older SQLite versions) and 500 rows on MySQL, MariaDB and PostgreSQL (99 on other drivers). A statement is

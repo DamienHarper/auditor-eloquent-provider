@@ -84,6 +84,52 @@ final class AuditInsertBufferTest extends TestCase
         $this->assertSame(3, $this->pdo->prepared);
     }
 
+    public function testASingleRowIsWrittenByTheStatementOfTheCaller(): void
+    {
+        $statements = [];
+        $prepared = [];
+        $prepareRow = function (\PDO $pdo, string $table, array $columns) use (&$statements, &$prepared): \PDOStatement {
+            $prepared[] = [$table, $columns];
+            $statement = $pdo->prepare(\sprintf('INSERT INTO %s (%s) VALUES (%s)', $table, implode(', ', $columns), implode(', ', array_fill(0, \count($columns), '?'))));
+            $this->assertInstanceOf(\PDOStatement::class, $statement);
+
+            return $statements[$table] ??= $statement;
+        };
+
+        $buffer = new AuditInsertBuffer(1_000, $prepareRow);
+        $buffer->add($this->pdo, 'entries', ['a', 'x'], ['name', 'body']);
+        $buffer->add($this->pdo, 'others', ['b'], ['name']);
+        $buffer->add($this->pdo, 'others', ['c'], ['name']);
+        $buffer->flush();
+
+        // one row of "entries": the statement of the caller; two rows of "others": a multi-row statement
+        $this->assertSame([['entries', ['name', 'body']]], $prepared);
+        $this->assertSame(2, $this->pdo->prepared);
+        $this->assertSame([['a', 'x']], $this->pdo->query('SELECT name, body FROM entries')->fetchAll(\PDO::FETCH_NUM));
+        $this->assertSame(2, $this->rows('others'));
+    }
+
+    public function testTheLastRowOfALargeBufferIsWrittenByTheStatementOfTheCaller(): void
+    {
+        $calls = 0;
+        $buffer = new AuditInsertBuffer(1_000, function (\PDO $pdo, string $table) use (&$calls): \PDOStatement {
+            ++$calls;
+            $statement = $pdo->prepare('INSERT INTO '.$table.' (name) VALUES (?)');
+            $this->assertInstanceOf(\PDOStatement::class, $statement);
+
+            return $statement;
+        });
+        for ($i = 0; $i < 100; ++$i) {
+            $buffer->add($this->pdo, 'others', ['row '.$i], ['name']);
+        }
+
+        $buffer->flush();
+
+        // 99 rows, then 1
+        $this->assertSame(100, $this->rows('others'));
+        $this->assertSame(1, $calls);
+    }
+
     public function testAFailureOfAnEarlyFlushIsThrownByTheNextFlush(): void
     {
         $buffer = new AuditInsertBuffer(1);

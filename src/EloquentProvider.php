@@ -54,7 +54,7 @@ final class EloquentProvider extends AbstractProvider implements ResetInterface
 
     private readonly TransactionManager $transactionManager;
 
-    /** @var array<string, \PDOStatement> Prepared statement cache keyed by "spl_object_id(pdo).table" */
+    /** @var array<string, array{\PDO, list<string>, \PDOStatement}> Single-row INSERT statements keyed by "spl_object_id(pdo).table" */
     private array $preparedStatements = [];
 
     /**
@@ -233,14 +233,14 @@ final class EloquentProvider extends AbstractProvider implements ResetInterface
         $storageService = $this->getStorageServiceForEntity($entity);
         $pdo = $storageService->getConnection()->getPdo();
 
-        $statement = $this->prepare($pdo, $auditTable, self::COLUMNS);
+        $statement = $this->prepareRowInsert($pdo, $auditTable, self::COLUMNS);
         $statement->execute($values);
 
         $id = $pdo->lastInsertId();
 
         $rootRows = $this->rootRows($roots, $auditTable, $payload);
         if ([] !== $rootRows) {
-            $rootStatement = $this->prepare($pdo, $this->configuration->getRootIndexTableName(), self::ROOT_COLUMNS);
+            $rootStatement = $this->prepareRowInsert($pdo, $this->configuration->getRootIndexTableName(), self::ROOT_COLUMNS);
             foreach ($rootRows as $rootRow) {
                 $rootStatement->execute($rootRow);
             }
@@ -377,18 +377,51 @@ final class EloquentProvider extends AbstractProvider implements ResetInterface
     }
 
     /**
+     * Single-row INSERT statement of a table, prepared once per connection and table (until reset()).
+     *
      * @param list<string> $columns
+     *
+     * @internal
      */
-    private function prepare(\PDO $pdo, string $table, array $columns): \PDOStatement
+    public function prepareRowInsert(\PDO $pdo, string $table, array $columns): \PDOStatement
     {
-        $cacheKey = spl_object_id($pdo).'.'.$table;
+        $key = spl_object_id($pdo).'.'.$table;  // a cached statement keeps its PDO: the id is not reused meanwhile
+        $cached = $this->preparedStatements[$key] ?? null;
+        if (null !== $cached && $cached[1] === $columns) {
+            return $cached[2];
+        }
 
-        return $this->preparedStatements[$cacheKey] ??= $pdo->prepare(\sprintf(
+        $this->forgetStatementsOfClosedConnections();
+        $statement = $pdo->prepare(\sprintf(
             'INSERT INTO %s (%s) VALUES (%s)',
             $table,
             implode(', ', $columns),
             implode(', ', array_fill(0, \count($columns), '?'))
         ));
+        $this->preparedStatements[$key] = [$pdo, $columns, $statement];
+
+        return $statement;
+    }
+
+    /**
+     * Drops the statements of a PDO that no storage connection uses any more (Laravel gives a connection a new PDO when
+     * it reconnects): a statement keeps its PDO, and so the database connection, open.
+     */
+    private function forgetStatementsOfClosedConnections(): void
+    {
+        $current = [];
+        foreach ($this->getStorageServices() as $service) {
+            \assert($service instanceof StorageService);
+            $pdo = $service->getConnection()->getRawPdo();
+            if ($pdo instanceof \PDO) {
+                $current[spl_object_id($pdo)] = true;
+            }
+        }
+
+        $this->preparedStatements = array_filter(
+            $this->preparedStatements,
+            static fn (array $cached): bool => isset($current[spl_object_id($cached[0])]),
+        );
     }
 
     /**
