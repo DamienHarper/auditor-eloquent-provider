@@ -557,6 +557,32 @@ final class IntegrityManagerTest extends TestCase
         $this->assertSame(3, $report->entries);
     }
 
+    public function testASnapshotRefusedByTheConfigurationLeavesNoBuffer(): void
+    {
+        $this->rebuild(seed: false);
+        $this->provider->getAuditor()->getConfiguration()->disable();
+        $author = new Author();
+        $author->fullname = 'a';
+        $author->email = 'a@example.com';
+        $author->save();
+        $this->provider->getAuditor()->getConfiguration()->enable();
+        $this->configuration()->setEntities([
+            Author::class => ['enabled' => true],
+            Comment::class => ['enabled' => true],
+            // a model of the same table
+            SharedComment::class => ['enabled' => true, 'integrity' => false],
+        ]);
+
+        try {
+            new Snapshotter($this->provider)->snapshot(Author::class, 2);
+            $this->fail('The snapshot should be refused.');
+        } catch (InvalidArgumentException $exception) {
+            $this->assertStringContainsString('share the audit table', $exception->getMessage());
+        }
+
+        $this->assertNull($this->provider->useInsertBuffer(null), 'The buffer of the snapshot is not left installed.');
+    }
+
     public function testChainedTablesOfUnknownModelsAreRefused(): void
     {
         $this->expectException(InvalidArgumentException::class);
