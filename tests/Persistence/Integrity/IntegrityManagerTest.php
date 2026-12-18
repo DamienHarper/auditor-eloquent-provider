@@ -38,6 +38,7 @@ use DH\Auditor\Provider\ProviderInterface;
 use Illuminate\Database\Capsule\Manager;
 use Illuminate\Database\Connection;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Database\SQLiteConnection;
 use Illuminate\Database\SqlServerConnection;
 use Illuminate\Events\Dispatcher;
@@ -611,6 +612,29 @@ final class IntegrityManagerTest extends TestCase
         $this->assertSame([0, 0], $manager->adopt($table));
         $this->dispatchEntry(Author::class, '1', 'PT1S');
         $this->assertTrue($this->verify(Author::class)->isValid());
+    }
+
+    public function testTheLegacyColumnsOfAnUpgradedTableAreCovered(): void
+    {
+        // a table upgraded in place keeps its schema v1 columns, read when the v2 ones are empty
+        $this->rebuild(seed: false);
+        $this->connection()->getSchemaBuilder()->table($this->auditTable(Author::class), static function (Blueprint $table): void {
+            $table->string('blame_user')->nullable();
+            $table->string('ip')->nullable();
+        });
+        $this->insertUnchainedEntry(Author::class);
+        $old = $this->rows(Author::class)[0];
+        $this->connection()->table($this->auditTable(Author::class))->where('id', '=', $old['id'])->update(['blame_user' => 'dana', 'ip' => '10.0.0.1']);
+        $this->writeBlog();
+        new IntegrityManager($this->provider)->adopt($this->auditTable(Author::class));
+        $this->assertTrue($this->verify(Author::class)->isValid());
+
+        // the author of an adopted v1 entry is part of its hash, and filling a legacy column of a v2 entry is found
+        $rows = $this->rows(Author::class);
+        $this->connection()->table($this->auditTable(Author::class))->where('id', '=', $rows[0]['id'])->update(['blame_user' => 'mallory']);
+        $this->connection()->table($this->auditTable(Author::class))->where('id', '=', $rows[1]['id'])->update(['blame_user' => 'mallory']);
+
+        $this->assertFindings([[ViolationKind::ModifiedEntry, (int) $rows[0]['id']], [ViolationKind::ModifiedEntry, (int) $rows[1]['id']]], $this->verify(Author::class));
     }
 
     public function testAdoptionOfOldEntriesAlone(): void

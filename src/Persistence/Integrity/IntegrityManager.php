@@ -221,7 +221,8 @@ final readonly class IntegrityManager
     public function recordRedaction(string $auditTable, int $entryId): Checkpoint
     {
         $checkpoint = $this->write($auditTable, function (Connection $connection, string $head, ?Checkpoint $last) use ($auditTable, $entryId): Checkpoint {
-            $entry = $this->row($connection->table($auditTable)->select(['id', 'hash', 'previous_hash', ...EntryHasher::COLUMNS])->where('id', '=', $entryId)->first());
+            // every column: the legacy ones of a table upgraded in place are hashed when they hold a value
+            $entry = $this->row($connection->table($auditTable)->select('*')->where('id', '=', $entryId)->first());
             $hash = null === $entry ? '' : $this->hash($entry['hash']);
             $previous = null === $entry ? '' : $this->hash($entry['previous_hash']);
             if (null === $entry || !EntryHasher::isHash($hash) || !EntryHasher::isHash($previous)) {
@@ -410,8 +411,9 @@ final readonly class IntegrityManager
     private function entries(Connection $connection, string $auditTable, int $afterId): \Generator
     {
         do {
+            // every column: the legacy ones of a table upgraded in place are hashed when they hold a value
             $rows = $connection->table($auditTable)
-                ->select(['id', 'hash', 'previous_hash', ...EntryHasher::COLUMNS])
+                ->select('*')
                 ->where('id', '>', $afterId)
                 ->orderBy('id')
                 ->limit(self::PAGE_SIZE)

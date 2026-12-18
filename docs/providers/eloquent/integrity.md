@@ -246,6 +246,12 @@ interrupted run goes on where it stopped. The entries chained since the activati
 of the table locked, each checked first (a broken chain is refused, not laundered): the writes to the table wait
 meanwhile. It updates the `hash` and `previous_hash` columns: run it with a user allowed to.
 
+The legacy columns (`transaction_hash`, `blame_user`, `blame_user_fqdn`, `blame_user_firewall`, `ip`), which
+`Entry::fromArray()` reads whenever a row has them, are part of the hash of an entry once they hold a value: a column
+of them added to a chained table cannot give an entry an author or an IP unnoticed. On a table
+[upgraded in place](schema.md#upgrading-a-legacy-audit-table), drop them before adopting its entries, or keep them:
+dropping them afterwards changes the hashes of the entries that had a value in them.
+
 ## ✅ Verifying
 
 ```php

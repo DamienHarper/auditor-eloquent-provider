@@ -228,8 +228,9 @@ final readonly class AuditAdopter
      */
     private function rows(Connection $connection, string $auditTable, int $afterId, ?int $lastId, int $limit): array
     {
+        // every column: the legacy ones of a table upgraded in place are hashed when they hold a value
         $query = $connection->table($auditTable)
-            ->select(['id', 'hash', 'previous_hash', ...EntryHasher::COLUMNS])
+            ->select('*')
             ->where('id', '>', $afterId)
             ->orderBy('id')
             ->limit($limit)
