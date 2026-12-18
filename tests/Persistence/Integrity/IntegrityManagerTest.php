@@ -9,6 +9,7 @@ use DH\Auditor\Event\LifecycleEvent;
 use DH\Auditor\Exception\CheckpointDispatchException;
 use DH\Auditor\Exception\InvalidArgumentException;
 use DH\Auditor\Exception\ProviderException;
+use DH\Auditor\Exception\TimestampException;
 use DH\Auditor\Integrity\Anchor\NdjsonCheckpointLog;
 use DH\Auditor\Integrity\Checkpoint;
 use DH\Auditor\Integrity\CheckpointKind;
@@ -546,10 +547,115 @@ final class IntegrityManagerTest extends TestCase
         $this->assertInstanceOf(Checkpoint::class, $seal);
 
         $other = $seal->withTimestamp(new Timestamp('fake', 'theirs', 'dG9rZW4='));
-        $this->connection()->table($this->configuration()->getCheckpointTableName())->where('id', '=', $seal->id)->update(['timestamps' => $other->timestampsColumn()]);
-        new \ReflectionMethod(IntegrityManager::class, 'addTimestamp')->invoke($manager, $this->connection(), $seal, $authority);
+        $this->writeTimestamps($seal, $other->timestampsColumn());
+        $this->addTimestamp($manager, $seal, $authority);
 
         $this->assertSame(['theirs', 'mine'], array_map(static fn (Timestamp $timestamp): string => $timestamp->authority, $manager->getCheckpoints($table)[0]->timestamps));
+    }
+
+    public function testAnAuthorityThatFailsIsCalledOncePerRun(): void
+    {
+        $down = new FakeTimestampAuthority('down', fails: true);
+        $this->rebuild(['integrity_timestamp_authorities' => [$down]]);
+        $manager = new IntegrityManager($this->provider);
+        $table = $this->auditTable(Author::class);
+        $manager->seal($table);
+        $this->dispatchEntry(Author::class, '1', 'PT1S');
+        $manager->seal($table);
+
+        [$timestamped, $failures] = $manager->timestamp($table);
+
+        $this->assertSame([], $timestamped);
+        $this->assertCount(1, $failures, 'an authority that is down is not called again for the next checkpoints');
+    }
+
+    public function testATimestampOfTheSameAuthorityAddedMeanwhileIsNotAddedTwice(): void
+    {
+        [$manager, $seal, $authority] = $this->timestampedSeal();
+        // another run of the same authority timestamps the checkpoint first
+        $this->writeTimestamps($seal, $seal->withTimestamp(new Timestamp('fake', 'mine', 'dG9rZW4='))->timestampsColumn());
+
+        $this->addTimestamp($manager, $seal, $authority);
+
+        $this->assertSame(['mine'], array_map(static fn (Timestamp $timestamp): string => $timestamp->authority, $manager->getCheckpoints($seal->auditTable)[0]->timestamps));
+    }
+
+    public function testTimestampsWrittenInAnotherFormatAreKept(): void
+    {
+        [$manager, $seal, $authority] = $this->timestampedSeal();
+        // the column as another version (or a tool) wrote it: readable, but not as this version writes it
+        $this->writeTimestamps($seal, '[ { "type": "fake", "authority": "theirs", "token": "dG9rZW4=" } ]');
+
+        $this->addTimestamp($manager, $seal, $authority);
+
+        $this->assertSame(['theirs', 'mine'], array_map(static fn (Timestamp $timestamp): string => $timestamp->authority, $manager->getCheckpoints($seal->auditTable)[0]->timestamps));
+    }
+
+    /**
+     * @param ?list<string> $before
+     */
+    #[DataProvider('provideATimestampAddedByAnotherProcessBetweenTheReadAndTheUpdateIsKeptCases')]
+    public function testATimestampAddedByAnotherProcessBetweenTheReadAndTheUpdateIsKept(?array $before): void
+    {
+        [$manager, $seal, $authority] = $this->timestampedSeal();
+        $read = $seal;
+        foreach ($before ?? [] as $name) {
+            $read = $read->withTimestamp(new Timestamp('fake', $name, 'dG9rZW4='));
+        }
+
+        $this->writeTimestamps($seal, null === $before ? null : $read->timestampsColumn());
+        // another process timestamps the checkpoint once this one has read it
+        $authority->whenNamed = fn () => $this->writeTimestamps($seal, $read->withTimestamp(new Timestamp('fake', 'theirs', 'dG9rZW4='))->timestampsColumn());
+
+        $this->addTimestamp($manager, $seal, $authority);
+
+        $this->assertSame([...$before ?? [], 'theirs', 'mine'], array_map(static fn (Timestamp $timestamp): string => $timestamp->authority, $manager->getCheckpoints($seal->auditTable)[0]->timestamps));
+    }
+
+    /**
+     * @return iterable<string, array{?list<string>}>
+     */
+    public static function provideATimestampAddedByAnotherProcessBetweenTheReadAndTheUpdateIsKeptCases(): iterable
+    {
+        yield 'no timestamp yet' => [null];
+
+        yield 'a timestamp already' => [['first']];
+    }
+
+    public function testACheckpointDeletedWhileItIsTimestampedFails(): void
+    {
+        [$manager, $seal, $authority] = $this->timestampedSeal();
+        $this->connection()->table($this->configuration()->getCheckpointTableName())->where('id', '=', $seal->id)->delete();
+
+        $this->expectException(TimestampException::class);
+        $this->expectExceptionMessage('disappeared');
+
+        $this->addTimestamp($manager, $seal, $authority);
+    }
+
+    public function testATimestampIsGivenUpAfterAFewAttempts(): void
+    {
+        if (!$this->connection() instanceof SQLiteConnection) {
+            $this->markTestSkipped('The other process is played by an SQLite trigger.');
+        }
+
+        [$manager, $seal, $authority] = $this->timestampedSeal();
+        // every update is lost, as if another process changed the column each time
+        $this->connection()->statement(\sprintf('CREATE TRIGGER lost_update BEFORE UPDATE OF timestamps ON %s BEGIN SELECT RAISE(IGNORE); END', $this->configuration()->getCheckpointTableName()));
+
+        $this->expectException(TimestampException::class);
+        $this->expectExceptionMessage('could not be updated');
+
+        $this->addTimestamp($manager, $seal, $authority);
+    }
+
+    public function testTheTimestampsAreVerified(): void
+    {
+        [, $seal] = $this->timestampedSeal();
+        // an RFC 3161 timestamp whose token is not one
+        $this->writeTimestamps($seal, $seal->withTimestamp(new Timestamp(Timestamp::RFC3161, 'forged', base64_encode('not a token')))->timestampsColumn());
+
+        $this->assertSame([ViolationKind::InvalidTimestamp], array_map(static fn (Violation $violation): ViolationKind => $violation->kind, $this->verify(Author::class)->getViolations()));
     }
 
     public function testTheAnchoredCopyFindsDeletedCheckpoints(): void
@@ -733,6 +839,99 @@ final class IntegrityManagerTest extends TestCase
         $this->expectException(\LogicException::class);
 
         new IntegrityManager($this->provider)->adopt($this->auditTable(Author::class));
+    }
+
+    public function testAdoptionRefusesOldEntriesOnBothSidesOfTheChain(): void
+    {
+        // integrity turned off for a while: unchained entries before and after chained ones, then the chain goes on
+        $this->rebuild(seed: false);
+        $this->insertUnchainedEntry(Author::class, 'PT2M');
+        $this->writeBlog();
+        $this->insertUnchainedEntry(Author::class, 'PT1M');
+        $this->dispatchEntry(Author::class, '1', 'PT1S');
+
+        try {
+            new IntegrityManager($this->provider)->adopt($this->auditTable(Author::class));
+            $this->fail('Entries written around the chain must be refused.');
+        } catch (\LogicException $logicException) {
+            $this->assertStringContainsString('are not chained', $logicException->getMessage());
+        }
+
+        $this->assertNull($this->rows(Author::class)[0]['hash'], 'nothing is written');
+    }
+
+    public function testAdoptionRefusesAChainThatDoesNotEndWithItsHead(): void
+    {
+        // the last entry of the chain deleted: the entries left are a chain, which the head does not end
+        $this->rebuild(seed: false);
+        $this->insertUnchainedEntry(Author::class);
+        $this->writeBlog();
+        $rows = $this->rows(Author::class);
+        $this->connection()->table($this->auditTable(Author::class))->where('id', '=', $rows[array_key_last($rows)]['id'])->delete();
+
+        foreach ([true, false] as $dryRun) {
+            try {
+                new IntegrityManager($this->provider)->adopt($this->auditTable(Author::class), dryRun: $dryRun);
+                $this->fail('A chain that does not end with its head must be refused.');
+            } catch (\LogicException $logicException) {
+                $this->assertStringContainsString('does not end with the hash of its head', $logicException->getMessage());
+            }
+        }
+
+        $this->assertNull($this->rows(Author::class)[0]['hash'], 'nothing is written');
+    }
+
+    public function testAdoptionStopsWhenAnotherProcessChainsTheSameEntries(): void
+    {
+        $this->rebuild(seed: false);
+        if (!$this->connection() instanceof SQLiteConnection) {
+            $this->markTestSkipped('The other process is played by an SQLite trigger.');
+        }
+
+        $this->insertUnchainedEntry(Author::class, 'PT2M');
+        $this->insertUnchainedEntry(Author::class, 'PT1M');
+        [$first, $second] = $this->rows(Author::class);
+        $table = $this->auditTable(Author::class);
+        // once the first entry is chained, another run chains the second one
+        $this->connection()->statement(\sprintf(
+            "CREATE TRIGGER other_adoption AFTER UPDATE OF hash ON %s WHEN NEW.id = %d BEGIN UPDATE %s SET hash = '%s', previous_hash = NEW.hash WHERE id = %d; END",
+            $table,
+            $first['id'],
+            $table,
+            str_repeat('f', 64),
+            $second['id'],
+        ));
+
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('was chained by another process');
+
+        new IntegrityManager($this->provider)->adopt($table);
+    }
+
+    public function testAdoptionRefusesAHeadMovedWhileTheOldEntriesWereChained(): void
+    {
+        $this->rebuild(seed: false);
+        if (!$this->connection() instanceof SQLiteConnection) {
+            $this->markTestSkipped('The other process is played by an SQLite trigger.');
+        }
+
+        // no entry chained since the activation, but the head moves meanwhile (an entry written, then deleted)
+        $this->insertUnchainedEntry(Author::class);
+        [$old] = $this->rows(Author::class);
+        $table = $this->auditTable(Author::class);
+        $this->connection()->statement(\sprintf(
+            "CREATE TRIGGER moved_head AFTER UPDATE OF hash ON %s WHEN NEW.id = %d BEGIN INSERT INTO %s (audit_table, hash, updated_at) VALUES ('%s', '%s', '2026-12-18 00:00:00'); END",
+            $table,
+            $old['id'],
+            $this->configuration()->getChainTableName(),
+            $table,
+            str_repeat('f', 64),
+        ));
+
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('names entries that are missing');
+
+        new IntegrityManager($this->provider)->adopt($table);
     }
 
     public function testAdoptionRefusesAnInvalidBatchSize(): void
@@ -1046,6 +1245,33 @@ final class IntegrityManagerTest extends TestCase
     /**
      * Writes a few more changes: updates, a transaction of two changes, attachments and a removal.
      */
+    /**
+     * @return array{IntegrityManager, Checkpoint, FakeTimestampAuthority}
+     */
+    private function timestampedSeal(): array
+    {
+        $authority = new FakeTimestampAuthority('mine');
+        $this->rebuild(['integrity_timestamp_authorities' => [$authority]]);
+        $manager = new IntegrityManager($this->provider);
+        $seal = $manager->seal($this->auditTable(Author::class));
+        $this->assertInstanceOf(Checkpoint::class, $seal);
+
+        return [$manager, $seal, $authority];
+    }
+
+    private function writeTimestamps(Checkpoint $checkpoint, ?string $column): void
+    {
+        $this->connection()->table($this->configuration()->getCheckpointTableName())->where('id', '=', $checkpoint->id)->update(['timestamps' => $column]);
+    }
+
+    /**
+     * Timestamps $checkpoint as IntegrityManager::timestamp() does, once it has read it.
+     */
+    private function addTimestamp(IntegrityManager $manager, Checkpoint $checkpoint, FakeTimestampAuthority $authority): void
+    {
+        new \ReflectionMethod(IntegrityManager::class, 'addTimestamp')->invoke($manager, $this->connection(), $checkpoint, $authority);
+    }
+
     private function writeBlog(): void
     {
         $author = new Author();
