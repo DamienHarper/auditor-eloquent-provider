@@ -84,7 +84,9 @@ and the heads are then written in a transaction of their own. Inside a test tran
 entries are written in it, as without integrity.
 
 SQLite has no `FOR UPDATE`: there, the heads are first written unchanged (one more statement), which takes the write
-lock of the database before they are read, so that concurrent writers wait for each other instead of failing.
+lock of the database before they are read, so that concurrent writers wait for each other instead of failing. A
+transaction that reads the database before its first write can still fail with "database is locked" when another one
+writes meanwhile: that is SQLite's own rule, with or without integrity (`BEGIN IMMEDIATE` avoids it).
 
 The cost is two statements per database transaction that writes chained entries (three on SQLite), whatever their number (in
 auto-commit mode, each change also gets a transaction of its own), and the wait for the lock when concurrent transactions write to

@@ -225,15 +225,16 @@ final class EloquentProvider extends AbstractProvider implements ResetInterface
     }
 
     /**
-     * New chain heads, e.g. to write a checkpoint.
+     * New chain heads, e.g. to write a checkpoint. Without $remember, the heads found are not remembered for the next
+     * transactions (by a transaction that does not commit once its entries are written).
      *
      * @internal
      */
-    public function newChainHeads(): ChainHeads
+    public function newChainHeads(bool $remember = true): ChainHeads
     {
         \assert($this->configuration instanceof Configuration);   // helps PHPStan
 
-        return new ChainHeads($this->configuration->getChainTableName(), $this->knownHeads);
+        return new ChainHeads($this->configuration->getChainTableName(), $remember ? $this->knownHeads : null);
     }
 
     /**
@@ -547,8 +548,11 @@ final class EloquentProvider extends AbstractProvider implements ResetInterface
     {
         $storageService = $this->getStorageServiceForEntity($entity);
         $connection = $storageService->getConnection();
-        $persist = function () use ($event): void {
-            $chainHeads = $this->newChainHeads();
+        $inTransaction = $connection->getPdo()->inTransaction();
+        $persist = function () use ($event, $inTransaction): void {
+            // inside a transaction that goes on, the heads found are not remembered: it may have created them, and
+            // be rolled back
+            $chainHeads = $this->newChainHeads(remember: !$inTransaction);
             $previous = $this->useChainHeads($chainHeads);
 
             try {
@@ -559,7 +563,7 @@ final class EloquentProvider extends AbstractProvider implements ResetInterface
             }
         };
 
-        if ($connection->getPdo()->inTransaction()) {
+        if ($inTransaction) {
             $persist();
         } else {
             $connection->transaction($persist);

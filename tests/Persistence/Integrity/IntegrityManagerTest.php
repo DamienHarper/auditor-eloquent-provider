@@ -16,6 +16,7 @@ use DH\Auditor\Integrity\KeyPair;
 use DH\Auditor\Integrity\Violation;
 use DH\Auditor\Integrity\ViolationKind;
 use DH\Auditor\Model\RetentionPolicy;
+use DH\Auditor\Provider\Eloquent\Auditing\Integrity\KnownHeads;
 use DH\Auditor\Provider\Eloquent\Auditing\Snapshot\Snapshotter;
 use DH\Auditor\Provider\Eloquent\Configuration;
 use DH\Auditor\Provider\Eloquent\Persistence\Integrity\IntegrityManager;
@@ -187,6 +188,22 @@ final class IntegrityManagerTest extends TestCase
             $this->dispatchEntry(Author::class, '2', 'PT1H');
         });
 
+        $this->assertTrue($this->verify(Author::class)->isValid());
+    }
+
+    public function testHeadsFoundByAnEntryDispatchedInsideATransactionAreNotRemembered(): void
+    {
+        $this->rebuild(seed: false);
+        $connection = $this->connection();
+        $connection->beginTransaction();
+        // the first creates the head, the second finds it: both in a transaction rolled back
+        $this->dispatchEntry(Author::class, '1', 'P1D');
+        $this->dispatchEntry(Author::class, '2', 'PT1H');
+        $connection->rollBack();
+
+        $known = (fn (): KnownHeads => $this->knownHeads)->call($this->provider);
+        $this->assertFalse($known->has($connection->getPdo(), $this->auditTable(Author::class)));
+        $this->dispatchEntry(Author::class, '3', 'PT1M');
         $this->assertTrue($this->verify(Author::class)->isValid());
     }
 
