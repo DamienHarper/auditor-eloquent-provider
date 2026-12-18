@@ -342,7 +342,7 @@ final class StatementCountTest extends TestCase
     public function testChainedTablesInATransaction(int|string $batchSize, array $expected): void
     {
         $this->useBatchSize($batchSize, integrity: true);
-        $this->createPosts(1); // creates the head of posts_audit
+        $this->createPosts(2); // the head of posts_audit created, then found (known from then on)
         $post = Post::query()->firstOrFail();
         $this->log->clear();
 
@@ -363,8 +363,7 @@ final class StatementCountTest extends TestCase
     public static function provideChainedTablesInATransactionCases(): iterable
     {
         $chain = [
-            // the head of tags_audit created, the one of posts_audit (created by the first create) found
-            'INSERT audit_chain' => self::statements(1, 2),
+            'INSERT audit_chain' => self::statements(1, 1), // the head of tags_audit
             'SELECT audit_chain' => self::statements(1, 1),
             'UPDATE audit_chain' => self::statements(1, 2),
         ];
