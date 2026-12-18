@@ -127,12 +127,12 @@ final class IntegrityManagerTest extends TestCase
         });
 
         $author = Author::query()->firstOrFail();
-        $author->fullname = 'John Doe';
+        $author->fullname = 'Someone else';
 
         try {
             $author->save();
             $this->fail('The audit entry should not be written.');
-        } catch (\Throwable) {
+        } catch (\PDOException) {
         }
 
         $this->assertSame(0, $this->connection()->transactionLevel());
