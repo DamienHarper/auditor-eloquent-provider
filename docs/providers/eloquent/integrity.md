@@ -134,7 +134,7 @@ MariaDB 11.8 and PostgreSQL 17 in Docker on `127.0.0.1`, SQLite in memory.
   scenarios on the servers.
 - With integrity off, the code costs the same as before: the checks it adds take 0.1 µs per entry.
 
-## 🖋️ Signed checkpoints
+## ✍️ Signed checkpoints
 
 A checkpoint is a statement on a chain, signed with an Ed25519 key and linked to the previous checkpoint of the table:
 
@@ -305,3 +305,4 @@ redacted instead of modified. The chain is not rewritten: the following entries 
 
 - [Configuration](configuration.md)
 - [Audit tables](schema.md)
+- [Integrity in production](https://damienharper.github.io/auditor-docs/auditor/guides/integrity-in-production): the rollout, step by step, and the [Integrity FAQ](https://damienharper.github.io/auditor-docs/auditor/guides/integrity-faq)
