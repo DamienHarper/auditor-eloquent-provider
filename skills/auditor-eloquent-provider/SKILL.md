@@ -237,7 +237,7 @@ Services for commands or scheduled jobs (auditor-laravel wraps them in `audit:cl
 - `Persistence\Integrity\IntegrityManager`: `getChainedTables()`, `verify($auditTable, fromLastSeal: …)` →
   `IntegrityReport` (`isValid()`, `getViolations()`), `seal()`, `recordRedaction($auditTable, $id)` after a GDPR
   erasure (the chain is not rewritten). `RetentionPruner` deletes only the start of a chain (`prune` checkpoint).
-- `CheckpointCreatedEvent` (core) is dispatched after each committed checkpoint: copy it outside the database.
+- `CheckpointCreatedEvent` (core) is dispatched after each committed checkpoint: copy it outside the database. A listener that fails becomes a `CheckpointDispatchException` holding the stored checkpoint.
   auditor-laravel adds `audit:verify`, `audit:checkpoint` and `audit:integrity:keygen`.
 
 ## Several databases
