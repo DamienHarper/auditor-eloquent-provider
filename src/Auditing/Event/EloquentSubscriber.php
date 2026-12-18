@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace DH\Auditor\Provider\Eloquent\Auditing\Event;
 
+use DH\Auditor\Provider\Eloquent\Auditing\Integrity\ChainHeads;
 use DH\Auditor\Provider\Eloquent\Auditing\Root\RootResolver;
 use DH\Auditor\Provider\Eloquent\Configuration;
 use DH\Auditor\Provider\Eloquent\EloquentProvider;
@@ -363,7 +364,7 @@ final class EloquentSubscriber implements ResetInterface
         unset($this->transactions[$connectionName]);
 
         try {
-            $this->process($transaction);
+            $this->process($transaction, $connection);
         } catch (\Throwable $throwable) {
             // Connection::transaction() does not roll back when the commit fails: it only lowers its level
             try {
@@ -479,8 +480,50 @@ final class EloquentSubscriber implements ResetInterface
      * Turns the changes of a transaction into audit entries and writes them. With a positive `batch_size`, the entries
      * are buffered and written with multi-row INSERT statements once every change is processed (or as soon as
      * `batch_size` entries are buffered); a failure to buffer or write them is thrown.
+     *
+     * When an audit table is chained, the chain heads are locked first and saved last, in the database transaction
+     * of the changes, or in one of its own in auto-commit mode.
      */
-    private function process(Transaction $transaction): void
+    private function process(Transaction $transaction, Connection $connection): void
+    {
+        $chainHeads = $this->provider->createChainHeads();
+        if (!$chainHeads instanceof ChainHeads) {
+            $this->write($transaction);
+
+            return;
+        }
+
+        $ownTransaction = !$connection->getPdo()->inTransaction();
+        if ($ownTransaction) {
+            // auto-commit mode: the entries and their heads are written together
+            $connection->beginTransaction();
+        }
+
+        $previous = $this->provider->useChainHeads($chainHeads);
+
+        try {
+            $this->provider->lockChainHeads($chainHeads, $connection, $transaction);
+            $this->write($transaction);
+            $chainHeads->save();
+            if ($ownTransaction) {
+                $connection->commit();
+            }
+        } catch (\Throwable $throwable) {
+            if ($ownTransaction) {
+                try {
+                    $connection->rollBack();
+                } catch (\Throwable) {
+                    // the exception of the audit is the one to report
+                }
+            }
+
+            throw $throwable;
+        } finally {
+            $this->provider->useChainHeads($previous);
+        }
+    }
+
+    private function write(Transaction $transaction): void
     {
         $batchSize = $this->provider->batchSize();
         if ($batchSize < 1) {
@@ -546,7 +589,7 @@ final class EloquentSubscriber implements ResetInterface
         unset($this->transactions[$connectionName]);
 
         try {
-            $this->process($transaction);
+            $this->process($transaction, $connection);
         } catch (\Throwable $throwable) {
             try {
                 $connection->getPdo()->exec($connection->getQueryGrammar()->compileSavepointRollBack('trans2'));
@@ -567,7 +610,7 @@ final class EloquentSubscriber implements ResetInterface
             if (isset($this->transactions[$connectionName])) {
                 $transaction = $this->transactions[$connectionName];
                 unset($this->transactions[$connectionName]);
-                $this->process($transaction);
+                $this->process($transaction, $connection);
             }
         }
     }

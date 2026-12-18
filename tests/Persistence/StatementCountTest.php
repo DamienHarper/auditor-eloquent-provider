@@ -268,6 +268,113 @@ final class StatementCountTest extends TestCase
     }
 
     /**
+     * A chained audit table (integrity) adds the lock of its head and its update to each database transaction; its
+     * head is created once, by the first one.
+     *
+     * @param array<string, array{prepared: int, executed: int}> $expected
+     */
+    #[DataProvider('provideChainedCreatesInAutoCommitModeCases')]
+    public function testChainedCreatesInAutoCommitMode(int|string $batchSize, array $expected): void
+    {
+        $this->useBatchSize($batchSize, integrity: true);
+
+        $this->createPosts(self::CHANGES);
+
+        $this->assertStatements($expected);
+    }
+
+    /**
+     * @return iterable<string, array{int|string, array<string, array{prepared: int, executed: int}>}>
+     */
+    public static function provideChainedCreatesInAutoCommitModeCases(): iterable
+    {
+        $expected = [
+            'INSERT audit_chain' => self::statements(1, 1),
+            'INSERT posts_audit' => self::statements(1, self::CHANGES),
+            'SELECT audit_chain' => self::statements(self::CHANGES, self::CHANGES),
+            'UPDATE audit_chain' => self::statements(self::CHANGES, self::CHANGES),
+        ];
+
+        yield 'batch_size 0' => [0, $expected];
+
+        yield 'batch_size auto' => [Configuration::BATCH_SIZE_AUTO, $expected];
+    }
+
+    /**
+     * @param array<string, array{prepared: int, executed: int}> $expected
+     */
+    #[DataProvider('provideChainedCreatesInATransactionCases')]
+    public function testChainedCreatesInATransaction(int|string $batchSize, array $expected): void
+    {
+        $this->useBatchSize($batchSize, integrity: true);
+
+        $this->getDefaultConnection()->transaction(fn () => $this->createPosts(self::CHANGES));
+
+        $this->assertStatements($expected);
+    }
+
+    /**
+     * @return iterable<string, array{int|string, array<string, array{prepared: int, executed: int}>}>
+     */
+    public static function provideChainedCreatesInATransactionCases(): iterable
+    {
+        $chain = [
+            'INSERT audit_chain' => self::statements(1, 1),
+            'SELECT audit_chain' => self::statements(1, 1),
+            'UPDATE audit_chain' => self::statements(1, 1),
+        ];
+
+        yield 'batch_size 0' => [0, ['INSERT posts_audit' => self::statements(1, self::CHANGES)] + $chain];
+
+        yield 'batch_size auto' => [Configuration::BATCH_SIZE_AUTO, ['INSERT posts_audit' => self::statements(1, 1)] + $chain];
+    }
+
+    /**
+     * The heads of the tables of a transaction are locked by one statement, and saved by one statement executed per
+     * table.
+     *
+     * @param array<string, array{prepared: int, executed: int}> $expected
+     */
+    #[DataProvider('provideChainedTablesInATransactionCases')]
+    public function testChainedTablesInATransaction(int|string $batchSize, array $expected): void
+    {
+        $this->useBatchSize($batchSize, integrity: true);
+        $this->createPosts(1); // creates the head of posts_audit
+        $post = Post::query()->firstOrFail();
+        $this->log->clear();
+
+        $this->getDefaultConnection()->transaction(static function () use ($post): void {
+            $post->title = 'Changed';
+            $post->save();
+            $tag = new Tag();
+            $tag->title = 'php';
+            $tag->save();
+        });
+
+        $this->assertStatements($expected);
+    }
+
+    /**
+     * @return iterable<string, array{int|string, array<string, array{prepared: int, executed: int}>}>
+     */
+    public static function provideChainedTablesInATransactionCases(): iterable
+    {
+        $chain = [
+            'INSERT audit_chain' => self::statements(1, 1), // the head of tags_audit
+            'SELECT audit_chain' => self::statements(1, 1),
+            'UPDATE audit_chain' => self::statements(1, 2),
+        ];
+
+        // the statement of posts_audit was prepared by the first create
+        $entries = ['INSERT posts_audit' => self::statements(0, 1), 'INSERT tags_audit' => self::statements(1, 1)];
+
+        yield 'batch_size 0' => [0, $entries + $chain];
+
+        // one row per table: the single-row statements
+        yield 'batch_size auto' => [Configuration::BATCH_SIZE_AUTO, $entries + $chain];
+    }
+
+    /**
      * @return array{prepared: int, executed: int}
      */
     private static function statements(int $prepared, int $executed): array
@@ -282,7 +389,7 @@ final class StatementCountTest extends TestCase
     {
         ksort($expected);
         $this->assertSame($expected, $this->log->counts(
-            static fn (string $verb, string $table): bool => 'SELECT' === $verb || str_ends_with($table, '_audit') || 'audit_root' === $table
+            static fn (string $verb, string $table): bool => 'SELECT' === $verb || str_ends_with($table, '_audit') || \in_array($table, ['audit_root', 'audit_chain'], true)
         ));
     }
 
@@ -291,14 +398,19 @@ final class StatementCountTest extends TestCase
      *
      * @param array<class-string<Model>, array<string, mixed>> $entities
      */
-    private function useBatchSize(int|string $batchSize, array $entities = []): void
+    private function useBatchSize(int|string $batchSize, array $entities = [], bool $integrity = false): void
     {
         $dispatcher = new Dispatcher();
         Model::setEventDispatcher($dispatcher);
         Manager::connection()->setEventDispatcher($dispatcher);
         $this->provider->reset(); // its cached statements would keep the connection open after tearDown()
-        $this->provider = $this->createEloquentProvider($this->createProviderConfiguration(['batch_size' => $batchSize]));
+        $this->provider = $this->createEloquentProvider($this->createProviderConfiguration(['batch_size' => $batchSize, 'integrity' => $integrity]));
         $this->configureEntities();
+        if ($integrity) {
+            // the hash columns and the integrity tables
+            $this->setupAuditSchemas();
+        }
+
         if ([] !== $entities) {
             $this->provider->getConfiguration()->setEntities($entities + $this->provider->getConfiguration()->getEntities());
             $this->setupAuditSchemas();

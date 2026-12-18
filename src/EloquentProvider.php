@@ -11,12 +11,16 @@ use DH\Auditor\Provider\AbstractProvider;
 use DH\Auditor\Provider\ConfigurationInterface;
 use DH\Auditor\Provider\Eloquent\Auditing\Attribute\AttributeLoader;
 use DH\Auditor\Provider\Eloquent\Auditing\Event\EloquentSubscriber;
+use DH\Auditor\Provider\Eloquent\Auditing\Integrity\ChainHeads;
+use DH\Auditor\Provider\Eloquent\Auditing\Integrity\KnownHeads;
 use DH\Auditor\Provider\Eloquent\Auditing\Transaction\TransactionManager;
+use DH\Auditor\Provider\Eloquent\Model\Transaction;
 use DH\Auditor\Provider\Eloquent\Persistence\AuditInsertBuffer;
 use DH\Auditor\Provider\Eloquent\Service\AuditingService;
 use DH\Auditor\Provider\Eloquent\Service\StorageService;
 use DH\Auditor\Provider\ProviderInterface;
 use DH\Auditor\Provider\Service\AuditingServiceInterface;
+use Illuminate\Database\Connection;
 use Illuminate\Database\Eloquent\Model;
 use Psr\Container\ContainerInterface;
 use Symfony\Contracts\Service\ResetInterface;
@@ -38,6 +42,11 @@ final class EloquentProvider extends AbstractProvider implements ResetInterface
         'blame',
         'created_at',
     ];
+
+    /**
+     * Columns of a chained audit table written by persist(), in the order of the values.
+     */
+    public const array CHAINED_COLUMNS = [...self::COLUMNS, 'hash', 'previous_hash'];
 
     /**
      * Columns of the audit root index table, in the order of the values.
@@ -73,10 +82,18 @@ final class EloquentProvider extends AbstractProvider implements ResetInterface
 
     private ?ContainerInterface $diffLabelResolverLocator = null;
 
+    /**
+     * Chain heads of the database transaction being committed, null outside of a commit or without integrity.
+     */
+    private ?ChainHeads $chainHeads = null;
+
+    private readonly KnownHeads $knownHeads;
+
     public function __construct(ConfigurationInterface $configuration)
     {
         $this->configuration = $configuration;
         $this->transactionManager = new TransactionManager($this);
+        $this->knownHeads = new KnownHeads();
 
         \assert($this->configuration instanceof Configuration);
         $this->configuration->setProvider($this);
@@ -113,6 +130,8 @@ final class EloquentProvider extends AbstractProvider implements ResetInterface
         $this->activeBuffer = null;
         $this->writtenRootRows = [];
         $this->writtenRootRowsTransaction = null;
+        $this->chainHeads = null;
+        $this->knownHeads->clear();
 
         foreach ($this->subscribers as $subscriber) {
             $subscriber->reset();
@@ -180,6 +199,75 @@ final class EloquentProvider extends AbstractProvider implements ResetInterface
     }
 
     /**
+     * Sets the chain heads of the database transaction being committed and returns the previous ones, to restore once
+     * that commit is processed.
+     *
+     * @internal
+     */
+    public function useChainHeads(?ChainHeads $chainHeads): ?ChainHeads
+    {
+        $previous = $this->chainHeads;
+        $this->chainHeads = $chainHeads;
+
+        return $previous;
+    }
+
+    /**
+     * New chain heads for a database transaction, null when no audit table is chained.
+     *
+     * @internal
+     */
+    public function createChainHeads(): ?ChainHeads
+    {
+        \assert($this->configuration instanceof Configuration);   // helps PHPStan
+
+        return $this->configuration->hasIntegrity() ? $this->newChainHeads() : null;
+    }
+
+    /**
+     * New chain heads, e.g. to write a checkpoint.
+     *
+     * @internal
+     */
+    public function newChainHeads(): ChainHeads
+    {
+        \assert($this->configuration instanceof Configuration);   // helps PHPStan
+
+        return new ChainHeads($this->configuration->getChainTableName(), $this->knownHeads);
+    }
+
+    /**
+     * Locks at once the heads of the chained audit tables the changes of $transaction are written to on the storage
+     * connection of its connection, so that concurrent transactions lock them in the same order. A table missed here
+     * is locked at its first entry.
+     *
+     * @internal
+     */
+    public function lockChainHeads(ChainHeads $chainHeads, Connection $connection, Transaction $transaction): void
+    {
+        \assert($this->configuration instanceof Configuration);   // helps PHPStan
+        $entities = $this->configuration->getEntities();
+
+        $classes = [];
+        foreach ([$transaction->getInserted(), $transaction->getUpdated(), $transaction->getRemoved(), $transaction->getAssociated(), $transaction->getDissociated()] as $dtos) {
+            foreach ($dtos as $dto) {
+                $classes[$dto->source::class] = true;
+            }
+        }
+
+        $auditTables = [];
+        foreach (array_keys($classes) as $class) {
+            $auditTable = \is_array($entities[$class] ?? null) ? ($entities[$class]['computed_audit_table_name'] ?? null) : null;
+            if (\is_string($auditTable) && $this->configuration->isChainedAuditTable($auditTable)
+                && $this->getStorageServiceForEntity($class)->getConnection()->getPdo() === $connection->getPdo()) {
+                $auditTables[] = $auditTable;
+            }
+        }
+
+        $chainHeads->lock($connection, $auditTables);
+    }
+
+    /**
      * Batch size of the audit entries of a transaction: the `batch_size` option, or with "auto", AUTO_BATCH_SIZE unless
      * something could read the id of a persisted entry, which a buffered entry does not have.
      *
@@ -203,12 +291,29 @@ final class EloquentProvider extends AbstractProvider implements ResetInterface
         $roots = \is_array($payload['roots'] ?? null) ? $payload['roots'] : [];
         unset($payload['table'], $payload['entity'], $payload['roots']);
 
+        \assert($this->configuration instanceof Configuration);
+        $isChained = $this->configuration->isChainedAuditTable($auditTable);
+        if ($isChained && !$this->chainHeads instanceof ChainHeads) {
+            // written outside of a commit (e.g. by a listener): its chain head is locked and saved around it
+            $this->persistLinked($event, $entity);
+
+            return;
+        }
+
+        $columns = $isChained ? self::CHAINED_COLUMNS : self::COLUMNS;
+        if ($isChained) {
+            \assert($this->chainHeads instanceof ChainHeads);
+
+            /** @var StorageService $storageService */
+            $storageService = $this->getStorageServiceForEntity($entity);
+            [$payload['hash'], $payload['previous_hash']] = $this->chainHeads->link($storageService->getConnection(), $auditTable, $payload);
+        }
+
         $values = [];
-        foreach (self::COLUMNS as $column) {
+        foreach ($columns as $column) {
             $values[] = $payload[$column] ?? null;
         }
 
-        \assert($this->configuration instanceof Configuration);
         $buffer = $this->activeBuffer;
         if ($buffer instanceof AuditInsertBuffer) {
             // written when the database transaction is committed: the id of the audit entry is not known yet
@@ -216,7 +321,7 @@ final class EloquentProvider extends AbstractProvider implements ResetInterface
                 /** @var StorageService $storageService */
                 $storageService = $this->getStorageServiceForEntity($entity);
                 $pdo = $storageService->getConnection()->getPdo();
-                $buffer->add($pdo, $auditTable, $values, self::COLUMNS);
+                $buffer->add($pdo, $auditTable, $values, $columns);
                 foreach ($this->rootRows($roots, $auditTable, $payload) as $rootRow) {
                     $buffer->add($pdo, $this->configuration->getRootIndexTableName(), $rootRow, self::ROOT_COLUMNS);
                 }
@@ -233,7 +338,7 @@ final class EloquentProvider extends AbstractProvider implements ResetInterface
         $storageService = $this->getStorageServiceForEntity($entity);
         $pdo = $storageService->getConnection()->getPdo();
 
-        $statement = $this->prepareRowInsert($pdo, $auditTable, self::COLUMNS);
+        $statement = $this->prepareRowInsert($pdo, $auditTable, $columns);
         $statement->execute($values);
 
         $id = $pdo->lastInsertId();
@@ -401,6 +506,34 @@ final class EloquentProvider extends AbstractProvider implements ResetInterface
         $this->preparedStatements[$key] = [$pdo, $columns, $statement];
 
         return $statement;
+    }
+
+    /**
+     * Persists an entry of a chained audit table outside of a commit: its chain head is locked and saved around it,
+     * in a database transaction of its own when none is active.
+     */
+    private function persistLinked(LifecycleEvent $event, string $entity): void
+    {
+        /** @var StorageService $storageService */
+        $storageService = $this->getStorageServiceForEntity($entity);
+        $connection = $storageService->getConnection();
+        $persist = function () use ($event): void {
+            $chainHeads = $this->newChainHeads();
+            $previous = $this->useChainHeads($chainHeads);
+
+            try {
+                $this->persist($event);
+                $chainHeads->save();
+            } finally {
+                $this->useChainHeads($previous);
+            }
+        };
+
+        if ($connection->getPdo()->inTransaction()) {
+            $persist();
+        } else {
+            $connection->transaction($persist);
+        }
     }
 
     /**

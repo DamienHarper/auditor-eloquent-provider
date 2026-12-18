@@ -38,6 +38,15 @@ final readonly class SchemaManager
     ];
 
     /**
+     * Columns added to a chained audit table (integrity): the hash of the entry and the one of the entry before it.
+     * Null in the entries written before the table was chained; never dropped once added.
+     */
+    private const array INTEGRITY_COLUMNS = [
+        'hash' => ['type' => 'char', 'length' => 64, 'nullable' => true],
+        'previous_hash' => ['type' => 'char', 'length' => 64, 'nullable' => true],
+    ];
+
+    /**
      * JSON columns stored compressed on MariaDB with the "compression" option.
      */
     private const array COMPRESSIBLE_COLUMNS = ['diffs', 'extra_data'];
@@ -55,7 +64,13 @@ final readonly class SchemaManager
 
         foreach ($storageServices as $storageService) {
             $schema = $storageService->getConnection()->getSchemaBuilder();
-            $entities = $this->provider->getConfiguration()->getEntities();
+
+            /** @var Configuration $configuration */
+            $configuration = $this->provider->getConfiguration();
+            $entities = $configuration->getEntities();
+            // models sharing an audit table must agree on "integrity": refused before any change
+            $configuration->getChainedAuditTables();
+            $chained = false;
 
             foreach (array_keys($entities) as $entity) {
                 $auditTableName = $entities[$entity]['computed_audit_table_name'] ?? null;
@@ -69,10 +84,14 @@ final readonly class SchemaManager
                 } else {
                     $this->createAuditTable($auditTableName, $storageService);
                 }
+
+                $chained = $chained || ($configuration->isChainedAuditTable($auditTableName) && $this->isStoredOn((string) $entity, $storageService));
             }
 
-            /** @var Configuration $configuration */
-            $configuration = $this->provider->getConfiguration();
+            if ($chained) {
+                $this->createIntegrityTables($storageService);
+            }
+
             // the index is only written for the entities that have an audit table
             $hasRoots = array_any(array_keys($entities), fn (int|string $entity): bool => $configuration->hasRoots((string) $entity) && $this->provider->hasAuditTable((string) $entity));
             if ($hasRoots && !$schema->hasTable($configuration->getRootIndexTableName())) {
@@ -88,8 +107,12 @@ final readonly class SchemaManager
     {
         $schema = $storageService->getConnection()->getSchemaBuilder();
 
-        $schema->create($auditTableName, function (Blueprint $table) use ($auditTableName): void {
-            foreach (self::COLUMNS as $column => $definition) {
+        /** @var Configuration $configuration */
+        $configuration = $this->provider->getConfiguration();
+        $columns = $configuration->isChainedAuditTable($auditTableName) ? self::COLUMNS + self::INTEGRITY_COLUMNS : self::COLUMNS;
+
+        $schema->create($auditTableName, function (Blueprint $table) use ($auditTableName, $columns): void {
+            foreach ($columns as $column => $definition) {
                 $this->addColumn($table, $column, $definition);
             }
 
@@ -124,7 +147,10 @@ final readonly class SchemaManager
         $schema = $connection->getSchemaBuilder();
         $existing = array_flip($schema->getColumnListing($auditTableName));
 
-        $missing = array_diff_key(self::COLUMNS, $existing, ['id' => true]);
+        /** @var Configuration $configuration */
+        $configuration = $this->provider->getConfiguration();
+        $columns = $configuration->isChainedAuditTable($auditTableName) ? self::COLUMNS + self::INTEGRITY_COLUMNS : self::COLUMNS;
+        $missing = array_diff_key($columns, $existing, ['id' => true]);
         if ([] === $missing) {
             $this->syncCompression($auditTableName, $connection);
 
@@ -190,6 +216,44 @@ final readonly class SchemaManager
     }
 
     /**
+     * Creates the integrity tables of a storage when they are missing: the chain table (the hash of the last entry of
+     * each chained audit table) and the checkpoint table (see DH\Auditor\Integrity\Checkpoint::toRow()).
+     */
+    public function createIntegrityTables(StorageService $storageService): void
+    {
+        /** @var Configuration $configuration */
+        $configuration = $this->provider->getConfiguration();
+        $schema = $storageService->getConnection()->getSchemaBuilder();
+
+        if (!$schema->hasTable($configuration->getChainTableName())) {
+            $schema->create($configuration->getChainTableName(), static function (Blueprint $table): void {
+                $table->string('audit_table', 191)->primary();
+                $table->char('hash', 64);
+                $table->dateTime('updated_at');
+            });
+        }
+
+        $checkpointTable = $configuration->getCheckpointTableName();
+        if (!$schema->hasTable($checkpointTable)) {
+            $schema->create($checkpointTable, static function (Blueprint $table) use ($checkpointTable): void {
+                $table->bigIncrements('id');
+                $table->string('audit_table', 191);
+                $table->string('kind', 16);
+                $table->unsignedBigInteger('entry_id')->nullable();
+                $table->char('entry_hash', 64);
+                $table->char('previous_hash', 64)->nullable();
+                // kept as written: the signature covers it
+                $table->text('data');
+                $table->char('key_id', 16)->nullable();
+                $table->string('signature', 88)->nullable();
+                $table->dateTime('created_at');
+
+                $table->index(['audit_table', 'id'], 'audit_table_'.md5($checkpointTable).'_idx');
+            });
+        }
+    }
+
+    /**
      * Returns the computed audit table name for a given entity.
      */
     public function getAuditTableName(string $entity): string
@@ -203,6 +267,11 @@ final readonly class SchemaManager
                     ? new $entity()->getTable()
                     : mb_strtolower(class_basename($entity)).'s'
             );
+    }
+
+    private function isStoredOn(string $entity, StorageService $storageService): bool
+    {
+        return $this->provider->getStorageServiceForEntity($entity) === $storageService;
     }
 
     /**

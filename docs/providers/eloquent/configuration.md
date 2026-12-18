@@ -31,6 +31,9 @@ $configuration = new Configuration([
     'read_scope'    => null,
     'batch_size'    => 'auto',
     'compression'   => false,
+    'integrity'     => false,
+    'integrity_signing_key' => null,
+    'integrity_verify_keys' => [],
 ]);
 ```
 
@@ -54,6 +57,9 @@ $configuration = new Configuration([
 | `root_resolver` | `null\|callable` | `null` | Callable returning extra audit roots of a model (see [`#[AuditRoot]`](attributes.md#-auditroot)) |
 | `batch_size` | `int\|string` | `'auto'` | Rows buffered in a transaction before they are written with multi-row `INSERT` statements (0 or more), 0 for one `INSERT` per entry, `'auto'` for 500 unless something can read the `id` of an entry (see [Batch INSERT](#-batch-insert)) |
 | `compression` | `bool` | `false` | Stores the `diffs` and `extra_data` columns compressed, MariaDB only (see [Compression](#-compression)) |
+| `integrity` | `bool` | `false` | Chains the audit entries of every model, unless its own `integrity` option says otherwise, so that a modified, deleted or inserted entry is detected (see [Integrity](integrity.md)) |
+| `integrity_signing_key` | `null\|string` | `null` | Base64 encoded Ed25519 secret key signing the integrity checkpoints (see [Integrity](integrity.md#-signed-checkpoints)) |
+| `integrity_verify_keys` | `string[]` | `[]` | Base64 encoded Ed25519 public keys accepted when verifying the checkpoints, besides the one of the signing key (see [Integrity](integrity.md#-signed-checkpoints)) |
 <!-- /reference -->
 
 Where to keep the mask secret and what changing it does: [The mask secret](https://damienharper.github.io/auditor-docs/auditor/concepts/masking#-the-mask-secret).
@@ -235,6 +241,7 @@ $configuration = new Configuration([
 | `diff_label_resolvers` | `array` | `[]`  | Label resolvers, `field => resolver FQCN` (see [`#[DiffLabel]`](attributes.md#-difflabel)) |
 | `max_age`         | `string\|null` | `null` | Retention: entries older than this ISO 8601 duration are deleted (see [Retention](schema.md#-retention-snapshots-and-export)) |
 | `max_entries`     | `int\|null` | `null` | Retention: only the N most recent entries are kept |
+| `integrity`       | `bool\|null` | `null` | Chains the entries of this model, whatever the provider option (`null`: `#[Auditable(integrity:)]`, then the provider option; see [Integrity](integrity.md)) |
 
 ## 👁️ Viewer Configuration
 
@@ -563,7 +570,7 @@ $provider->isAuditedField($post, 'content');                  // also applies th
 2. Programmatic configuration (the `entities` array) takes precedence over attributes, option by option
 3. The `ignored_columns` and `roots` of both are kept, the `masks` are merged field by field; `audited_columns` only
    exists in the programmatic configuration; `max_age` and `max_entries` win key by key over the `#[Auditable]` values
-   (an explicit `null` disables them)
+   (an explicit `null` disables them); an `integrity` left `null` keeps the `#[Auditable]` value
 4. Global `ignored_columns` are combined with model-specific ones
 
 ```php

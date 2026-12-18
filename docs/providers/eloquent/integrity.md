@@ -1,0 +1,197 @@
+---
+description: "Verifiable integrity of the Eloquent audit tables: hash chain written in the audited transaction, signed checkpoints, verification, retention and erasure of chained entries."
+---
+
+# Integrity
+
+> **Tell a modified, deleted or inserted audit entry from the ones auditor wrote**
+
+With the `integrity` option, each entry of an audit table carries the hash of its content and the hash of the entry
+before it: the entries of the table form a chain. The verification recomputes every hash and finds a modified entry, a
+deleted one (in the middle or at the end of the table), an inserted one and a reordering. Signed checkpoints go
+further: someone who can write to the database can rewrite a whole chain, not forge the Ed25519 signature of a
+checkpoint without the signing key.
+
+The principles, the threat model and the canonical form of an entry are described in
+[Integrity](https://damienharper.github.io/auditor-docs/auditor/concepts/integrity) (core documentation); how they
+map to GDPR, ISO 27001, PCI DSS or NIS2 requirements in
+[Compliance](https://damienharper.github.io/auditor-docs/auditor/compliance). This page covers the Eloquent provider;
+with Laravel, [auditor-laravel](https://damienharper.github.io/auditor-docs/auditor-laravel/) configures it and adds
+the `audit:verify`, `audit:checkpoint` and `audit:integrity:keygen` Artisan commands.
+
+## 🔗 Enabling it
+
+```php
+use DH\Auditor\Provider\Eloquent\Configuration;
+
+$configuration = new Configuration([
+    'integrity' => true,                        // every audited model
+    'integrity_signing_key' => $_ENV['AUDIT_SIGNING_KEY'] ?? null,
+    'integrity_verify_keys' => [],              // public keys of former signing keys
+]);
+```
+
+A model can also choose for itself, whatever the provider option:
+
+```php
+#[Auditable(integrity: true)]
+class Payment extends Model {}
+
+// or in the model configuration, which takes precedence over the attribute (null keeps it)
+'entities' => [
+    App\Models\Payment::class => ['integrity' => true],
+    App\Models\Session::class => ['integrity' => false],
+],
+```
+
+A key pair is generated with `DH\Auditor\Integrity\KeyPair::generate()` (`ext-sodium`): keep its `secretKey` in a
+secret of the application, give its `publicKey` to whoever verifies the audit tables.
+
+Then update the schema (`SchemaManager::updateAuditSchema()`): the audit table of each chained model gets two columns,
+`hash` and `previous_hash` (`CHAR(64)`), and two tables are created next to the audit tables:
+
+| Table                          | Content |
+|--------------------------------|---------|
+| `{table_prefix}audit_chain`      | The head of each chained audit table: the hash of its last entry |
+| `{table_prefix}audit_checkpoint` | The checkpoints: seals, prunes and redactions |
+
+Models sharing an audit table must have the same `integrity` value: the provider refuses a configuration where they
+differ. Turning the option off later keeps the hash columns, but the table is no longer verified and new entries are
+written without hash: turned on again, the table reports them as unchained entries (`unchained_entry`).
+
+Entries written before the table was chained are left as they are: the verification counts them apart, as a notice.
+
+## ⚙️ How it works
+
+The entries are chained when they are written, in the transaction of the changes:
+
+1. Before writing its first entry, the transaction locks the heads of the chained tables it writes to
+   (`SELECT … FOR UPDATE`, one statement for all of them, in the order of their names, so that two transactions never
+   wait for each other).
+2. Each entry gets the hash of its canonical form linked to the previous hash (SHA-256), whether it is written alone
+   or with a multi-row `INSERT` (`batch_size`).
+3. The heads are moved (one `UPDATE` statement, executed once per table), then the transaction commits: entries and
+   heads together, or neither.
+
+A change made outside of a transaction (auto-commit mode) is already committed when its entry is written: the entry
+and the heads are then written in a transaction of their own. Inside a test transaction (`RefreshDatabase`), the
+entries are written in it, as without integrity.
+
+The cost is two statements per database transaction that writes chained entries, whatever their number (in
+auto-commit mode, each change also gets a transaction of its own), and the wait for the lock when concurrent transactions write to
+the same table: they write their entries one after the other.
+
+### Isolation level
+
+- **MySQL**: any isolation level.
+- **PostgreSQL**: `READ COMMITTED` (the default). In `REPEATABLE READ` or `SERIALIZABLE`, a transaction that locks a
+  head moved by a concurrent one fails with a serialization error.
+- **MariaDB 11.6 and later**: `READ COMMITTED`, or `innodb_snapshot_isolation=OFF`. In `REPEATABLE READ`, MariaDB
+  refuses ("Record has changed since last read") the lock of a head moved since the first read of the transaction.
+  Set the isolation level of the connection, for example with the `isolation_level` option of a Laravel `mysql` /
+  `mariadb` connection, or `SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED`.
+- **SQLite**: no row lock; a transaction that has written holds the database lock until it commits, which serializes
+  the writers the same way.
+
+The audit table must be stored on the connection of the model it audits (the default): with a
+[storage mapper](multi-database.md) that stores it elsewhere, its entries would be written outside of the audited
+transaction, and the provider refuses to chain them.
+
+### Cost
+
+Measured with `benchmarks/AuditBench.php` (`BENCH_N=50`, `batch_size: 'auto'`, `BENCH_INTEGRITY=1` for "on"),
+interleaved runs, three rounds of ten iterations, median in milliseconds. PHP 8.4 CLI, Xdebug off; MySQL 8.4,
+MariaDB 11.8 and PostgreSQL 17 in Docker on `127.0.0.1`, SQLite in memory.
+
+| 50 models | SQLite off → on | MySQL off → on | MariaDB off → on | PostgreSQL off → on |
+|---|---:|---:|---:|---:|
+| created one by one, auto-commit mode | 5.25 → 8.66 | 62.7 → 102.7 | 24.8 → 53.2 | 31.0 → 62.5 |
+| created in a transaction | 3.87 → 4.56 | 14.9 → 17.1 | 11.8 → 14.1 | 14.8 → 17.0 |
+| updated in a transaction | 5.13 → 5.85 | 17.9 → 20.2 | 14.8 → 14.3 | 16.9 → 18.9 |
+| deleted in a transaction | 2.53 → 2.99 | 13.7 → 15.3 | 10.9 → 12.1 | 15.0 → 15.5 |
+| attached in a transaction | 7.34 → 8.07 | 21.9 → 25.3 | 18.1 → 17.6 | 19.2 → 20.1 |
+
+- **Per transaction**: about 0.6 to 0.8 ms on a database server, 0.07 ms on SQLite; in auto-commit mode, each change
+  pays it, with the transaction of its entry.
+- **Per entry**: 10 to 30 µs (the hash and the two columns), within the dispersion of the measurements for some
+  scenarios on the servers.
+- With integrity off, the code costs the same as before: the checks it adds take 0.1 µs per entry.
+
+## 🖋️ Signed checkpoints
+
+A checkpoint is a statement on a chain, signed with an Ed25519 key and linked to the previous checkpoint of the table:
+
+| Kind        | Written by                            | States |
+|-------------|---------------------------------------|--------|
+| `seal`      | `IntegrityManager::seal()`            | The last entry of the table, its id and hash |
+| `prune`     | `RetentionPruner` (retention)         | Where the chain starts after its first entries were deleted |
+| `redaction` | `IntegrityManager::recordRedaction()` | The hash an entry had before it was redacted |
+
+```php
+use DH\Auditor\Provider\Eloquent\Persistence\Integrity\IntegrityManager;
+
+$manager = new IntegrityManager($provider);
+foreach (array_keys($manager->getChainedTables()) as $auditTable) {
+    $manager->seal($auditTable);    // null when the last entry is already sealed
+}
+```
+
+Seal the tables on a schedule, every few minutes. To replace the signing key, keep the public key of the former one in
+`integrity_verify_keys`: the checkpoints it signed stay valid.
+
+Entries can only be removed or rewritten without a trace after the last seal, by someone who can also rewrite the head
+of the table. A `CheckpointCreatedEvent` is dispatched (on the auditor's event dispatcher) after each checkpoint is
+committed: publish the checkpoint outside of the database (object storage with a retention lock, a timestamping
+authority…) and a rewrite of the checkpoints themselves is found too.
+
+## ✅ Verifying
+
+```php
+$report = $manager->verify('posts_audit');              // from the start
+$report = $manager->verify('posts_audit', true);        // the entries written since the last seal
+
+if (!$report->isValid()) {
+    // $report->getViolations(): kind, message, entry id, checkpoint id
+}
+```
+
+The verification reads the entries by pages of 1,000, in id order, and keeps none in memory. It runs while entries
+are written: the head is read first, and the entries written meanwhile continue the chain after it.
+
+## 🧹 Retention
+
+`RetentionPruner` (the retention policies `max_age` and `max_entries`) deletes only the start of a chained table, up
+to the first entry it keeps, so that the chain stays whole: an entry it selects after one it keeps stays until the next
+run that can reach it. A `prune` checkpoint records the deletion (number of entries, condition), signed when a signing
+key is configured.
+
+## 🙈 Erasure (GDPR)
+
+Personal data in an audit entry can be erased (or anonymized) without breaking the chain: change the entry, then record
+the redaction.
+
+```php
+$connection->table('authors_audit')->where('id', $id)->update(['blame' => null, 'blame_id' => null]);
+
+new IntegrityManager($provider)->recordRedaction('authors_audit', $id);
+```
+
+The checkpoint keeps the hash the entry had and the hash of its content now: the verification counts the entry as
+redacted instead of modified. The chain is not rewritten: the following entries keep their hashes.
+
+## 🔍 What is detected
+
+| Change                                                          | Found by |
+|-----------------------------------------------------------------|----------|
+| An entry modified                                               | Its hash (`modified_entry`) |
+| An entry deleted, inserted or moved                             | The link of the next entry (`broken_link`) |
+| The last entries deleted                                        | The head (`head_mismatch`) |
+| The last entries deleted and the head rewritten                 | A seal of a deleted entry (`checkpoint_mismatch`) |
+| A whole chain rewritten, head included                          | A seal (`checkpoint_mismatch`) |
+| A checkpoint modified, deleted or forged                        | The checkpoint chain and the signatures |
+| Everything rewritten, checkpoints included, with the signing key | Only a copy of the checkpoints kept outside of the database |
+
+## Next Steps
+
+- [Configuration](configuration.md)
+- [Audit tables](schema.md)

@@ -14,7 +14,7 @@
   "prefer-stable": true,
   "require": {
     "php": ">=8.4",
-    "damienharper/auditor": "^5.2",
+    "damienharper/auditor": "^5.3@dev",
     "illuminate/database": "^11.0 || ^12.0 || ^13.0",
     "illuminate/events": "^11.0 || ^12.0 || ^13.0",
     "illuminate/container": "^11.0 || ^12.0 || ^13.0",
@@ -27,6 +27,9 @@
     "ext-pdo": "*",
     "phpbench/phpbench": "^1.4",
     "phpunit/phpunit": "^11.0 || ^13.0"
+  },
+  "suggest": {
+    "ext-sodium": "Sign and verify the integrity checkpoints (Ed25519)."
   },
   "autoload": {
     "psr-4": {
