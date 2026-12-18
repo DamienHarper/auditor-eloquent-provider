@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 /*
- * Writes audited models to the database of DATABASE_URL, with the integrity option on, for ConcurrentWritesTest:
+ * Writes audited models to the database of DATABASE_URL (a server, or an SQLite file), with the integrity option on, for ConcurrentWritesTest:
  * several of these processes run at once on the same chained audit tables.
  *
  * Usage: php concurrent-writer.php <iterations> <batch size> <seed>
@@ -21,6 +21,7 @@ use DH\Auditor\User\User;
 use Illuminate\Database\Capsule\Manager;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\MySqlConnection;
+use Illuminate\Database\SQLiteConnection;
 use Illuminate\Events\Dispatcher;
 use Symfony\Component\EventDispatcher\EventDispatcher;
 
@@ -39,7 +40,7 @@ if (!is_string($url) || '' === $url) {
 $parsed = parse_url($url);
 $driver = $parsed['scheme'] ?? 'mysql';
 $capsule = new Manager();
-$capsule->addConnection([
+$capsule->addConnection('sqlite' === $driver ? ['driver' => 'sqlite', 'database' => mb_ltrim($parsed['path'] ?? '', '/'), 'prefix' => ''] : [
     'driver' => $driver,
     'host' => $parsed['host'] ?? '127.0.0.1',
     'port' => $parsed['port'] ?? ('pgsql' === $driver ? 5_432 : 3_306),
@@ -86,7 +87,10 @@ for ($i = 0; $i < (int) $iterations; ++$i) {
     } else {
         $connection->transaction(static function () use ($connection, $models): void {
             // a read first, as most transactions do: on MariaDB, it opens the snapshot the locking reads are checked against
-            $connection->select('SELECT COUNT(*) FROM authors');
+            // (not on SQLite, where a transaction that reads before it writes fails when another one writes meanwhile)
+            if (!$connection instanceof SQLiteConnection) {
+                $connection->select('SELECT COUNT(*) FROM authors');
+            }
             foreach ($models as $model) {
                 $model->save();
             }

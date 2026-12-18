@@ -12,6 +12,7 @@ use DH\Auditor\Provider\Eloquent\Tests\Fixtures\StatementLog;
 use DH\Auditor\Provider\Eloquent\Tests\Traits\Schema\BlogSchemaSetupTrait;
 use Illuminate\Database\Capsule\Manager;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\SQLiteConnection;
 use Illuminate\Events\Dispatcher;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Small;
@@ -387,6 +388,13 @@ final class StatementCountTest extends TestCase
      */
     private function assertStatements(array $expected): void
     {
+        if (isset($expected['SELECT audit_chain']) && $this->getDefaultConnection() instanceof SQLiteConnection) {
+            // SQLite has no FOR UPDATE: each locking read of the heads writes them unchanged first
+            $locks = $expected['SELECT audit_chain'];
+            $update = $expected['UPDATE audit_chain'] ?? self::statements(0, 0);
+            $expected['UPDATE audit_chain'] = self::statements($update['prepared'] + $locks['prepared'], $update['executed'] + $locks['executed']);
+        }
+
         ksort($expected);
         $this->assertSame($expected, $this->log->counts(
             static fn (string $verb, string $table): bool => 'SELECT' === $verb || str_ends_with($table, '_audit') || \in_array($table, ['audit_root', 'audit_chain'], true)

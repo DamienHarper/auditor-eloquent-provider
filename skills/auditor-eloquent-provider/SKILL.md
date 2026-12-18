@@ -228,7 +228,7 @@ Services for commands or scheduled jobs (auditor-laravel wraps them in `audit:cl
 ## Integrity (hash chain)
 
 - `integrity` chains the entries in the transaction of the changes: the heads are locked (`SELECT … FOR UPDATE`, sorted)
-  before the first entry, +2 statements per transaction; in auto-commit mode the entries and heads get a transaction
+  before the first entry, +2 statements per transaction (+3 on SQLite); in auto-commit mode the entries and heads get a transaction
   of their own. Run `updateAuditSchema()` after enabling it.
 - Isolation: PostgreSQL READ COMMITTED (default); MariaDB 11.6+ READ COMMITTED or `innodb_snapshot_isolation=OFF`;
   MySQL any level. MySQL, MariaDB, PostgreSQL and SQLite only. An audit table stored on another connection than its

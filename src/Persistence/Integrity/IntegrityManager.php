@@ -185,19 +185,26 @@ final readonly class IntegrityManager
     public function prunePrefix(string $auditTable, \Closure $condition, bool $dryRun = false): array
     {
         $connection = $this->connection($auditTable);
-        if ($dryRun) {
-            $firstKept = $connection->table($auditTable)->selectRaw('MIN(id)')->whereNot($condition);
 
-            return [0, [$this->sql($connection->table($auditTable)->where('id', '<', $firstKept), true)]];
+        // every entry of the prefix matches the condition: the whole table when none is kept
+        /** @return array{?int, \Closure(): Builder} the first entry kept, and the query of the prefix */
+        $prefixOf = static function (Connection $connection) use ($auditTable, $condition): array {
+            $firstKept = $connection->table($auditTable)->whereNot($condition)->min('id');
+            $firstKept = is_numeric($firstKept) ? (int) $firstKept : null;
+
+            return [$firstKept, static fn (): Builder => null === $firstKept ? $connection->table($auditTable) : $connection->table($auditTable)->where('id', '<', $firstKept)];
+        };
+
+        if ($dryRun) {
+            // the statement the real run would execute now
+            [, $query] = $prefixOf($connection);
+
+            return [0, $query()->exists() ? [$this->sql($query(), true)] : []];
         }
 
         $result = [0, []];
-        $this->write($auditTable, function (Connection $connection, string $head, ?Checkpoint $last) use ($auditTable, $condition, &$result): ?Checkpoint {
-            $firstKept = $connection->table($auditTable)->whereNot($condition)->min('id');
-            $firstKept = is_numeric($firstKept) ? (int) $firstKept : null;
-            $prefix = static fn (): Builder => null === $firstKept ? $connection->table($auditTable) : $connection->table($auditTable)->where('id', '<', $firstKept);
-
-            // every entry of the prefix matches the condition: the whole table when none is kept
+        $this->write($auditTable, function (Connection $connection, string $head, ?Checkpoint $last) use ($auditTable, $condition, $prefixOf, &$result): ?Checkpoint {
+            [$firstKept, $prefix] = $prefixOf($connection);
             $lastDeleted = $this->row($prefix()->select(['id', 'hash'])->orderByDesc('id')->first());
             if (null === $lastDeleted) {
                 return null;

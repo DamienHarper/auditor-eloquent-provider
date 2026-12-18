@@ -83,7 +83,10 @@ A change made outside of a transaction (auto-commit mode) is already committed w
 and the heads are then written in a transaction of their own. Inside a test transaction (`RefreshDatabase`), the
 entries are written in it, as without integrity.
 
-The cost is two statements per database transaction that writes chained entries, whatever their number (in
+SQLite has no `FOR UPDATE`: there, the heads are first written unchanged (one more statement), which takes the write
+lock of the database before they are read, so that concurrent writers wait for each other instead of failing.
+
+The cost is two statements per database transaction that writes chained entries (three on SQLite), whatever their number (in
 auto-commit mode, each change also gets a transaction of its own), and the wait for the lock when concurrent transactions write to
 the same table: they write their entries one after the other.
 

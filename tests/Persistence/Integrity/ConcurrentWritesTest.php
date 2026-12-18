@@ -17,7 +17,7 @@ use PHPUnit\Framework\TestCase;
 
 /**
  * Processes writing to the same chained audit tables at once: the head locks keep one chain per table, without
- * deadlock. Needs a database server (DATABASE_URL).
+ * deadlock. Needs a database server or an SQLite file (DATABASE_URL).
  *
  * @internal
  */
@@ -33,8 +33,9 @@ final class ConcurrentWritesTest extends TestCase
     #[DataProvider('provideConcurrentWritersKeepTheChainsWholeCases')]
     public function testConcurrentWritersKeepTheChainsWhole(string $batchSize): void
     {
-        if (false === getenv('DATABASE_URL') || Manager::connection() instanceof SQLiteConnection) {
-            $this->markTestSkipped('Concurrent writers need a database server (DATABASE_URL).');
+        $connection = Manager::connection();
+        if (false === getenv('DATABASE_URL') || ($connection instanceof SQLiteConnection && ':memory:' === $connection->getDatabaseName())) {
+            $this->markTestSkipped('Concurrent writers need a database server or an SQLite file (DATABASE_URL).');
         }
 
         $processes = [];
@@ -47,7 +48,7 @@ final class ConcurrentWritesTest extends TestCase
 
         foreach ($processes as [$process, $pipes]) {
             $output = stream_get_contents($pipes[1]).stream_get_contents($pipes[2]);
-            $this->assertSame(0, proc_close($process), (string) $output);
+            $this->assertSame(0, proc_close($process), $output);
         }
 
         $manager = new IntegrityManager($this->provider);
