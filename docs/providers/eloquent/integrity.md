@@ -144,6 +144,12 @@ A checkpoint is a statement on a chain, signed with an Ed25519 key and linked to
 | `prune`     | `RetentionPruner` (retention)         | Where the chain starts after its first entries were deleted |
 | `redaction` | `IntegrityManager::recordRedaction()` | The hash an entry had before it was redacted |
 
+Each checkpoint stores the algorithm of its signature (`algorithm`, covered by the signature, `ed25519` for now), so
+that a post-quantum or hybrid signature can be added without changing the table: the `signature` column is a `TEXT`.
+A checkpoint signed with an algorithm the installed version does not know is reported as `unsupported_algorithm` (a
+newer version wrote it, or it was tampered with). See
+[Keys](https://damienharper.github.io/auditor-docs/auditor/concepts/integrity#-keys).
+
 ```php
 use DH\Auditor\Provider\Eloquent\Persistence\Integrity\IntegrityManager;
 
