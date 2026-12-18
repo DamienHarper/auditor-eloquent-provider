@@ -363,7 +363,8 @@ final class StatementCountTest extends TestCase
     public static function provideChainedTablesInATransactionCases(): iterable
     {
         $chain = [
-            'INSERT audit_chain' => self::statements(1, 1), // the head of tags_audit
+            // the head of tags_audit created, the known one of posts_audit upserted with it: all locked in one order
+            'INSERT audit_chain' => self::statements(1, 2),
             'SELECT audit_chain' => self::statements(1, 1),
             'UPDATE audit_chain' => self::statements(1, 2),
         ];
