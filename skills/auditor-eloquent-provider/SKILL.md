@@ -1,6 +1,6 @@
 ---
 name: auditor-eloquent-provider
-description: "Use when auditing Eloquent models with damienharper/auditor-eloquent-provider 1.x (the Eloquent provider of the auditor audit-log library) outside auditor-laravel or below it: standalone setup with Illuminate Database, configuration, #[Auditable]/#[Ignore]/#[Mask]/#[Security]/#[DiffLabel]/#[AuditRoot] attributes, audit tables, transactions, reading audits with the Reader, Query, filters and root histories, retention, snapshots and export. Targets the 1.x line (auditor 5.x)."
+description: "Use when auditing Eloquent models with damienharper/auditor-eloquent-provider 1.x (the Eloquent provider of the auditor audit-log library) outside auditor-laravel or below it: standalone setup with Illuminate Database, configuration, #[Auditable]/#[Ignore]/#[Mask]/#[Security]/#[DiffLabel]/#[AuditRoot] attributes, audit tables, transactions, reading audits with the Reader, Query, filters and root histories, retention, snapshots, export and integrity (hash chain, signed checkpoints). Targets the 1.x line (auditor 5.x)."
 ---
 
 # auditor-eloquent-provider (1.x)
@@ -82,7 +82,7 @@ $auditor->registerProvider($provider);
 |---|---|---|
 | `table_prefix` / `table_suffix` | `''` / `'_audit'` | Audit table name: `{prefix}{table}{suffix}` |
 | `ignored_columns` | `[]` | Attributes never audited, for every model |
-| `entities` | `[]` | Per model: `enabled`, `ignored_columns`, `audited_columns` (allowlist), `roles` (`['view' => [...]]`), `masks`, `roots`, `diff_label_resolvers`, `max_age`, `max_entries` |
+| `entities` | `[]` | Per model: `enabled`, `ignored_columns`, `audited_columns` (allowlist), `roles` (`['view' => [...]]`), `masks`, `roots`, `diff_label_resolvers`, `max_age`, `max_entries`, `integrity` (`?bool`, wins over `#[Auditable(integrity:)]` and the provider option; models sharing an audit table must agree) |
 | `storage_mapper` | `null` | `fn (string $model, array $storageServices): StorageService`; **required** with several storage services |
 | `mask_secret` | `null` | Key of the `MaskStrategy::KeyedHash` hashes |
 | `full_snapshot_on_remove` | `false` | A `remove` entry records every audited attribute as `old` |
@@ -93,6 +93,9 @@ $auditor->registerProvider($provider);
 | `read_scope` | `null` | `fn (Query $query, string $model): void`, restricts every query of the reader |
 | `batch_size` | `'auto'` | Multi-row `INSERT`s of a transaction's entries: `'auto'` = by 500 unless a listener after the auditor's subscriber can read the `id` or another storage provider stores the entries; `0` = one `INSERT` each, `id` in the payload |
 | `compression` | `false` | MariaDB only: `diffs` / `extra_data` as `JSON COMPRESSED` |
+| `integrity` | `false` | Chain the entries of every audited model (hash chain, see Integrity) |
+| `integrity_signing_key` | `null` | Base64 Ed25519 secret key signing the checkpoints (`KeyPair::generate()`, ext-sodium) |
+| `integrity_verify_keys` | `[]` | Base64 Ed25519 public keys of former signing keys, still accepted |
 | `viewer` | `true` | Viewer settings read by the integrations |
 
 Column options take **attribute names** (the keys of `$model->getAttributes()`). Ignoring always wins over
@@ -105,7 +108,7 @@ Column options take **attribute names** (the keys of `$model->getAttributes()`).
 use DH\Auditor\Attribute\{Auditable, AuditRoot, DiffLabel, Ignore, Mask, Security};
 use DH\Auditor\Masking\MaskStrategy;
 
-#[Auditable]                                    // enabled: true, maxAge: 'P7Y', maxEntries: 10_000 optional
+#[Auditable]                                    // enabled: true, maxAge: 'P7Y', maxEntries: 10_000, integrity: true optional
 #[Security(view: ['ROLE_ADMIN'])]               // only declares roles: the core role_checker enforces them
 #[Ignore(field: 'remember_token')]              // class form with field: (model attributes are not PHP properties)
 #[Mask(field: 'password')]                      // stored as "***"
@@ -155,7 +158,9 @@ class Comment extends Model
 
 Columns: `id`, `schema_version` (2), `type`, `object_id`, `discriminator`, `transaction_id` (ULID), `diffs` (JSON),
 `extra_data` (JSON), `blame_id`, `blame` (JSON: `username`, `user_fqdn`, `user_firewall`, `ip`, plus `impersonator`
-and `via`), `created_at` (microseconds). `{table_prefix}audit_root` indexes entries under their audit roots.
+and `via`), `created_at` (microseconds), plus `hash` / `previous_hash` (CHAR(64)) in a chained table.
+`{table_prefix}audit_root` indexes entries under their audit roots; with integrity, `{table_prefix}audit_chain` (head of
+each chained table) and `{table_prefix}audit_checkpoint` (seals, prunes, redactions) are created too.
 `SchemaManager::updateAuditSchema()` creates missing tables and **upgrades legacy tables in place** (no migrate
 command): old rows keep `schema_version` 1 and stay readable.
 
@@ -219,6 +224,21 @@ Services for commands or scheduled jobs (auditor-laravel wraps them in `audit:cl
   anonymize:)` through the `Reader` (roles and `read_scope` apply).
 - `Auditing\Root\RootIndexRebuilder`: `rebuild(?array $models, bool $dryRun)` indexes existing entries under their
   roots by replaying the diffs.
+
+## Integrity (hash chain)
+
+- `integrity` chains the entries in the transaction of the changes: the heads are locked (`SELECT … FOR UPDATE`, sorted)
+  before the first entry, +2 statements per transaction; in auto-commit mode the entries and heads get a transaction
+  of their own. Run `updateAuditSchema()` after enabling it.
+- Isolation: PostgreSQL READ COMMITTED (default); MariaDB 11.6+ READ COMMITTED or `innodb_snapshot_isolation=OFF`;
+  MySQL any level. MySQL, MariaDB, PostgreSQL and SQLite only. An audit table stored on another connection than its
+  model (`storage_mapper`) is refused. A chained table stays chained: `updateAuditSchema()` refuses to turn its
+  `integrity` off (drop its `hash`/`previous_hash` columns and its head to stop chaining it).
+- `Persistence\Integrity\IntegrityManager`: `getChainedTables()`, `verify($auditTable, fromLastSeal: …)` →
+  `IntegrityReport` (`isValid()`, `getViolations()`), `seal()`, `recordRedaction($auditTable, $id)` after a GDPR
+  erasure (the chain is not rewritten). `RetentionPruner` deletes only the start of a chain (`prune` checkpoint).
+- `CheckpointCreatedEvent` (core) is dispatched after each committed checkpoint: copy it outside the database.
+  auditor-laravel adds `audit:verify`, `audit:checkpoint` and `audit:integrity:keygen`.
 
 ## Several databases
 

@@ -56,8 +56,13 @@ Then update the schema (`SchemaManager::updateAuditSchema()`): the audit table o
 | `{table_prefix}audit_checkpoint` | The checkpoints: seals, prunes and redactions |
 
 Models sharing an audit table must have the same `integrity` value: the provider refuses a configuration where they
-differ. Turning the option off later keeps the hash columns, but the table is no longer verified and new entries are
-written without hash: turned on again, the table reports them as unchained entries (`unchained_entry`).
+differ. A chained table stays chained: with the option turned off, its new entries would be written without hash and
+reported as unchained entries (`unchained_entry`), so `updateAuditSchema()` (and `audit:schema:update` in
+auditor-laravel) refuses the change. To stop chaining a table, seal it and keep a copy of its checkpoints, then drop its
+`hash` and `previous_hash` columns and its row of `{table_prefix}audit_chain`.
+
+Integrity needs MySQL, MariaDB, PostgreSQL or SQLite: on another database, the schema update and the first chained
+write are refused.
 
 Entries written before the table was chained are left as they are: the verification counts them apart, as a notice.
 
@@ -66,10 +71,11 @@ Entries written before the table was chained are left as they are: the verificat
 The entries are chained when they are written, in the transaction of the changes:
 
 1. Before writing its first entry, the transaction locks the heads of the chained tables it writes to
-   (`SELECT … FOR UPDATE`, one statement for all of them, in the order of their names, so that two transactions never
-   wait for each other).
+   (`SELECT … FOR UPDATE`, one statement for all of them, in the byte order of their names, so that two transactions
+   never wait for each other; `audit_table` has a binary collation on MySQL and MariaDB). The first time a process
+   writes to a table, it also creates its head when missing (a statement that leaves an existing head as it is).
 2. Each entry gets the hash of its canonical form linked to the previous hash (SHA-256), whether it is written alone
-   or with a multi-row `INSERT` (`batch_size`).
+   or with a multi-row `INSERT` (`batch_size`). An entry written alone moves the head once its `INSERT` succeeded.
 3. The heads are moved (one `UPDATE` statement, executed once per table), then the transaction commits: entries and
    heads together, or neither.
 

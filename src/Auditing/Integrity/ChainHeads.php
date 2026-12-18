@@ -18,8 +18,9 @@ use Illuminate\Database\SQLiteConnection;
  * The head of an audit table (a row of the chain table) holds the hash of its last entry. A transaction locks the
  * heads of the tables it writes to (SELECT … FOR UPDATE) before its first chained entry, so that the entries of
  * concurrent transactions are chained one transaction after the other: the lock is held until the COMMIT, and the ids
- * of the entries follow the chain. The heads known up front are locked at once, in the order of their names, so that
- * two transactions never wait for each other; a table found later is locked when its first entry is linked.
+ * of the entries follow the chain. The heads known up front are locked at once, in the byte order of their names (the
+ * order of the index of the chain table), so that two transactions never wait for each other; a table found later is
+ * locked when its first entry is linked.
  *
  * save() writes the heads that moved: it must run in the same database transaction, before the COMMIT.
  *
@@ -70,8 +71,12 @@ final class ChainHeads
             return;
         }
 
+        self::assertSupportedConnection($connection);
         $this->assertTransaction($pdo);
-        ksort($missing, SORT_STRING);
+        // in the byte order of the names: the order of the index of the chain table (a binary collation on MySQL and
+        // MariaDB), in which the locking read locks the rows, so that the upserts of existing heads lock them in the
+        // same order (PostgreSQL locks no row on a conflict, SQLite none at all)
+        uasort($missing, strcmp(...));
 
         $unknown = array_filter($missing, fn (string $auditTable): bool => !$this->known->has($pdo, $auditTable));
         if ([] !== $unknown) {
@@ -90,10 +95,13 @@ final class ChainHeads
         // deleted since they were found: created again
         $this->known->forget($pdo, $missing);
         $this->createHeads($connection, $pdo, $missing);
+        $recreated = $missing;
         $missing = $this->read($connection, $pdo, $missing);
         if ([] !== $missing) {
             throw new \LogicException(\sprintf('The chain head of "%s" could not be created.', implode('", "', $missing)));
         }
+
+        $this->known->add($pdo, $recreated);
     }
 
     /**
@@ -108,17 +116,46 @@ final class ChainHeads
      */
     public function link(Connection $connection, string $auditTable, array $row): array
     {
+        [$hash, $previous] = $this->next($connection, $auditTable, $row);
+        $this->move($connection, $auditTable, $hash);
+
+        return [$hash, $previous];
+    }
+
+    /**
+     * The hash an entry gets linked to the chain of its table, and the one of the entry before it, without moving
+     * the head (move() does, once the entry is written). The head is locked first if needed.
+     *
+     * @param array<string, mixed> $row the columns of the entry, as written
+     *
+     * @return array{string, string} hash, previous hash
+     *
+     * @throws InvalidArgumentException when a column of the entry cannot be read
+     */
+    public function next(Connection $connection, string $auditTable, array $row): array
+    {
         $key = $this->key($connection->getPdo(), $auditTable);
         if (!isset($this->heads[$key])) {
             $this->lock($connection, [$auditTable]);
         }
 
         $previous = $this->heads[$key][2];
-        $hash = EntryHasher::hash($row, $previous);
+
+        return [EntryHasher::hash($row, $previous), $previous];
+    }
+
+    /**
+     * Moves the head of a locked table to the hash of the entry just written.
+     */
+    public function move(Connection $connection, string $auditTable, string $hash): void
+    {
+        $key = $this->key($connection->getPdo(), $auditTable);
+        if (!isset($this->heads[$key])) {
+            throw new \LogicException(\sprintf('The chain head of "%s" is not locked.', $auditTable));
+        }
+
         $this->heads[$key][2] = $hash;
         $this->heads[$key][3] = true;
-
-        return [$hash, $previous];
     }
 
     /**
@@ -148,6 +185,19 @@ final class ChainHeads
     }
 
     /**
+     * Refuses a connection whose locking and upsert statements are not known: MySQL, MariaDB, PostgreSQL and SQLite
+     * only.
+     *
+     * @throws \LogicException
+     */
+    public static function assertSupportedConnection(Connection $connection): void
+    {
+        if (!$connection instanceof MySqlConnection && !$connection instanceof PostgresConnection && !$connection instanceof SQLiteConnection) {
+            throw new \LogicException(\sprintf('The integrity of the audit tables needs MySQL, MariaDB, PostgreSQL or SQLite: the "%s" driver is not supported.', $connection->getDriverName()));
+        }
+    }
+
+    /**
      * Reads and locks the heads of $auditTables, and returns the tables without head.
      *
      * @param array<string, string> $auditTables by lowercased name, sorted
@@ -167,7 +217,9 @@ final class ChainHeads
 
         $statement = $pdo->prepare($sql);
         $statement->execute(array_values($auditTables));
-        foreach ($statement->fetchAll(\PDO::FETCH_NUM) as [$auditTable, $hash]) {
+        foreach ($statement->fetchAll(\PDO::FETCH_NUM) as $row) {
+            \assert(\is_array($row));
+            [$auditTable, $hash] = $row;
             \assert(\is_string($auditTable) && \is_string($hash));
             $hash = mb_trim($hash);
             if (!EntryHasher::isHash($hash)) {
@@ -193,11 +245,9 @@ final class ChainHeads
      */
     private function createHeads(Connection $connection, \PDO $pdo, array $auditTables): void
     {
-        $conflict = match (true) {
-            $connection instanceof MySqlConnection => ' ON DUPLICATE KEY UPDATE hash = hash',
-            $connection instanceof PostgresConnection, $connection instanceof SQLiteConnection => ' ON CONFLICT (audit_table) DO NOTHING',
-            default => '',
-        };
+        $conflict = $connection instanceof MySqlConnection   // MariaDB included
+            ? ' ON DUPLICATE KEY UPDATE hash = hash'
+            : ' ON CONFLICT (audit_table) DO NOTHING';   // PostgreSQL, SQLite
 
         $updatedAt = new \DateTimeImmutable('now', new \DateTimeZone('UTC'))->format('Y-m-d H:i:s');
         $statement = $pdo->prepare(\sprintf('INSERT INTO %s (audit_table, hash, updated_at) VALUES (?, ?, ?)%s', $this->chainTable, $conflict));

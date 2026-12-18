@@ -301,25 +301,17 @@ final class EloquentProvider extends AbstractProvider implements ResetInterface
         }
 
         $columns = $isChained ? self::CHAINED_COLUMNS : self::COLUMNS;
-        if ($isChained) {
-            \assert($this->chainHeads instanceof ChainHeads);
-
-            /** @var StorageService $storageService */
-            $storageService = $this->getStorageServiceForEntity($entity);
-            [$payload['hash'], $payload['previous_hash']] = $this->chainHeads->link($storageService->getConnection(), $auditTable, $payload);
-        }
-
-        $values = [];
-        foreach ($columns as $column) {
-            $values[] = $payload[$column] ?? null;
-        }
-
         $buffer = $this->activeBuffer;
         if ($buffer instanceof AuditInsertBuffer) {
             // written when the database transaction is committed: the id of the audit entry is not known yet
             try {
-                /** @var StorageService $storageService */
                 $storageService = $this->getStorageServiceForEntity($entity);
+                if ($isChained) {
+                    \assert($this->chainHeads instanceof ChainHeads);
+                    [$payload['hash'], $payload['previous_hash']] = $this->chainHeads->link($storageService->getConnection(), $auditTable, $payload);
+                }
+
+                $values = $this->values($payload, $columns);
                 $pdo = $storageService->getConnection()->getPdo();
                 $buffer->add($pdo, $auditTable, $values, $columns);
                 foreach ($this->rootRows($roots, $auditTable, $payload) as $rootRow) {
@@ -334,12 +326,22 @@ final class EloquentProvider extends AbstractProvider implements ResetInterface
             return;
         }
 
-        /** @var StorageService $storageService */
         $storageService = $this->getStorageServiceForEntity($entity);
+        if ($isChained) {
+            // the head moves once the entry is written: an INSERT that fails (its exception may be ignored when
+            // another storage provider stored the entry) leaves the chain as it was
+            \assert($this->chainHeads instanceof ChainHeads);
+            [$payload['hash'], $payload['previous_hash']] = $this->chainHeads->next($storageService->getConnection(), $auditTable, $payload);
+        }
+
         $pdo = $storageService->getConnection()->getPdo();
 
         $statement = $this->prepareRowInsert($pdo, $auditTable, $columns);
-        $statement->execute($values);
+        $statement->execute($this->values($payload, $columns));
+        if ($isChained) {
+            \assert($this->chainHeads instanceof ChainHeads && \is_string($payload['hash']));
+            $this->chainHeads->move($storageService->getConnection(), $auditTable, $payload['hash']);
+        }
 
         $id = $pdo->lastInsertId();
 
@@ -509,12 +511,29 @@ final class EloquentProvider extends AbstractProvider implements ResetInterface
     }
 
     /**
+     * The values of the columns of an entry, in their order.
+     *
+     * @param array<string, mixed> $payload
+     * @param list<string>         $columns
+     *
+     * @return list<mixed>
+     */
+    private function values(array $payload, array $columns): array
+    {
+        $values = [];
+        foreach ($columns as $column) {
+            $values[] = $payload[$column] ?? null;
+        }
+
+        return $values;
+    }
+
+    /**
      * Persists an entry of a chained audit table outside of a commit: its chain head is locked and saved around it,
      * in a database transaction of its own when none is active.
      */
     private function persistLinked(LifecycleEvent $event, string $entity): void
     {
-        /** @var StorageService $storageService */
         $storageService = $this->getStorageServiceForEntity($entity);
         $connection = $storageService->getConnection();
         $persist = function () use ($event): void {

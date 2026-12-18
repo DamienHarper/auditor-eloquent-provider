@@ -302,6 +302,7 @@ final readonly class IntegrityManager
             ;
 
             foreach ($rows as $row) {
+                /** @var array<string, mixed> $row */
                 $row = array_change_key_case((array) $row);
                 $afterId = $this->int($row['id']);
 

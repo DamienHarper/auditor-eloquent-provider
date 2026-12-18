@@ -29,9 +29,12 @@ use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Post;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\SharedComment;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Tag;
 use DH\Auditor\Provider\Eloquent\Tests\Traits\Schema\BlogSchemaSetupTrait;
+use DH\Auditor\Provider\ProviderInterface;
 use Illuminate\Database\Capsule\Manager;
 use Illuminate\Database\Connection;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\SQLiteConnection;
+use Illuminate\Database\SqlServerConnection;
 use Illuminate\Events\Dispatcher;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Small;
@@ -209,14 +212,81 @@ final class IntegrityManagerTest extends TestCase
         $this->assertTrue($this->verify(Post::class)->isValid());
     }
 
-    public function testTheHashColumnsOfATableNoLongerChainedAreKept(): void
+    public function testTurningTheIntegrityOfAChainedTableOffIsRefused(): void
     {
         $this->provider = $this->createEloquentProvider($this->createProviderConfiguration());
         $this->configureEntities();
 
-        new SchemaManager($this->provider)->updateAuditSchema();
+        try {
+            new SchemaManager($this->provider)->updateAuditSchema();
+            $this->fail('The update should be refused.');
+        } catch (InvalidArgumentException $exception) {
+            $this->assertStringContainsString('The audit table "authors_audit" is chained, but its "integrity" option is off', $exception->getMessage());
+        }
 
         $this->assertContains('hash', $this->columns(Author::class));
+    }
+
+    /**
+     * @param 'createAuditTable'|'createIntegrityTables'|'updateAuditTable' $method
+     */
+    #[DataProvider('provideAnUnsupportedDatabaseIsRefusedCases')]
+    public function testAnUnsupportedDatabaseIsRefused(string $method): void
+    {
+        $connection = $this->createStub(SqlServerConnection::class);
+        $connection->method('getDriverName')->willReturn('sqlsrv');
+        $storageService = new StorageService('sqlsrv', $connection);
+        $schemaManager = new SchemaManager($this->provider);
+
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('needs MySQL, MariaDB, PostgreSQL or SQLite: the "sqlsrv" driver is not supported');
+
+        match ($method) {
+            'createIntegrityTables' => $schemaManager->createIntegrityTables($storageService),
+            default => $schemaManager->{$method}($this->auditTable(Author::class), $storageService),
+        };
+    }
+
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function provideAnUnsupportedDatabaseIsRefusedCases(): iterable
+    {
+        yield 'audit table created' => ['createAuditTable'];
+
+        yield 'audit table updated' => ['updateAuditTable'];
+
+        yield 'integrity tables' => ['createIntegrityTables'];
+    }
+
+    public function testAnEntryThatCannotBeWrittenLeavesTheChainAsItWas(): void
+    {
+        $this->rebuild(['batch_size' => 0]);
+        if (!$this->connection() instanceof SQLiteConnection) {
+            $this->markTestSkipped('The INSERT is refused by an SQLite trigger.');
+        }
+
+        // another storage provider stores the entry: the failure of this one is ignored
+        $other = $this->createStub(ProviderInterface::class);
+        $other->method('supportsStorage')->willReturn(true);
+        $this->provider->getAuditor()->registerProvider($other);
+        $this->connection()->statement(\sprintf(
+            "CREATE TRIGGER refuse_john BEFORE INSERT ON %s WHEN NEW.diffs LIKE '%%John%%' BEGIN SELECT RAISE(ABORT, 'refused'); END",
+            $this->auditTable(Author::class),
+        ));
+        $count = \count($this->rows(Author::class));
+
+        $this->connection()->transaction(static function (): void {
+            foreach (['John', 'Chuck'] as $name) {
+                $author = new Author();
+                $author->fullname = $name;
+                $author->email = mb_strtolower($name).'@example.com';
+                $author->save();
+            }
+        });
+
+        $this->assertCount($count + 1, $this->rows(Author::class));
+        $this->assertTrue($this->verify(Author::class)->isValid());
     }
 
     public function testModelsSharingAnAuditTableMustAgree(): void
@@ -499,8 +569,9 @@ final class IntegrityManagerTest extends TestCase
      * transaction: its entries are refused, in a transaction of the model connection and in auto-commit mode.
      */
     #[DataProvider('provideEntriesStoredOnAnotherConnectionAreRefusedCases')]
-    public function testEntriesStoredOnAnotherConnectionAreRefused(bool $inTransaction): void
+    public function testEntriesStoredOnAnotherConnectionAreRefused(bool $inTransaction, int|string $batchSize, string $exception): void
     {
+        $this->rebuild(['batch_size' => $batchSize]);
         $other = new Manager();
         $other->addConnection($this->buildConnectionConfig());
         $this->provider->registerStorageService(new StorageService('other', $other->getConnection()));
@@ -509,7 +580,8 @@ final class IntegrityManagerTest extends TestCase
         );
         new SchemaManager($this->provider)->updateAuditSchema();
 
-        $this->expectException(ProviderException::class);
+        // buffered: reported as it is when the transaction is committed; written alone: by the auditor
+        $this->expectException($exception);
         $this->expectExceptionMessage('store the audit table on the connection of the model it audits');
 
         $tag = new Tag();
@@ -522,13 +594,17 @@ final class IntegrityManagerTest extends TestCase
     }
 
     /**
-     * @return iterable<string, array{bool}>
+     * @return iterable<string, array{bool, int|string, class-string<\Throwable>}>
      */
     public static function provideEntriesStoredOnAnotherConnectionAreRefusedCases(): iterable
     {
-        yield 'transaction' => [true];
+        yield 'transaction' => [true, 'auto', \LogicException::class];
 
-        yield 'auto-commit' => [false];
+        yield 'auto-commit' => [false, 'auto', \LogicException::class];
+
+        yield 'transaction, one INSERT per entry' => [true, 0, ProviderException::class];
+
+        yield 'auto-commit, one INSERT per entry' => [false, 0, ProviderException::class];
     }
 
     private static function keyPair(): KeyPair
@@ -740,7 +816,7 @@ final class IntegrityManagerTest extends TestCase
     private function connection(): Connection
     {
         $connection = Manager::connection();
-        \assert($connection instanceof Connection);
+        $this->assertInstanceOf(Connection::class, $connection);
 
         return $connection;
     }

@@ -6,12 +6,16 @@ namespace DH\Auditor\Provider\Eloquent\Tests\Auditing\Integrity;
 
 use DH\Auditor\Integrity\EntryHasher;
 use DH\Auditor\Provider\Eloquent\Auditing\Integrity\ChainHeads;
+use DH\Auditor\Provider\Eloquent\Auditing\Integrity\KnownHeads;
 use DH\Auditor\Provider\Eloquent\Configuration;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Author;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Post;
 use DH\Auditor\Provider\Eloquent\Tests\Traits\Schema\SchemaSetupTrait;
 use Illuminate\Database\Capsule\Manager;
 use Illuminate\Database\Connection;
+use Illuminate\Database\PostgresConnection;
+use Illuminate\Database\SQLiteConnection;
+use Illuminate\Database\SqlServerConnection;
 use PHPUnit\Framework\Attributes\Small;
 use PHPUnit\Framework\TestCase;
 
@@ -81,6 +85,127 @@ final class ChainHeadsTest extends TestCase
         $this->connection()->transaction(fn () => $this->heads()->lock($this->connection(), ['authors_audit']));
     }
 
+    public function testTheNextHashMovesNoHead(): void
+    {
+        $row = ['schema_version' => 2, 'type' => 'insert', 'object_id' => '1', 'diffs' => '{}', 'created_at' => '2026-12-17 10:00:00.000000'];
+
+        $this->connection()->transaction(function () use ($row): void {
+            $heads = $this->heads();
+            [$hash, $previous] = $heads->next($this->connection(), 'authors_audit', $row);
+            $this->assertSame([EntryHasher::hash($row, EntryHasher::GENESIS), EntryHasher::GENESIS], [$hash, $previous]);
+            $this->assertFalse($heads->hasMoved());
+            $this->assertSame([$hash, $previous], $heads->next($this->connection(), 'authors_audit', $row), 'The head is where it was.');
+
+            $heads->move($this->connection(), 'authors_audit', $hash);
+            $this->assertTrue($heads->hasMoved());
+            $this->assertSame($hash, $heads->next($this->connection(), 'authors_audit', $row)[1]);
+        });
+    }
+
+    public function testOnlyALockedHeadMoves(): void
+    {
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('The chain head of "authors_audit" is not locked.');
+
+        $this->heads()->move($this->connection(), 'authors_audit', EntryHasher::GENESIS);
+    }
+
+    public function testOnlyTheHeadsThatMovedAreSaved(): void
+    {
+        $row = ['schema_version' => 2, 'type' => 'insert', 'object_id' => '1', 'diffs' => '{}', 'created_at' => '2026-12-17 10:00:00.000000'];
+
+        $this->connection()->transaction(function () use ($row): void {
+            $heads = $this->heads();
+            $heads->lock($this->connection(), ['authors_audit', 'posts_audit']);
+            $this->connection()->table($this->chainTable())->update(['updated_at' => '2000-01-01 00:00:00']);
+
+            $heads->link($this->connection(), 'authors_audit', $row);
+            $heads->save();
+            $this->assertSame(['authors_audit' => false, 'posts_audit' => true], $this->untouchedHeads());
+
+            // saved heads are not written again
+            $this->connection()->table($this->chainTable())->update(['updated_at' => '2000-01-01 00:00:00']);
+            $heads->save();
+            $this->assertSame(['authors_audit' => true, 'posts_audit' => true], $this->untouchedHeads());
+        });
+    }
+
+    public function testTheDatabaseSortsTheHeadsInTheOrderTheyAreLocked(): void
+    {
+        $connection = $this->connection();
+        if ($connection instanceof PostgresConnection) {
+            $this->markTestSkipped('PostgreSQL locks no row on a conflict: the order of the upserts does not matter.');
+        }
+
+        // "_" sorts before the digits in most collations, after them in bytes
+        $tables = ['a_audit', 'a1_audit', 'A2_audit', 'ab_audit'];
+        $connection->transaction(fn () => $this->heads()->lock($connection, $tables));
+
+        $sorted = $tables;
+        usort($sorted, strcmp(...));
+        $this->assertSame($sorted, array_column($this->storedHeads(), 0));
+        if ($connection instanceof SQLiteConnection) {
+            // the heads were created (upserted) in that order too
+            $this->assertSame($sorted, $connection->table($this->chainTable())->orderBy('rowid')->pluck('audit_table')->all());
+        }
+    }
+
+    public function testAnUnsupportedDatabaseIsRefused(): void
+    {
+        $pdo = $this->createStub(\PDO::class);
+        $pdo->method('inTransaction')->willReturn(true);
+        $connection = $this->createStub(SqlServerConnection::class);
+        $connection->method('getPdo')->willReturn($pdo);
+        $connection->method('getDriverName')->willReturn('sqlsrv');
+
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('needs MySQL, MariaDB, PostgreSQL or SQLite: the "sqlsrv" driver is not supported');
+
+        $this->heads()->lock($connection, ['authors_audit']);
+    }
+
+    public function testAHeadThatCannotBeCreatedIsReported(): void
+    {
+        $connection = $this->connection();
+        if (!$connection instanceof SQLiteConnection) {
+            $this->markTestSkipped('The insert of the head is ignored by an SQLite trigger.');
+        }
+
+        $connection->statement(\sprintf('CREATE TRIGGER ignore_heads BEFORE INSERT ON %s BEGIN SELECT RAISE(IGNORE); END', $this->chainTable()));
+
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('The chain head of "authors_audit" could not be created.');
+
+        $connection->transaction(fn () => $this->heads()->lock($connection, ['authors_audit']));
+    }
+
+    public function testAHeadDeletedSinceItWasFoundIsCreatedAgain(): void
+    {
+        $known = new KnownHeads();
+        $this->connection()->transaction(fn () => new ChainHeads($this->chainTable(), $known)->lock($this->connection(), ['authors_audit']));
+        $this->connection()->table($this->chainTable())->delete();
+
+        $this->connection()->transaction(fn () => new ChainHeads($this->chainTable(), $known)->lock($this->connection(), ['authors_audit']));
+        $this->assertSame([['authors_audit', EntryHasher::GENESIS]], $this->storedHeads());
+        $this->assertTrue($known->has($this->connection()->getPdo(), 'authors_audit'), 'The head created again is known.');
+    }
+
+    /**
+     * Whether each head still has the updated_at written by the test.
+     *
+     * @return array<string, bool>
+     */
+    private function untouchedHeads(): array
+    {
+        $heads = [];
+        foreach ($this->connection()->table($this->chainTable())->orderBy('audit_table')->get(['audit_table', 'updated_at']) as $row) {
+            $row = (array) $row;
+            $heads[(string) $row['audit_table']] = str_starts_with((string) $row['updated_at'], '2000-01-01');
+        }
+
+        return $heads;
+    }
+
     private function createAndInitEloquentProvider(): void
     {
         $this->provider = $this->createEloquentProvider($this->createProviderConfiguration(['integrity' => true]));
@@ -135,7 +260,7 @@ final class ChainHeadsTest extends TestCase
     private function connection(): Connection
     {
         $connection = Manager::connection();
-        \assert($connection instanceof Connection);
+        $this->assertInstanceOf(Connection::class, $connection);
 
         return $connection;
     }

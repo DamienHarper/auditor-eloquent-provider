@@ -107,10 +107,11 @@ final readonly class Snapshotter
      */
     private function write(array $models, string $transactionId, bool $force, int $batchSize): int
     {
+        // a chained audit table: its head is locked at the first entry, saved once the batch is linked (created first:
+        // it reads the configuration, which may throw)
+        $chainHeads = $this->provider->createChainHeads();
         $buffer = new AuditInsertBuffer($batchSize, $this->provider->prepareRowInsert(...));
         $previous = $this->provider->useInsertBuffer($buffer);
-        // a chained audit table: its head is locked at the first entry, saved once the batch is linked
-        $chainHeads = $this->provider->createChainHeads();
         $previousChainHeads = $this->provider->useChainHeads($chainHeads);
 
         try {

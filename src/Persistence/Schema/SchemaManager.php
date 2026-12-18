@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace DH\Auditor\Provider\Eloquent\Persistence\Schema;
 
+use DH\Auditor\Exception\InvalidArgumentException;
+use DH\Auditor\Provider\Eloquent\Auditing\Integrity\ChainHeads;
 use DH\Auditor\Provider\Eloquent\Configuration;
 use DH\Auditor\Provider\Eloquent\EloquentProvider;
 use DH\Auditor\Provider\Eloquent\Service\StorageService;
@@ -39,7 +41,8 @@ final readonly class SchemaManager
 
     /**
      * Columns added to a chained audit table (integrity): the hash of the entry and the one of the entry before it.
-     * Null in the entries written before the table was chained; never dropped once added.
+     * Null in the entries written before the table was chained; never dropped once added: a chained table stays
+     * chained (see updateAuditTable()).
      */
     private const array INTEGRITY_COLUMNS = [
         'hash' => ['type' => 'char', 'length' => 64, 'nullable' => true],
@@ -109,7 +112,12 @@ final readonly class SchemaManager
 
         /** @var Configuration $configuration */
         $configuration = $this->provider->getConfiguration();
-        $columns = $configuration->isChainedAuditTable($auditTableName) ? self::COLUMNS + self::INTEGRITY_COLUMNS : self::COLUMNS;
+        $chained = $configuration->isChainedAuditTable($auditTableName);
+        if ($chained) {
+            ChainHeads::assertSupportedConnection($storageService->getConnection());
+        }
+
+        $columns = $chained ? self::COLUMNS + self::INTEGRITY_COLUMNS : self::COLUMNS;
 
         $schema->create($auditTableName, function (Blueprint $table) use ($auditTableName, $columns): void {
             foreach ($columns as $column => $definition) {
@@ -140,16 +148,34 @@ final readonly class SchemaManager
      * legacy table also gets created_at to the microsecond and the 11 characters of type. The legacy columns
      * (transaction_hash, blame_user, blame_user_fqdn, blame_user_firewall, ip) are kept: Entry::fromArray() reads
      * them for those entries.
+     *
+     * A chained table stays chained: with its "integrity" option off, its new entries would be written without hash
+     * and reported as unchained, so the update is refused.
+     *
+     * @throws InvalidArgumentException when the "integrity" option of a chained table is off
      */
     public function updateAuditTable(string $auditTableName, StorageService $storageService): void
     {
         $connection = $storageService->getConnection();
-        $schema = $connection->getSchemaBuilder();
-        $existing = array_flip($schema->getColumnListing($auditTableName));
 
         /** @var Configuration $configuration */
         $configuration = $this->provider->getConfiguration();
-        $columns = $configuration->isChainedAuditTable($auditTableName) ? self::COLUMNS + self::INTEGRITY_COLUMNS : self::COLUMNS;
+        $chained = $configuration->isChainedAuditTable($auditTableName);
+        if ($chained) {
+            ChainHeads::assertSupportedConnection($connection);
+        }
+
+        $schema = $connection->getSchemaBuilder();
+        $existing = array_flip($schema->getColumnListing($auditTableName));
+        if (!$chained && [] !== array_intersect_key(self::INTEGRITY_COLUMNS, $existing)) {
+            throw new InvalidArgumentException(\sprintf(
+                'The audit table "%s" is chained, but its "integrity" option is off: its new entries would be written without hash, and reported as unchained. Turn the option on again, or stop chaining the table: drop its "hash" and "previous_hash" columns and its row of "%s" (seal it and keep a copy of its checkpoints first).',
+                $auditTableName,
+                $configuration->getChainTableName(),
+            ));
+        }
+
+        $columns = $chained ? self::COLUMNS + self::INTEGRITY_COLUMNS : self::COLUMNS;
         $missing = array_diff_key($columns, $existing, ['id' => true]);
         if ([] === $missing) {
             $this->syncCompression($auditTableName, $connection);
@@ -223,11 +249,20 @@ final readonly class SchemaManager
     {
         /** @var Configuration $configuration */
         $configuration = $this->provider->getConfiguration();
-        $schema = $storageService->getConnection()->getSchemaBuilder();
+        $connection = $storageService->getConnection();
+        ChainHeads::assertSupportedConnection($connection);
+        $schema = $connection->getSchemaBuilder();
 
         if (!$schema->hasTable($configuration->getChainTableName())) {
-            $schema->create($configuration->getChainTableName(), static function (Blueprint $table): void {
-                $table->string('audit_table', 191)->primary();
+            // in the byte order of the names on MySQL and MariaDB too, the order ChainHeads locks the heads in
+            $collation = $connection instanceof MySqlConnection ? self::charset($connection).'_bin' : null;
+            $schema->create($configuration->getChainTableName(), static function (Blueprint $table) use ($collation): void {
+                $column = $table->string('audit_table', 191);
+                if (null !== $collation) {
+                    $column->collation($collation);
+                }
+
+                $column->primary();
                 $table->char('hash', 64);
                 $table->dateTime('updated_at');
             });
@@ -267,6 +302,16 @@ final readonly class SchemaManager
                     ? new $entity()->getTable()
                     : mb_strtolower(class_basename($entity)).'s'
             );
+    }
+
+    /**
+     * Character set of the tables a MySQL or MariaDB connection creates.
+     */
+    private static function charset(MySqlConnection $connection): string
+    {
+        $charset = $connection->getConfig('charset');
+
+        return \is_string($charset) && '' !== $charset ? $charset : 'utf8mb4';
     }
 
     private function isStoredOn(string $entity, StorageService $storageService): bool
