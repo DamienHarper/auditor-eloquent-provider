@@ -410,6 +410,19 @@ final class IntegrityManagerTest extends TestCase
         new IntegrityManager($this->provider)->seal($this->auditTable(Author::class));
     }
 
+    public function testTheSigningKeyIsCheckedBeforeAnyTableIsSealed(): void
+    {
+        new IntegrityManager($this->provider)->assertCanSeal();
+
+        $this->options = ['integrity' => true, 'integrity_signing_key' => null];
+        $this->rebuild();
+
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('integrity_signing_key');
+
+        new IntegrityManager($this->provider)->assertCanSeal();
+    }
+
     public function testVerifyingFromTheLastSealReadsOnlyTheEntriesAfterIt(): void
     {
         $manager = new IntegrityManager($this->provider);
