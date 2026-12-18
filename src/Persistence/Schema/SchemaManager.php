@@ -283,6 +283,9 @@ final readonly class SchemaManager
                 $table->string('algorithm', 32)->nullable();
                 // TEXT: a post-quantum signature takes kilobytes (ML-DSA-65: 3,309 bytes)
                 $table->text('signature')->nullable();
+                // proofs of existence given by authorities outside the application (JSON list), added after the
+                // checkpoint is stored: not covered by its signature
+                $table->text('timestamps')->nullable();
                 $table->dateTime('created_at');
 
                 $table->index(['audit_table', 'id'], 'audit_table_'.md5($checkpointTable).'_idx');

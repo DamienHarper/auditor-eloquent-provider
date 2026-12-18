@@ -9,11 +9,13 @@ use DH\Auditor\Event\LifecycleEvent;
 use DH\Auditor\Exception\CheckpointDispatchException;
 use DH\Auditor\Exception\InvalidArgumentException;
 use DH\Auditor\Exception\ProviderException;
+use DH\Auditor\Integrity\Anchor\NdjsonCheckpointLog;
 use DH\Auditor\Integrity\Checkpoint;
 use DH\Auditor\Integrity\CheckpointKind;
 use DH\Auditor\Integrity\EntryHasher;
 use DH\Auditor\Integrity\IntegrityReport;
 use DH\Auditor\Integrity\KeyPair;
+use DH\Auditor\Integrity\Timestamp\Timestamp;
 use DH\Auditor\Integrity\Violation;
 use DH\Auditor\Integrity\ViolationKind;
 use DH\Auditor\Model\RetentionPolicy;
@@ -24,6 +26,7 @@ use DH\Auditor\Provider\Eloquent\Persistence\Integrity\IntegrityManager;
 use DH\Auditor\Provider\Eloquent\Persistence\Retention\RetentionPruner;
 use DH\Auditor\Provider\Eloquent\Persistence\Schema\SchemaManager;
 use DH\Auditor\Provider\Eloquent\Service\StorageService;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Integrity\FakeTimestampAuthority;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Author;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\ChainedTag;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Comment;
@@ -484,6 +487,235 @@ final class IntegrityManagerTest extends TestCase
         $this->assertSame(['ml-dsa-65', $signature], [$stored[0]->algorithm, $stored[0]->signature]);
         $findings = array_map(static fn (Violation $violation): ViolationKind => $violation->kind, $this->verify(Author::class)->getViolations());
         $this->assertSame([ViolationKind::UnsupportedAlgorithm], $findings);
+    }
+
+    public function testCheckpointsAreTimestampedOncePerAuthority(): void
+    {
+        $first = new FakeTimestampAuthority('first');
+        $second = new FakeTimestampAuthority('second');
+        $this->rebuild(['integrity_timestamp_authorities' => [$first, $second]]);
+        $manager = new IntegrityManager($this->provider);
+        $table = $this->auditTable(Author::class);
+        $seal = $manager->seal($table);
+        $this->assertInstanceOf(Checkpoint::class, $seal);
+
+        [$timestamped, $failures] = $manager->timestamp($table);
+
+        $this->assertSame([], $failures);
+        $this->assertCount(2, $timestamped);
+        $this->assertSame([$seal->hash()], $first->hashes);
+        $this->assertSame([$seal->hash()], $second->hashes);
+        $stored = $manager->getCheckpoints($table)[0];
+        $this->assertSame(['first', 'second'], array_map(static fn (Timestamp $timestamp): string => $timestamp->authority, $stored->timestamps));
+        $this->assertSame($seal->payload(), $stored->payload(), 'the signed payload is unchanged');
+        $this->assertSame([[], []], $manager->timestamp($table));
+
+        $report = $this->verify(Author::class);
+        $this->assertTrue($report->isValid());
+        $this->assertContains(ViolationKind::UnverifiedTimestamps, array_map(static fn (Violation $notice): ViolationKind => $notice->kind, $report->getNotices()));
+    }
+
+    public function testAnAuthorityThatFailsDoesNotStopTheOthers(): void
+    {
+        $down = new FakeTimestampAuthority('down', fails: true);
+        $this->rebuild(['integrity_timestamp_authorities' => [$down, new FakeTimestampAuthority('up')]]);
+        $manager = new IntegrityManager($this->provider);
+        $table = $this->auditTable(Author::class);
+        $manager->seal($table);
+
+        [$timestamped, $failures] = $manager->timestamp($table);
+        $this->assertCount(1, $timestamped);
+        $this->assertCount(1, $failures);
+        $this->assertStringContainsString('down cannot be reached', $failures[0]->getMessage());
+
+        $down->fails = false;
+        [$timestamped, $failures] = $manager->timestamp($table);
+        $this->assertCount(1, $timestamped);
+        $this->assertSame([], $failures);
+        $this->assertSame(['up', 'down'], array_map(static fn (Timestamp $timestamp): string => $timestamp->authority, $manager->getCheckpoints($table)[0]->timestamps));
+    }
+
+    public function testATimestampAddedMeanwhileIsKept(): void
+    {
+        $authority = new FakeTimestampAuthority('mine');
+        $this->rebuild(['integrity_timestamp_authorities' => [$authority]]);
+        $manager = new IntegrityManager($this->provider);
+        $table = $this->auditTable(Author::class);
+        $seal = $manager->seal($table);
+        $this->assertInstanceOf(Checkpoint::class, $seal);
+
+        $other = $seal->withTimestamp(new Timestamp('fake', 'theirs', 'dG9rZW4='));
+        $this->connection()->table($this->configuration()->getCheckpointTableName())->where('id', '=', $seal->id)->update(['timestamps' => $other->timestampsColumn()]);
+        new \ReflectionMethod(IntegrityManager::class, 'addTimestamp')->invoke($manager, $this->connection(), $seal, $authority);
+
+        $this->assertSame(['theirs', 'mine'], array_map(static fn (Timestamp $timestamp): string => $timestamp->authority, $manager->getCheckpoints($table)[0]->timestamps));
+    }
+
+    public function testTheAnchoredCopyFindsDeletedCheckpoints(): void
+    {
+        $path = sys_get_temp_dir().'/dh_auditor_anchor_'.bin2hex(random_bytes(4)).'.ndjson';
+        $log = new NdjsonCheckpointLog($path);
+        $this->provider->getAuditor()->getEventDispatcher()->addListener(CheckpointCreatedEvent::class, static function (CheckpointCreatedEvent $event) use ($log): void {
+            $log->publish($event->checkpoint);
+        });
+
+        try {
+            $manager = new IntegrityManager($this->provider);
+            $table = $this->auditTable(Author::class);
+            $manager->seal($table);
+            $this->dispatchEntry(Author::class, '1', 'PT1S');
+            $last = $manager->seal($table);
+            $this->assertInstanceOf(Checkpoint::class, $last);
+
+            $report = $manager->verify($table, anchored: $log->read());
+            $this->assertTrue($report->isValid());
+            $this->assertSame(2, $report->anchoredCheckpoints);
+
+            $this->connection()->table($this->configuration()->getCheckpointTableName())->where('id', '=', $last->id)->delete();
+            $this->assertTrue($manager->verify($table)->isValid());
+            $this->assertSame([[ViolationKind::AnchorMismatch, null]], array_map(static fn (Violation $violation): array => [$violation->kind, $violation->entryId], $manager->verify($table, anchored: $log->read())->getViolations()));
+        } finally {
+            @unlink($path);
+        }
+    }
+
+    public function testAdoptionChainsTheOldEntriesBeforeTheChain(): void
+    {
+        $this->rebuild(seed: false);
+        foreach (['PT3M', 'PT2M', 'PT1M'] as $age) {
+            $this->insertUnchainedEntry(Author::class, $age);
+        }
+
+        $this->writeBlog();
+        $manager = new IntegrityManager($this->provider);
+        $table = $this->auditTable(Author::class);
+        $chained = $this->verify(Author::class)->entries;
+        $this->assertSame(3, $this->verify(Author::class)->entriesBeforeActivation);
+
+        $this->assertSame([3, $chained], $manager->adopt($table, 2, dryRun: true));
+        $this->assertSame(3, $this->verify(Author::class)->entriesBeforeActivation, 'a dry run changes nothing');
+        $this->assertSame([3, $chained], $manager->adopt($table, 2));
+
+        $report = $this->verify(Author::class);
+        $this->assertTrue($report->isValid(), (string) json_encode($report->toArray()));
+        $this->assertSame([], $report->getNotices());
+        $this->assertSame(3 + $chained, $report->entries);
+        $this->assertSame($this->head(Author::class), $report->lastHash);
+
+        $previous = EntryHasher::GENESIS;
+        foreach ($this->rows(Author::class) as $row) {
+            $this->assertSame($previous, $row['previous_hash']);
+            $previous = $row['hash'];
+        }
+
+        $this->assertSame([0, 0], $manager->adopt($table));
+        $this->dispatchEntry(Author::class, '1', 'PT1S');
+        $this->assertTrue($this->verify(Author::class)->isValid());
+    }
+
+    public function testAdoptionOfOldEntriesAlone(): void
+    {
+        $this->rebuild(seed: false);
+        $this->insertUnchainedEntry(Author::class, 'PT2M');
+        $this->insertUnchainedEntry(Author::class, 'PT1M');
+
+        $this->assertSame([2, 0], new IntegrityManager($this->provider)->adopt($this->auditTable(Author::class)));
+
+        $rows = $this->rows(Author::class);
+        $this->assertSame($rows[1]['hash'], $this->head(Author::class));
+        $this->writeBlog();
+        $report = $this->verify(Author::class);
+        $this->assertTrue($report->isValid());
+        $this->assertSame(0, $report->entriesBeforeActivation);
+    }
+
+    #[DataProvider('provideAnInterruptedAdoptionGoesOnCases')]
+    public function testAnInterruptedAdoptionGoesOn(int $chainedBefore): void
+    {
+        $this->rebuild(seed: false);
+        foreach (['PT3M', 'PT2M', 'PT1M'] as $age) {
+            $this->insertUnchainedEntry(Author::class, $age);
+        }
+
+        $this->writeBlog();
+        $chained = $this->verify(Author::class)->entries;
+        $previous = EntryHasher::GENESIS;
+        foreach (\array_slice($this->rows(Author::class), 0, $chainedBefore) as $row) {
+            $hash = EntryHasher::hash($row, $previous);
+            $this->connection()->table($this->auditTable(Author::class))->where('id', '=', $row['id'])->update(['hash' => $hash, 'previous_hash' => $previous]);
+            $previous = $hash;
+        }
+
+        $this->assertSame([3 - $chainedBefore, $chained], new IntegrityManager($this->provider)->adopt($this->auditTable(Author::class)));
+        $report = $this->verify(Author::class);
+        $this->assertTrue($report->isValid(), (string) json_encode($report->toArray()));
+        $this->assertSame(3 + $chained, $report->entries);
+    }
+
+    /**
+     * @return iterable<string, array{int}>
+     */
+    public static function provideAnInterruptedAdoptionGoesOnCases(): iterable
+    {
+        yield 'during the old entries' => [1];
+
+        yield 'before linking the chain again' => [3];
+    }
+
+    public function testAdoptionIsRefusedOnceATableHasACheckpoint(): void
+    {
+        $manager = new IntegrityManager($this->provider);
+        $manager->seal($this->auditTable(Author::class));
+
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('has checkpoints');
+
+        $manager->adopt($this->auditTable(Author::class));
+    }
+
+    public function testAdoptionRefusesABrokenChain(): void
+    {
+        $this->rebuild(seed: false);
+        $this->insertUnchainedEntry(Author::class);
+        $this->writeBlog();
+        $rows = $this->rows(Author::class);
+        $this->connection()->table($this->auditTable(Author::class))->where('id', '=', $rows[2]['id'])->update(['blame_id' => '666']);
+
+        try {
+            new IntegrityManager($this->provider)->adopt($this->auditTable(Author::class));
+            $this->fail('A broken chain must be refused.');
+        } catch (\LogicException $logicException) {
+            $this->assertStringContainsString('is broken at entry #'.$rows[2]['id'], $logicException->getMessage());
+        }
+
+        $this->assertNull($this->rows(Author::class)[0]['hash'], 'nothing is written');
+    }
+
+    public function testAdoptionRefusesEntriesUnchainedAfterTheChainStarted(): void
+    {
+        $this->insertUnchainedEntry(Author::class);
+
+        try {
+            new IntegrityManager($this->provider)->adopt($this->auditTable(Author::class));
+            $this->fail('An entry written around the chain must be refused.');
+        } catch (\LogicException $logicException) {
+            $this->assertStringContainsString('are not chained', $logicException->getMessage());
+        }
+
+        $rows = $this->rows(Author::class);
+        $this->assertNull($rows[array_key_last($rows)]['hash'], 'nothing is written');
+
+        $this->dispatchEntry(Author::class, '1', 'PT1S');
+        $this->expectException(\LogicException::class);
+
+        new IntegrityManager($this->provider)->adopt($this->auditTable(Author::class));
+    }
+
+    public function testAdoptionRefusesAnInvalidBatchSize(): void
+    {
+        $this->expectException(\LogicException::class);
+
+        new IntegrityManager($this->provider)->adopt($this->auditTable(Author::class), 0);
     }
 
     public function testAForgedCheckpointIsFound(): void

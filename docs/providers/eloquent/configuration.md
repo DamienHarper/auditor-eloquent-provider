@@ -60,6 +60,9 @@ $configuration = new Configuration([
 | `integrity` | `bool` | `false` | Chains the audit entries of every model, unless its own `integrity` option says otherwise, so that a modified, deleted or inserted entry is detected (see [Integrity](integrity.md)) |
 | `integrity_signing_key` | `null\|string` | `null` | Base64 encoded Ed25519 secret key signing the integrity checkpoints (see [Integrity](integrity.md#-signed-checkpoints)) |
 | `integrity_verify_keys` | `string[]` | `[]` | Base64 encoded Ed25519 public keys accepted when verifying the checkpoints, besides the one of the signing key (see [Integrity](integrity.md#-signed-checkpoints)) |
+| `integrity_timestamp_authorities` | `DH\Auditor\Integrity\Timestamp\TimestampAuthorityInterface[]` | `[]` | Authorities (`TimestampAuthorityInterface`, such as `Rfc3161TimestampAuthority`) that timestamp each checkpoint, through `IntegrityManager::timestamp()` (see [Integrity](integrity.md#-timestamps)) |
+| `integrity_timestamp_trusted_certificates` | `string[]` | `[]` | PEM files of the root certificates of the timestamp authorities, to verify the timestamps (see [Integrity](integrity.md#-timestamps)) |
+| `integrity_timestamp_untrusted_certificates` | `string[]` | `[]` | PEM files of intermediate certificates the timestamps do not include (see [Integrity](integrity.md#-timestamps)) |
 <!-- /reference -->
 
 Where to keep the mask secret and what changing it does: [The mask secret](https://damienharper.github.io/auditor-docs/auditor/concepts/masking#-the-mask-secret).

@@ -6,6 +6,8 @@ namespace DH\Auditor\Provider\Eloquent;
 
 use DH\Auditor\Exception\InvalidArgumentException;
 use DH\Auditor\Integrity\CheckpointSigner;
+use DH\Auditor\Integrity\Timestamp\TimestampAuthorityInterface;
+use DH\Auditor\Integrity\Timestamp\TimestampVerifier;
 use DH\Auditor\Masking\MaskStrategy;
 use DH\Auditor\Provider\ConfigurationInterface;
 use DH\Auditor\Provider\Eloquent\Auditing\Attribute\AttributeLoader;
@@ -99,6 +101,21 @@ final class Configuration implements ConfigurationInterface
     private ?CheckpointSigner $checkpointSigner = null;
 
     /**
+     * @var list<TimestampAuthorityInterface>
+     */
+    private readonly array $timestampAuthorities;
+
+    /**
+     * @var list<string>
+     */
+    private readonly array $timestampTrustedCertificates;
+
+    /**
+     * @var list<string>
+     */
+    private readonly array $timestampUntrustedCertificates;
+
+    /**
      * Whether each audit table is chained, by lowercased table name (see getChainedAuditTables()).
      *
      * @var null|array<string, bool>
@@ -135,6 +152,9 @@ final class Configuration implements ConfigurationInterface
         $this->batchSize = \is_int($config['batch_size']) ? $config['batch_size'] : self::AUTO_BATCH_SIZE;
         $this->compression = $config['compression'];
         $this->integrity = $config['integrity'];
+        $this->timestampAuthorities = array_values($config['integrity_timestamp_authorities']);
+        $this->timestampTrustedCertificates = array_values($config['integrity_timestamp_trusted_certificates']);
+        $this->timestampUntrustedCertificates = array_values($config['integrity_timestamp_untrusted_certificates']);
 
         /** @var list<string> $verifyKeys */
         $verifyKeys = array_values($config['integrity_verify_keys']);
@@ -663,6 +683,24 @@ final class Configuration implements ConfigurationInterface
     }
 
     /**
+     * The authorities that timestamp the checkpoints (see docs/providers/eloquent/integrity.md).
+     *
+     * @return list<TimestampAuthorityInterface>
+     */
+    public function getTimestampAuthorities(): array
+    {
+        return $this->timestampAuthorities;
+    }
+
+    /**
+     * Verifies the timestamps of the checkpoints against the trusted certificates; null without ext-openssl.
+     */
+    public function getTimestampVerifier(): ?TimestampVerifier
+    {
+        return \extension_loaded('openssl') ? new TimestampVerifier($this->timestampTrustedCertificates, $this->timestampUntrustedCertificates) : null;
+    }
+
+    /**
      * Name of the table that holds the head of the chain of each chained audit table (one per storage).
      */
     public function getChainTableName(): string
@@ -787,6 +825,9 @@ final class Configuration implements ConfigurationInterface
                 'integrity' => false,
                 'integrity_signing_key' => null,
                 'integrity_verify_keys' => [],
+                'integrity_timestamp_authorities' => [],
+                'integrity_timestamp_trusted_certificates' => [],
+                'integrity_timestamp_untrusted_certificates' => [],
             ])
             ->setAllowedTypes('table_prefix', 'string')
             ->setAllowedTypes('table_suffix', 'string')
@@ -807,6 +848,9 @@ final class Configuration implements ConfigurationInterface
             ->setAllowedTypes('integrity', 'bool')
             ->setAllowedTypes('integrity_signing_key', ['null', 'string'])
             ->setAllowedTypes('integrity_verify_keys', 'string[]')
+            ->setAllowedTypes('integrity_timestamp_authorities', TimestampAuthorityInterface::class.'[]')
+            ->setAllowedTypes('integrity_timestamp_trusted_certificates', 'string[]')
+            ->setAllowedTypes('integrity_timestamp_untrusted_certificates', 'string[]')
             // descriptions of the generated options table of docs/providers/eloquent/configuration.md
             ->setInfo('table_prefix', 'Prefix of the audit table names')
             ->setInfo('table_suffix', 'Suffix of the audit table names')
@@ -826,6 +870,9 @@ final class Configuration implements ConfigurationInterface
             ->setInfo('integrity', 'Chains the audit entries of every model, unless its own `integrity` option says otherwise, so that a modified, deleted or inserted entry is detected (see [Integrity](integrity.md))')
             ->setInfo('integrity_signing_key', 'Base64 encoded Ed25519 secret key signing the integrity checkpoints (see [Integrity](integrity.md#-signed-checkpoints))')
             ->setInfo('integrity_verify_keys', 'Base64 encoded Ed25519 public keys accepted when verifying the checkpoints, besides the one of the signing key (see [Integrity](integrity.md#-signed-checkpoints))')
+            ->setInfo('integrity_timestamp_authorities', 'Authorities (`TimestampAuthorityInterface`, such as `Rfc3161TimestampAuthority`) that timestamp each checkpoint, through `IntegrityManager::timestamp()` (see [Integrity](integrity.md#-timestamps))')
+            ->setInfo('integrity_timestamp_trusted_certificates', 'PEM files of the root certificates of the timestamp authorities, to verify the timestamps (see [Integrity](integrity.md#-timestamps))')
+            ->setInfo('integrity_timestamp_untrusted_certificates', 'PEM files of intermediate certificates the timestamps do not include (see [Integrity](integrity.md#-timestamps))')
         ;
     }
 
