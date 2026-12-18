@@ -5,9 +5,11 @@ declare(strict_types=1);
 namespace DH\Auditor\Provider\Eloquent\Auditing\Snapshot;
 
 use DH\Auditor\Exception\InvalidArgumentException;
+use DH\Auditor\Provider\Eloquent\Auditing\Integrity\ChainHeads;
 use DH\Auditor\Provider\Eloquent\Auditing\Transaction\TransactionProcessor;
 use DH\Auditor\Provider\Eloquent\EloquentProvider;
 use DH\Auditor\Provider\Eloquent\Persistence\AuditInsertBuffer;
+use Illuminate\Database\Connection;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Symfony\Component\Uid\Ulid;
@@ -87,7 +89,7 @@ final readonly class Snapshotter
             $transactionId = (string) new Ulid();
             $batchSnapshotted = $dryRun
                 ? $this->processor->snapshot($models, $transactionId, $force, true)
-                : $storage->transaction(fn (): int => $this->write($models, $transactionId, $force, $batchSize));
+                : $storage->transaction(fn (): int => $this->write($entity, $storage, $models, $transactionId, $force, $batchSize));
 
             $read += $batchRead;
             $snapshotted += $batchSnapshotted;
@@ -105,9 +107,10 @@ final readonly class Snapshotter
      * @param list<Model>  $models
      * @param positive-int $batchSize
      */
-    private function write(array $models, string $transactionId, bool $force, int $batchSize): int
+    private function write(string $entity, Connection $storage, array $models, string $transactionId, bool $force, int $batchSize): int
     {
-        // a chained audit table: its head is locked at the first entry, saved once the batch is linked (created first:
+        // a chained audit table: its head is locked before the batch is read (on SQLite, a transaction that reads
+        // before it writes fails when another one writes meanwhile), saved once the batch is linked (created first:
         // it reads the configuration, which may throw)
         $chainHeads = $this->provider->createChainHeads();
         $buffer = new AuditInsertBuffer($batchSize, $this->provider->prepareRowInsert(...));
@@ -115,6 +118,12 @@ final readonly class Snapshotter
         $previousChainHeads = $this->provider->useChainHeads($chainHeads);
 
         try {
+            $auditTable = $chainHeads instanceof ChainHeads ? $this->provider->chainedAuditTable($entity, $storage) : null;
+            if (null !== $auditTable) {
+                \assert($chainHeads instanceof ChainHeads);
+                $chainHeads->lock($storage, [$auditTable]);
+            }
+
             $count = $this->processor->snapshot($models, $transactionId, $force);
             $chainHeads?->save();
         } finally {

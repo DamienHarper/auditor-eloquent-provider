@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace DH\Auditor\Provider\Eloquent\Tests\Persistence;
 
+use DH\Auditor\Provider\Eloquent\Auditing\Snapshot\Snapshotter;
 use DH\Auditor\Provider\Eloquent\Configuration;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Comment;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Post;
@@ -270,7 +271,8 @@ final class StatementCountTest extends TestCase
 
     /**
      * A chained audit table (integrity) adds the lock of its head and its update to each database transaction; its
-     * head is created once, by the first one.
+     * head is created by the first one, and upserted by the second one, which finds it (a head created by a
+     * transaction is only known once another one finds it: the first one may be rolled back).
      *
      * @param array<string, array{prepared: int, executed: int}> $expected
      */
@@ -290,7 +292,7 @@ final class StatementCountTest extends TestCase
     public static function provideChainedCreatesInAutoCommitModeCases(): iterable
     {
         $expected = [
-            'INSERT audit_chain' => self::statements(1, 1),
+            'INSERT audit_chain' => self::statements(2, 2),
             'INSERT posts_audit' => self::statements(1, self::CHANGES),
             'SELECT audit_chain' => self::statements(self::CHANGES, self::CHANGES),
             'UPDATE audit_chain' => self::statements(self::CHANGES, self::CHANGES),
@@ -361,7 +363,8 @@ final class StatementCountTest extends TestCase
     public static function provideChainedTablesInATransactionCases(): iterable
     {
         $chain = [
-            'INSERT audit_chain' => self::statements(1, 1), // the head of tags_audit
+            // the head of tags_audit created, the one of posts_audit (created by the first create) found
+            'INSERT audit_chain' => self::statements(1, 2),
             'SELECT audit_chain' => self::statements(1, 1),
             'UPDATE audit_chain' => self::statements(1, 2),
         ];
@@ -373,6 +376,27 @@ final class StatementCountTest extends TestCase
 
         // one row per table: the single-row statements
         yield 'batch_size auto' => [Configuration::BATCH_SIZE_AUTO, $entries + $chain];
+    }
+
+    /**
+     * A snapshot of a chained table locks the head before it reads the audit table: on SQLite, a transaction that reads
+     * before it writes fails when another one writes meanwhile.
+     */
+    public function testASnapshotLocksTheHeadBeforeItReads(): void
+    {
+        $this->useBatchSize(Configuration::BATCH_SIZE_AUTO, integrity: true);
+        $this->provider->getAuditor()->getConfiguration()->disable();
+        $this->createPosts(2);
+        $this->provider->getAuditor()->getConfiguration()->enable();
+        $this->log->clear();
+
+        $this->assertSame(2, new Snapshotter($this->provider)->snapshot(Post::class)->snapshotted);
+
+        $lock = $this->log->firstExecution('SELECT audit_chain');
+        $read = $this->log->firstExecution('SELECT posts_audit');
+        $this->assertNotNull($lock);
+        $this->assertNotNull($read);
+        $this->assertLessThan($read, $lock);
     }
 
     /**

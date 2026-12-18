@@ -182,12 +182,33 @@ final class ChainHeadsTest extends TestCase
     public function testAHeadDeletedSinceItWasFoundIsCreatedAgain(): void
     {
         $known = new KnownHeads();
-        $this->connection()->transaction(fn () => new ChainHeads($this->chainTable(), $known)->lock($this->connection(), ['authors_audit']));
+        $lock = fn () => $this->connection()->transaction(fn () => new ChainHeads($this->chainTable(), $known)->lock($this->connection(), ['authors_audit']));
+        $lock();
+        $lock();
+        $this->assertTrue($known->has($this->connection()->getPdo(), 'authors_audit'));
         $this->connection()->table($this->chainTable())->delete();
 
-        $this->connection()->transaction(fn () => new ChainHeads($this->chainTable(), $known)->lock($this->connection(), ['authors_audit']));
+        $lock();
         $this->assertSame([['authors_audit', EntryHasher::GENESIS]], $this->storedHeads());
-        $this->assertTrue($known->has($this->connection()->getPdo(), 'authors_audit'), 'The head created again is known.');
+        $this->assertFalse($known->has($this->connection()->getPdo(), 'authors_audit'), 'Created again: known once a later transaction finds it.');
+    }
+
+    public function testAHeadCreatedByATransactionRolledBackIsCreatedAgain(): void
+    {
+        $known = new KnownHeads();
+        $connection = $this->connection();
+        $connection->beginTransaction();
+        new ChainHeads($this->chainTable(), $known)->lock($connection, ['authors_audit']);
+        $connection->rollBack();
+
+        $this->assertFalse($known->has($connection->getPdo(), 'authors_audit'), 'A head created by this transaction is not known yet.');
+        $lock = fn () => $connection->transaction(fn () => new ChainHeads($this->chainTable(), $known)->lock($connection, ['authors_audit']));
+        $lock();
+        $this->assertSame([['authors_audit', EntryHasher::GENESIS]], $this->storedHeads());
+        $this->assertFalse($known->has($connection->getPdo(), 'authors_audit'));
+
+        $lock();
+        $this->assertTrue($known->has($connection->getPdo(), 'authors_audit'), 'Found existing, then known.');
     }
 
     /**

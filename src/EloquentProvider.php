@@ -245,9 +245,6 @@ final class EloquentProvider extends AbstractProvider implements ResetInterface
      */
     public function lockChainHeads(ChainHeads $chainHeads, Connection $connection, Transaction $transaction): void
     {
-        \assert($this->configuration instanceof Configuration);   // helps PHPStan
-        $entities = $this->configuration->getEntities();
-
         $classes = [];
         foreach ([$transaction->getInserted(), $transaction->getUpdated(), $transaction->getRemoved(), $transaction->getAssociated(), $transaction->getDissociated()] as $dtos) {
             foreach ($dtos as $dto) {
@@ -257,14 +254,28 @@ final class EloquentProvider extends AbstractProvider implements ResetInterface
 
         $auditTables = [];
         foreach (array_keys($classes) as $class) {
-            $auditTable = \is_array($entities[$class] ?? null) ? ($entities[$class]['computed_audit_table_name'] ?? null) : null;
-            if (\is_string($auditTable) && $this->configuration->isChainedAuditTable($auditTable)
-                && $this->getStorageServiceForEntity($class)->getConnection()->getPdo() === $connection->getPdo()) {
+            $auditTable = $this->chainedAuditTable($class, $connection);
+            if (null !== $auditTable) {
                 $auditTables[] = $auditTable;
             }
         }
 
         $chainHeads->lock($connection, $auditTables);
+    }
+
+    /**
+     * The audit table of a model when it is chained and stored on $connection, null otherwise.
+     *
+     * @internal
+     */
+    public function chainedAuditTable(string $class, Connection $connection): ?string
+    {
+        \assert($this->configuration instanceof Configuration);   // helps PHPStan
+        $entities = $this->configuration->getEntities();
+        $auditTable = \is_array($entities[$class] ?? null) ? ($entities[$class]['computed_audit_table_name'] ?? null) : null;
+
+        return \is_string($auditTable) && $this->configuration->isChainedAuditTable($auditTable)
+            && $this->getStorageServiceForEntity($class)->getConnection()->getPdo() === $connection->getPdo() ? $auditTable : null;
     }
 
     /**
