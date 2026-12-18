@@ -15,7 +15,10 @@ checkpoint without the signing key.
 The principles, the threat model and the canonical form of an entry are described in
 [Integrity](https://damienharper.github.io/auditor-docs/auditor/concepts/integrity) (core documentation); how they
 map to GDPR, ISO 27001, PCI DSS or NIS2 requirements in
-[Compliance](https://damienharper.github.io/auditor-docs/auditor/compliance). This page covers the Eloquent provider;
+[Compliance](https://damienharper.github.io/auditor-docs/auditor/compliance); which tables to chain, and why a
+chained table cannot be in a dedicated database, in
+[When to use it](https://damienharper.github.io/auditor-docs/auditor/concepts/integrity#-when-to-use-it). This page
+covers the Eloquent provider;
 with Laravel, [auditor-laravel](https://damienharper.github.io/auditor-docs/auditor-laravel/) configures it and adds
 the `audit:verify`, `audit:checkpoint` and `audit:integrity:keygen` Artisan commands.
 
@@ -31,7 +34,8 @@ $configuration = new Configuration([
 ]);
 ```
 
-A model can also choose for itself, whatever the provider option:
+A model can also choose for itself, whatever the provider option (chaining only the models whose history
+is evidence is usually the better choice, see [When to use it](https://damienharper.github.io/auditor-docs/auditor/concepts/integrity#-when-to-use-it)):
 
 ```php
 #[Auditable(integrity: true)]
@@ -122,8 +126,10 @@ MariaDB 11.8 and PostgreSQL 17 in Docker on `127.0.0.1`, SQLite in memory.
 | deleted in a transaction | 2.53 → 2.99 | 13.7 → 15.3 | 10.9 → 12.1 | 15.0 → 15.5 |
 | attached in a transaction | 7.34 → 8.07 | 21.9 → 25.3 | 18.1 → 17.6 | 19.2 → 20.1 |
 
-- **Per transaction**: about 0.6 to 0.8 ms on a database server, 0.07 ms on SQLite; in auto-commit mode, each change
-  pays it, with the transaction of its entry.
+- **Per transaction**: about 0.6 to 0.8 ms on a database server, 0.07 to 0.1 ms on SQLite; in auto-commit mode, each
+  change pays it, with the transaction of its entry. On SQLite, the heads written unchanged before they are read
+  (added after these runs) cost about 20 µs more: +10 % on the auto-commit scenario, within the dispersion of the
+  measurements on the others (integrity on, final code against the measured one, interleaved runs).
 - **Per entry**: 10 to 30 µs (the hash and the two columns), within the dispersion of the measurements for some
   scenarios on the servers.
 - With integrity off, the code costs the same as before: the checks it adds take 0.1 µs per entry.
