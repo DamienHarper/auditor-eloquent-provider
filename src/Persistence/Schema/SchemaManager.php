@@ -79,7 +79,7 @@ final readonly class SchemaManager
             // models sharing an audit table must agree on "integrity", and two storages cannot have a chained audit table
             // of the same name: refused before any change
             if ($configuration->hasIntegrity()) {
-                new IntegrityManager($this->provider)->getChainedTables();
+                new IntegrityManager($this->provider)->assertDistinctTableNames();
             }
             $chained = false;
 

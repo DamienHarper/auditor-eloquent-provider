@@ -15,6 +15,7 @@ use DH\Auditor\Provider\Eloquent\Persistence\Integrity\IntegrityManager;
 use DH\Auditor\Provider\Eloquent\Persistence\Schema\SchemaManager;
 use DH\Auditor\Provider\Eloquent\Service\AuditingService;
 use DH\Auditor\Provider\Eloquent\Service\StorageService;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Integrity\CaseAuthor;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Integrity\HomonymAuthor;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Integrity\Writer;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Author;
@@ -26,6 +27,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\QueryException;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Events\Dispatcher;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Small;
 use PHPUnit\Framework\TestCase;
 
@@ -83,29 +85,51 @@ final class MultipleStoragesTest extends TestCase
         $this->assertTrue($manager->verify('authors_audit')->isValid());
     }
 
-    public function testChainedTablesOfTheSameNameInTwoStoragesAreRefused(): void
+    /**
+     * @param class-string<Model> $model
+     */
+    #[DataProvider('provideChainedTablesOfTheSameNameInTwoStoragesAreRefusedCases')]
+    public function testChainedTablesOfTheSameNameInTwoStoragesAreRefused(string $model, string $table): void
     {
-        $this->build(HomonymAuthor::class);
+        $this->build($model);
 
         $this->expectException(InvalidArgumentException::class);
-        $this->expectExceptionMessage(\sprintf('"%s" and "%s" have a chained audit table of the same name, "authors_audit", in two storages', Author::class, HomonymAuthor::class));
+        $this->expectExceptionMessage(\sprintf('"%s" and "%s" have a chained audit table of the same name, "%s", in two storages', Author::class, $model, $table));
 
-        new IntegrityManager($this->provider)->getChainedTables();
+        new IntegrityManager($this->provider)->assertDistinctTableNames();
     }
 
-    public function testTheOtherChainedTablesAreNotRefused(): void
+    /**
+     * @return iterable<string, array{class-string<Model>, string}>
+     */
+    public static function provideChainedTablesOfTheSameNameInTwoStoragesAreRefusedCases(): iterable
+    {
+        yield 'same name' => [HomonymAuthor::class, 'authors_audit'];
+
+        // the checkpoints and their anchored copy compare the names without case
+        yield 'same name but the case' => [CaseAuthor::class, 'Authors_audit'];
+    }
+
+    public function testATableOfTheSameNameButTheCaseIsRefusedByTheMethodsThatReadIt(): void
+    {
+        $this->build(CaseAuthor::class);
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('in two storages');
+
+        new IntegrityManager($this->provider)->verify('Authors_audit');
+    }
+
+    public function testOnlyTheTableOfTheSameNameIsRefused(): void
     {
         $this->build(HomonymAuthor::class, [Tag::class]);
         $manager = new IntegrityManager($this->provider);
 
-        $this->assertSame(['tags_audit'], array_keys($manager->getChainedTables([Tag::class])));
-
-        try {
-            $manager->getChainedTables([HomonymAuthor::class]);
-            $this->fail('The table of the same name should have been refused.');
-        } catch (InvalidArgumentException $invalidArgumentException) {
-            $this->assertStringContainsString('in two storages', $invalidArgumentException->getMessage());
-        }
+        // listed, so that the commands report it with the others
+        $tables = $manager->getChainedTables();
+        $this->assertSame(['authors_audit', 'tags_audit'], array_keys($tables));
+        $this->assertSame([Author::class, HomonymAuthor::class], $tables['authors_audit'][1]);
+        $manager->assertDistinctTableNames('tags_audit');
 
         try {
             $manager->verify('authors_audit');
