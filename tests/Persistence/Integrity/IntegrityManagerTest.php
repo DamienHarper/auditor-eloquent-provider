@@ -555,6 +555,47 @@ final class IntegrityManagerTest extends TestCase
         $this->assertSame(['theirs', 'mine'], array_map(static fn (Timestamp $timestamp): string => $timestamp->authority, $manager->getCheckpoints($table)[0]->timestamps));
     }
 
+    public function testOnlyTheCheckpointsThatVerifyAreTimestamped(): void
+    {
+        [$manager, $first, $authority] = $this->timestampedSeal();
+        $this->dispatchEntry(Author::class, '1', 'PT1S');
+        $second = $manager->seal($first->auditTable);
+        $this->assertInstanceOf(Checkpoint::class, $second);
+        // the first checkpoint modified, its signature no longer matches
+        $this->connection()->table($this->configuration()->getCheckpointTableName())->where('id', '=', $first->id)->update(['signature' => base64_encode(random_bytes(64))]);
+
+        [$timestamped, $failures] = $manager->timestamp($first->auditTable);
+
+        $this->assertSame([$second->id], array_map(static fn (Checkpoint $checkpoint): ?int => $checkpoint->id, $timestamped));
+        $this->assertSame([$second->hash()], $authority->hashes);
+        $this->assertSame([\sprintf('Checkpoint #%d is not timestamped: its signature does not verify. Run audit:verify.', $first->id)], array_map(static fn (TimestampException $failure): string => $failure->getMessage(), $failures));
+    }
+
+    public function testWithoutAuthorityNoCheckpointIsReported(): void
+    {
+        $manager = new IntegrityManager($this->provider);
+        $seal = $manager->seal($this->auditTable(Author::class));
+        $this->assertInstanceOf(Checkpoint::class, $seal);
+        $this->connection()->table($this->configuration()->getCheckpointTableName())->where('id', '=', $seal->id)->update(['signature' => base64_encode(random_bytes(64))]);
+
+        $this->assertSame([[], []], $manager->timestamp($seal->auditTable));
+    }
+
+    public function testACheckpointChangedWhileItIsTimestampedIsNotTimestamped(): void
+    {
+        [$manager, $seal, $authority] = $this->timestampedSeal();
+        $this->connection()->table($this->configuration()->getCheckpointTableName())->where('id', '=', $seal->id)->update(['created_at' => '2001-01-01 00:00:00']);
+
+        try {
+            $this->addTimestamp($manager, $seal, $authority);
+            $this->fail('A checkpoint changed since it was read is not timestamped.');
+        } catch (TimestampException $timestampException) {
+            $this->assertSame(\sprintf('Checkpoint #%d was changed while it was timestamped: run audit:verify.', $seal->id), $timestampException->getMessage());
+        }
+
+        $this->assertSame([], $manager->getCheckpoints($seal->auditTable)[0]->timestamps);
+    }
+
     public function testAnAuthorityThatFailsIsCalledOncePerRun(): void
     {
         $down = new FakeTimestampAuthority('down', fails: true);
@@ -781,10 +822,51 @@ final class IntegrityManagerTest extends TestCase
             $previous = $hash;
         }
 
+        // meanwhile, the old entries chained so far and the entries chained since the activation are verified
+        $report = $this->verify(Author::class);
+        $this->assertTrue($report->isValid(), (string) json_encode($report->toArray()));
+        $this->assertSame([3 - $chainedBefore, $chainedBefore + $chained], [$report->entriesBeforeActivation, $report->entries]);
+        $this->assertContains(ViolationKind::AdoptionInProgress, array_map(static fn (Violation $notice): ViolationKind => $notice->kind, $report->getNotices()));
+
         $this->assertSame([3 - $chainedBefore, $chained], new IntegrityManager($this->provider)->adopt($this->auditTable(Author::class)));
         $report = $this->verify(Author::class);
         $this->assertTrue($report->isValid(), (string) json_encode($report->toArray()));
         $this->assertSame(3 + $chained, $report->entries);
+    }
+
+    #[DataProvider('provideAnInterruptedAdoptionGoesOnCases')]
+    public function testAnInterruptedAdoptionDoesNotGoOnAfterOldEntriesChangedMeanwhile(int $chainedBefore): void
+    {
+        $this->rebuild(seed: false);
+        foreach (['PT3M', 'PT2M', 'PT1M'] as $age) {
+            $this->insertUnchainedEntry(Author::class, $age);
+        }
+
+        $this->writeBlog();
+        $table = $this->auditTable(Author::class);
+        $rows = $this->rows(Author::class);
+        $this->connection()->table($this->configuration()->getChainTableName())->where('audit_table', '=', $table)->update(['adoption' => $rows[2]['id']]);
+        $previous = EntryHasher::GENESIS;
+        foreach (\array_slice($rows, 0, $chainedBefore) as $row) {
+            $hash = EntryHasher::hash($row, $previous);
+            $this->connection()->table($table)->where('id', '=', $row['id'])->update(['hash' => $hash, 'previous_hash' => $previous]);
+            $previous = $hash;
+        }
+
+        // the first old entry changed since it was chained
+        $this->connection()->table($table)->where('id', '=', $rows[0]['id'])->update(['blame_id' => '666']);
+        $hashes = array_column($this->rows(Author::class), 'hash', 'id');
+        foreach ([true, false] as $dryRun) {
+            try {
+                new IntegrityManager($this->provider)->adopt($table, 1, $dryRun);
+                $this->fail('The run must not go on after old entries changed meanwhile.');
+            } catch (\LogicException $logicException) {
+                $this->assertSame(\sprintf('The old entries of "%s" chained by the interrupted adoption were changed (at entry #%d): run audit:verify, then audit:integrity:adopt --abandon.', $table, $rows[0]['id']), $logicException->getMessage());
+            }
+        }
+
+        $this->assertSame((int) $rows[2]['id'], $this->adoption(Author::class));
+        $this->assertSame($hashes, array_column($this->rows(Author::class), 'hash', 'id'), 'nothing is written');
     }
 
     /**

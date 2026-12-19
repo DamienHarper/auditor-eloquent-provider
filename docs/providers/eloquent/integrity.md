@@ -193,7 +193,10 @@ $configuration = new Configuration([
 `IntegrityManager::timestamp()` timestamps each checkpoint of a table once per authority, the earlier checkpoints that
 have no timestamp of that authority included (a `prune` checkpoint, or one the authority missed while it was down).
 Call it after `seal()`, outside any transaction: it returns the checkpoints timestamped and the failures (a
-`TimestampException` per authority that failed, whose checkpoints are left for the next call).
+`TimestampException` per authority that failed, whose checkpoints are left for the next call). Only the checkpoints
+that verify are timestamped: each must follow the checkpoint before it and carry a valid signature (checked with the
+verify keys and the signing key); the others are failures too, until `verify()` explains them. A checkpoint changed
+while it was timestamped keeps its timestamps as they were.
 
 ```php
 $manager->seal('posts_audit');
@@ -255,13 +258,14 @@ column, is refused): nothing is written when a check fails.
 
 The run then records the adoption in `{table_prefix}audit_chain` (the id of the last old entry), with the head locked.
 Until it is finished, no checkpoint can be written (seals, prunes and redactions are refused, the dry run of a prune
-too: they would name hashes that the adoption changes), and `verify()` fails with the `adoption_in_progress` notice:
-the old entries not chained yet follow chained ones, so they are reported as `unchained_entry` until the adoption is
-finished. The old entries are chained by batches (1,000 by default), one transaction each, while the application keeps
+too: they would name hashes that the adoption changes), and `verify()` reports the `adoption_in_progress` notice: the
+old entries chained so far are verified as a chain from the genesis, those not chained yet are counted as written
+before the activation, and the entries chained since the activation as a chain of their own, from the genesis. The old entries are chained by batches (1,000 by default), one transaction each, while the application keeps
 writing. The entries chained since the activation are then linked again with the head of the table locked, each
 checked again: the writes to the table wait meanwhile. The head is moved and the adoption cleared in the same
 transaction. An interrupted run goes on where it stopped when it runs again, with the old entries recorded by the first
-run (the entries written since are not old ones). When it cannot finish (the chain was changed meanwhile, the database
+run (the entries written since are not old ones), once it has checked the old entries that run chained: changed
+meanwhile, they are refused. When it cannot finish (the chain was changed meanwhile, the database
 refuses a write), `abandonAdoption()` gives the old entries it chained back their state before the adoption, with the
 head locked, and clears it (`$manager->hasAdoptionInProgress('posts_audit')` tells whether one is in progress). Each
 batch checks, at its end, that the adoption is still in progress, and the link checks it again with the head locked: a

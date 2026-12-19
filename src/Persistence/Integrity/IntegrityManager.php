@@ -127,9 +127,10 @@ final readonly class IntegrityManager
             $head,
             $from,
             $anchored,
+            $adoption,
         );
         if (null !== $adoption) {
-            $report->add(new Violation(ViolationKind::AdoptionInProgress, 'An adoption of the old entries is in progress (audit:integrity:adopt): those not chained yet are reported as unchained until it is finished.'));
+            $report->add(new Violation(ViolationKind::AdoptionInProgress, 'An adoption of the old entries is in progress (audit:integrity:adopt): until it is finished, those not chained yet are counted as written before integrity was enabled, and the entries chained since are verified as a chain of their own.'));
         }
 
         return $report;
@@ -138,18 +139,25 @@ final readonly class IntegrityManager
     /**
      * Timestamps the checkpoints of an audit table that a configured authority has not timestamped yet, and stores
      * each timestamp as soon as it is obtained. The authorities are called outside any transaction: nothing waits on
-     * them. Returns the checkpoints timestamped and the failures (an authority that fails does not stop the others,
-     * the next run tries again).
+     * them. Only the checkpoints that verify are timestamped (see ChainVerifier::timestampable()): the others are
+     * reported. Returns the checkpoints timestamped and the failures (an authority that fails does not stop the
+     * others, the next run tries again).
      *
      * @return array{list<Checkpoint>, list<TimestampException>}
      */
     public function timestamp(string $auditTable): array
     {
         $connection = $this->connection($auditTable);
+        $authorities = $this->configuration->getTimestampAuthorities();
+        if ([] === $authorities) {
+            return [[], []];
+        }
+
+        [$checkpoints, $refused] = new ChainVerifier($this->configuration->getCheckpointSigner())->timestampable($auditTable, $this->getCheckpoints($auditTable));
         $timestamped = [];
-        $failures = [];
-        foreach ($this->configuration->getTimestampAuthorities() as $authority) {
-            foreach ($this->getCheckpoints($auditTable) as $checkpoint) {
+        $failures = array_map(static fn (string $message): TimestampException => new TimestampException($message), $refused);
+        foreach ($authorities as $authority) {
+            foreach ($checkpoints as $checkpoint) {
                 if ($checkpoint->isTimestampedBy($authority->getName())) {
                     continue;
                 }
@@ -431,6 +439,11 @@ final readonly class IntegrityManager
             }
 
             $stored = Checkpoint::fromRow($row);
+            if ($stored->hash() !== $checkpoint->hash()) {
+                // the token covers the checkpoint as it was read: it would not prove the one stored now
+                throw new TimestampException(\sprintf('Checkpoint #%s was changed while it was timestamped: run audit:verify.', $checkpoint->id ?? '?'));
+            }
+
             if ($stored->isTimestampedBy($authority->getName())) {
                 // another process timestamped it with this authority meanwhile
                 return $stored;
