@@ -8,6 +8,7 @@ use DH\Auditor\Exception\InvalidArgumentException;
 use DH\Auditor\Provider\Eloquent\Auditing\Integrity\ChainHeads;
 use DH\Auditor\Provider\Eloquent\Configuration;
 use DH\Auditor\Provider\Eloquent\EloquentProvider;
+use DH\Auditor\Provider\Eloquent\Persistence\Integrity\IntegrityManager;
 use DH\Auditor\Provider\Eloquent\Service\StorageService;
 use DH\Auditor\Provider\Eloquent\Tests\Persistence\Schema\SchemaManagerTest;
 use Illuminate\Database\Connection;
@@ -75,8 +76,11 @@ final readonly class SchemaManager
             /** @var Configuration $configuration */
             $configuration = $this->provider->getConfiguration();
             $entities = $configuration->getEntities();
-            // models sharing an audit table must agree on "integrity": refused before any change
-            $configuration->getChainedAuditTables();
+            // models sharing an audit table must agree on "integrity", and two storages cannot have a chained audit table
+            // of the same name: refused before any change
+            if ($configuration->hasIntegrity()) {
+                new IntegrityManager($this->provider)->getChainedTables();
+            }
             $chained = false;
 
             foreach (array_keys($entities) as $entity) {

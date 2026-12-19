@@ -110,7 +110,9 @@ the same table: they write their entries one after the other.
 
 The audit table must be stored on the connection of the model it audits (the default): with a
 [storage mapper](multi-database.md) that stores it elsewhere, its entries would be written outside of the audited
-transaction, and the provider refuses to chain them.
+transaction, and the provider refuses to chain them. Several storages, each on the connection it audits, each keep
+the chain heads and the checkpoints of their own tables; two of them cannot have a chained audit table of the same
+name, which the schema update and the integrity commands refuse: rename the table of one of the two models.
 
 ### Cost
 

@@ -232,7 +232,8 @@ Services for commands or scheduled jobs (auditor-laravel wraps them in `audit:cl
   of their own. Run `updateAuditSchema()` after enabling it.
 - Isolation: PostgreSQL READ COMMITTED (default); MariaDB 11.6+ READ COMMITTED or `innodb_snapshot_isolation=OFF`;
   MySQL any level. MySQL, MariaDB, PostgreSQL and SQLite only. An audit table stored on another connection than its
-  model (`storage_mapper`) is refused. A chained table stays chained: `updateAuditSchema()` refuses to turn its
+  model (`storage_mapper`) is refused, and so are two storages with a chained audit table of the same name (schema
+  update, integrity commands). A chained table stays chained: `updateAuditSchema()` refuses to turn its
   `integrity` off (drop its `hash`/`previous_hash` columns and its head to stop chaining it).
 - `Persistence\Integrity\IntegrityManager`: `getChainedTables()`, `verify($auditTable, fromLastSeal: …)` →
   `IntegrityReport` (`isValid()`, `getViolations()`), `seal()`, `recordRedaction($auditTable, $id)` after a GDPR
