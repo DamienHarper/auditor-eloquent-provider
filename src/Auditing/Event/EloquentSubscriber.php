@@ -12,6 +12,7 @@ use DH\Auditor\Provider\Eloquent\Model\PivotTarget;
 use DH\Auditor\Provider\Eloquent\Model\RootReference;
 use DH\Auditor\Provider\Eloquent\Model\Transaction;
 use DH\Auditor\Provider\Eloquent\Persistence\AuditInsertBuffer;
+use DH\Auditor\Provider\Eloquent\Tests\Auditing\Event\EloquentSubscriberTest;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Database\Connection;
 use Illuminate\Database\DatabaseTransactionRecord;
@@ -32,6 +33,8 @@ use Symfony\Contracts\Service\ResetInterface;
  * M2M pivot auditing requires BelongsToMany relations to use a custom Pivot model class
  * via `->using(SomePivot::class)`. Standard `attach()`/`detach()` without a custom pivot
  * class performs raw SQL and does not fire Eloquent model events.
+ *
+ * @see EloquentSubscriberTest
  */
 final class EloquentSubscriber implements ResetInterface
 {

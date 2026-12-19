@@ -9,6 +9,7 @@ use DH\Auditor\Provider\Eloquent\Auditing\Integrity\ChainHeads;
 use DH\Auditor\Provider\Eloquent\Auditing\Transaction\TransactionProcessor;
 use DH\Auditor\Provider\Eloquent\EloquentProvider;
 use DH\Auditor\Provider\Eloquent\Persistence\AuditInsertBuffer;
+use DH\Auditor\Provider\Eloquent\Tests\Auditing\Snapshot\SnapshotterTest;
 use Illuminate\Database\Connection;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
@@ -22,6 +23,8 @@ use Symfony\Component\Uid\Ulid;
  * they are). The rows are read in batches, ordered by key, without the global scopes of the model (soft deleted
  * rows included); each batch is written in its own database transaction of the storage connection and shares one
  * transaction id.
+ *
+ * @see SnapshotterTest
  */
 final readonly class Snapshotter
 {

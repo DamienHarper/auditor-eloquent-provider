@@ -11,6 +11,7 @@ use DH\Auditor\Attribute\Ignore;
 use DH\Auditor\Attribute\Mask;
 use DH\Auditor\Attribute\Security;
 use DH\Auditor\Exception\InvalidArgumentException;
+use DH\Auditor\Provider\Eloquent\Tests\Auditing\Attribute\AttributeLoaderTest;
 
 /**
  * Reads PHP attributes (#[Auditable], #[Ignore], #[Security], #[Mask], #[DiffLabel], #[AuditRoot]) from Eloquent
@@ -19,6 +20,8 @@ use DH\Auditor\Exception\InvalidArgumentException;
  *
  * Eloquent models seldom declare a property per column: #[Ignore], #[Mask] and #[DiffLabel] are read on the class
  * (with their "field" argument) as well as on the properties.
+ *
+ * @see AttributeLoaderTest
  */
 final class AttributeLoader
 {

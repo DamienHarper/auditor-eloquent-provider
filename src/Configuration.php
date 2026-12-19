@@ -13,9 +13,13 @@ use DH\Auditor\Provider\ConfigurationInterface;
 use DH\Auditor\Provider\Eloquent\Auditing\Attribute\AttributeLoader;
 use DH\Auditor\Provider\Eloquent\Persistence\Reader\Query;
 use DH\Auditor\Provider\Eloquent\Persistence\Reader\Reader;
+use DH\Auditor\Provider\Eloquent\Tests\ConfigurationTest;
 use Illuminate\Database\Eloquent\Model;
 use Symfony\Component\OptionsResolver\OptionsResolver;
 
+/**
+ * @see ConfigurationTest
+ */
 final class Configuration implements ConfigurationInterface
 {
     /**

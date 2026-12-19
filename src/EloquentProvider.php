@@ -18,6 +18,7 @@ use DH\Auditor\Provider\Eloquent\Model\Transaction;
 use DH\Auditor\Provider\Eloquent\Persistence\AuditInsertBuffer;
 use DH\Auditor\Provider\Eloquent\Service\AuditingService;
 use DH\Auditor\Provider\Eloquent\Service\StorageService;
+use DH\Auditor\Provider\Eloquent\Tests\EloquentProviderTest;
 use DH\Auditor\Provider\ProviderInterface;
 use DH\Auditor\Provider\Service\AuditingServiceInterface;
 use Illuminate\Database\Connection;
@@ -25,6 +26,9 @@ use Illuminate\Database\Eloquent\Model;
 use Psr\Container\ContainerInterface;
 use Symfony\Contracts\Service\ResetInterface;
 
+/**
+ * @see EloquentProviderTest
+ */
 final class EloquentProvider extends AbstractProvider implements ResetInterface
 {
     /**

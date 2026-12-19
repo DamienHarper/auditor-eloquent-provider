@@ -9,12 +9,16 @@ use DH\Auditor\Provider\Eloquent\Auditing\Integrity\ChainHeads;
 use DH\Auditor\Provider\Eloquent\Configuration;
 use DH\Auditor\Provider\Eloquent\EloquentProvider;
 use DH\Auditor\Provider\Eloquent\Service\StorageService;
+use DH\Auditor\Provider\Eloquent\Tests\Persistence\Schema\SchemaManagerTest;
 use Illuminate\Database\Connection;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\MySqlConnection;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Database\Schema\ColumnDefinition;
 
+/**
+ * @see SchemaManagerTest
+ */
 final readonly class SchemaManager
 {
     /**

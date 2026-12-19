@@ -11,6 +11,7 @@ use DH\Auditor\Provider\Eloquent\Configuration;
 use DH\Auditor\Provider\Eloquent\EloquentProvider;
 use DH\Auditor\Provider\Eloquent\Persistence\Integrity\IntegrityManager;
 use DH\Auditor\Provider\Eloquent\Persistence\Schema\SchemaManager;
+use DH\Auditor\Provider\Eloquent\Tests\Persistence\Retention\RetentionPrunerTest;
 use Illuminate\Database\Connection;
 use Illuminate\Database\Query\Builder;
 
@@ -26,6 +27,8 @@ use Illuminate\Database\Query\Builder;
  * one of them applies to all their entries.
  *
  * Rows of the audit root index that no longer match an entry of the table are deleted along with the entries.
+ *
+ * @see RetentionPrunerTest
  */
 final readonly class RetentionPruner
 {
