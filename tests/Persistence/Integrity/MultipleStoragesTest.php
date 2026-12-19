@@ -18,10 +18,12 @@ use DH\Auditor\Provider\Eloquent\Service\StorageService;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Integrity\HomonymAuthor;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Integrity\Writer;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Author;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Tag;
 use DH\Auditor\Provider\Eloquent\Tests\Traits\AuditorTrait;
 use DH\Auditor\Provider\Eloquent\Tests\Traits\ProviderConfigurationTrait;
 use Illuminate\Database\Capsule\Manager;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\QueryException;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Events\Dispatcher;
 use PHPUnit\Framework\Attributes\Small;
@@ -91,6 +93,32 @@ final class MultipleStoragesTest extends TestCase
         new IntegrityManager($this->provider)->getChainedTables();
     }
 
+    public function testTheOtherChainedTablesAreNotRefused(): void
+    {
+        $this->build(HomonymAuthor::class, [Tag::class]);
+        $manager = new IntegrityManager($this->provider);
+
+        $this->assertSame(['tags_audit'], array_keys($manager->getChainedTables([Tag::class])));
+
+        try {
+            $manager->getChainedTables([HomonymAuthor::class]);
+            $this->fail('The table of the same name should have been refused.');
+        } catch (InvalidArgumentException $invalidArgumentException) {
+            $this->assertStringContainsString('in two storages', $invalidArgumentException->getMessage());
+        }
+
+        try {
+            $manager->verify('authors_audit');
+            $this->fail('The table of the same name should have been refused.');
+        } catch (InvalidArgumentException $invalidArgumentException) {
+            $this->assertStringContainsString('in two storages', $invalidArgumentException->getMessage());
+        }
+
+        // without its audit tables (the schema update is refused), but not refused
+        $this->expectException(QueryException::class);
+        $manager->verify('tags_audit');
+    }
+
     public function testTheSchemaUpdateRefusesChainedTablesOfTheSameNameInTwoStorages(): void
     {
         $this->build(HomonymAuthor::class);
@@ -107,9 +135,10 @@ final class MultipleStoragesTest extends TestCase
     }
 
     /**
-     * @param class-string<Model> $model
+     * @param class-string<Model>       $model
+     * @param list<class-string<Model>> $others more models of the default connection
      */
-    private function build(string $model): void
+    private function build(string $model, array $others = []): void
     {
         $capsule = new Manager();
         $capsule->addConnection(['driver' => 'sqlite', 'database' => ':memory:', 'prefix' => '']);
@@ -149,10 +178,7 @@ final class MultipleStoragesTest extends TestCase
         $this->configuration()->setStorageMapper(
             static fn (string $class, array $services): StorageService => $services[$model === $class ? 'second' : 'default']
         );
-        $this->configuration()->setEntities([
-            Author::class => ['enabled' => true],
-            $model => ['enabled' => true],
-        ]);
+        $this->configuration()->setEntities(array_fill_keys([Author::class, $model, ...$others], ['enabled' => true]));
     }
 
     private function configuration(): Configuration
