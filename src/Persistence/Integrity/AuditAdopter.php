@@ -103,8 +103,12 @@ final readonly class AuditAdopter
         if (null === $adoption) {
             $connection->transaction(function () use ($connection, $auditTable, $lastOld): void {
                 $this->provider->newChainHeads()->lock($connection, [$auditTable]);
-                // a checkpoint written since the check above
+                // a checkpoint written since the check above, or an adoption started by another process
                 $this->assertNoCheckpoint($connection, $auditTable);
+                if (null !== $this->adoption($connection, $auditTable)) {
+                    throw new \LogicException(\sprintf('An adoption of the old entries of "%s" was started by another process meanwhile: run the command again once it is finished.', $auditTable));
+                }
+
                 $connection->table($this->configuration->getChainTableName())->where('audit_table', '=', $auditTable)->update(['adoption' => $lastOld]);
             });
         }
@@ -127,6 +131,10 @@ final readonly class AuditAdopter
                         $after = $id;
                         ++$count;
                     }
+
+                    // still in progress: an abandon (by another process) either ran before, and this batch is rolled
+                    // back, or waits for its commit, and unchains it too. The row is locked until the commit only
+                    $this->assertAdoption($connection, $auditTable, $lastOld, lock: true);
                 });
             } while ($count === $batchSize);
         }
@@ -174,6 +182,7 @@ final readonly class AuditAdopter
         $chainHeads = $this->provider->newChainHeads();
         $chainHeads->lock($connection, [$auditTable]);
         $this->assertNoCheckpoint($connection, $auditTable);
+        $this->assertAdoption($connection, $auditTable, $lastOld);
         $head = $this->head($connection, $auditTable);
 
         $linked = 0;
@@ -256,9 +265,26 @@ final readonly class AuditAdopter
     /**
      * The last old entry of the adoption in progress, null when there is none.
      */
-    private function adoption(Connection $connection, string $auditTable): ?int
+    private function adoption(Connection $connection, string $auditTable, bool $lock = false): ?int
     {
-        return self::int($connection->table($this->configuration->getChainTableName())->where('audit_table', '=', $auditTable)->value('adoption'));
+        // a locking read sees the last committed value, whatever the isolation level (SQLite, which has one writer at a
+        // time, has no lock clause: its grammar leaves it out)
+        $query = $connection->table($this->configuration->getChainTableName())->where('audit_table', '=', $auditTable);
+        if ($lock) {
+            $query->lockForUpdate();
+        }
+
+        return self::int($query->value('adoption'));
+    }
+
+    /**
+     * @throws \LogicException when the adoption was abandoned (or finished) by another process
+     */
+    private function assertAdoption(Connection $connection, string $auditTable, int $lastOld, bool $lock = false): void
+    {
+        if ($lastOld !== $this->adoption($connection, $auditTable, $lock)) {
+            throw new \LogicException(\sprintf('The adoption of the old entries of "%s" was abandoned or finished by another process: run audit:verify.', $auditTable));
+        }
     }
 
     /**

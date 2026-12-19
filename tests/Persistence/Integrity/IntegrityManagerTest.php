@@ -39,6 +39,7 @@ use DH\Auditor\Provider\ProviderInterface;
 use Illuminate\Database\Capsule\Manager;
 use Illuminate\Database\Connection;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Query\Builder;
 use Illuminate\Database\QueryException;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Database\SQLiteConnection;
@@ -979,6 +980,8 @@ final class IntegrityManagerTest extends TestCase
         foreach ([
             'seal' => static fn (): ?Checkpoint => $manager->seal($table),
             'redaction' => static fn (): ?Checkpoint => $manager->recordRedaction($table, (int) $rows[1]['id']),
+            'prune' => static fn (): array => $manager->prunePrefix($table, static fn (Builder $query): Builder => $query->where('id', '<=', $rows[1]['id'])),
+            'prune dry run' => static fn (): array => $manager->prunePrefix($table, static fn (Builder $query): Builder => $query->where('id', '<=', $rows[1]['id']), dryRun: true),
         ] as $kind => $write) {
             try {
                 $write();
@@ -989,6 +992,7 @@ final class IntegrityManagerTest extends TestCase
         }
 
         $this->assertSame([], $manager->getCheckpoints($table));
+        $this->assertSame($rows, $this->rows(Author::class), 'Nothing is deleted.');
 
         // the adoption goes on, then the checkpoints are written
         $this->assertSame([1, \count($rows) - 1], $manager->adopt($table));
@@ -1123,6 +1127,78 @@ final class IntegrityManagerTest extends TestCase
         $this->connection()->statement(\sprintf('CREATE TRIGGER finished AFTER UPDATE OF hash ON %s BEGIN UPDATE %s SET adoption = NULL; END', $chain, $chain));
 
         $this->assertNull(new IntegrityManager($this->provider)->abandonAdoption($table));
+    }
+
+    public function testAnAdoptionStartedByAnotherProcessIsNotRecordedAgain(): void
+    {
+        $this->rebuild(seed: false);
+        if (!$this->connection() instanceof SQLiteConnection) {
+            $this->markTestSkipped('The other process is played by an SQLite trigger.');
+        }
+
+        $this->insertUnchainedEntry(Author::class);
+        $this->writeBlog();
+        $table = $this->auditTable(Author::class);
+        $chain = $this->configuration()->getChainTableName();
+        $before = $this->rows(Author::class);
+        // the other process records its adoption while this one waits for the head
+        $this->connection()->statement(\sprintf('CREATE TRIGGER started AFTER UPDATE OF hash ON %s WHEN NEW.adoption IS NULL BEGIN UPDATE %s SET adoption = 1; END', $chain, $chain));
+
+        try {
+            new IntegrityManager($this->provider)->adopt($table);
+            $this->fail('An adoption started by another process must not be recorded again.');
+        } catch (\LogicException $logicException) {
+            $this->assertSame(\sprintf('An adoption of the old entries of "%s" was started by another process meanwhile: run the command again once it is finished.', $table), $logicException->getMessage());
+        }
+
+        $this->assertSame($before, $this->rows(Author::class), 'Nothing is chained.');
+    }
+
+    public function testAnAdoptionAbandonedByAnotherProcessStops(): void
+    {
+        $this->rebuild(seed: false);
+        if (!$this->connection() instanceof SQLiteConnection) {
+            $this->markTestSkipped('The other process is played by an SQLite trigger.');
+        }
+
+        $this->insertUnchainedEntry(Author::class, 'PT2M');
+        $this->insertUnchainedEntry(Author::class, 'PT1M');
+        $this->writeBlog();
+        $table = $this->auditTable(Author::class);
+        $chain = $this->configuration()->getChainTableName();
+        $manager = new IntegrityManager($this->provider);
+        $before = $this->rows(Author::class);
+        $message = \sprintf('The adoption of the old entries of "%s" was abandoned or finished by another process: run audit:verify.', $table);
+
+        // abandoned during the second batch: it is rolled back
+        $this->connection()->statement(\sprintf('CREATE TRIGGER abandoned AFTER UPDATE OF hash ON %s WHEN NEW.id = %d BEGIN UPDATE %s SET adoption = NULL; END', $table, $before[1]['id'], $chain));
+
+        try {
+            $manager->adopt($table, 1);
+            $this->fail('An adoption abandoned by another process must stop.');
+        } catch (\LogicException $logicException) {
+            $this->assertSame($message, $logicException->getMessage());
+        }
+
+        $this->assertNull($this->rows(Author::class)[1]['hash'], 'The batch is rolled back.');
+        $this->assertNotNull($this->rows(Author::class)[0]['hash'], 'The batch before is chained.');
+        $this->assertTrue($manager->hasAdoptionInProgress($table));
+        $this->connection()->statement('DROP TRIGGER abandoned');
+
+        // abandoned once every old entry is chained, before the link
+        $this->connection()->statement(\sprintf('CREATE TRIGGER abandoned AFTER UPDATE OF hash ON %s WHEN NEW.adoption IS NOT NULL BEGIN UPDATE %s SET adoption = NULL; END', $chain, $chain));
+
+        try {
+            $manager->adopt($table, 1);
+            $this->fail('An adoption abandoned by another process must not be linked.');
+        } catch (\LogicException $logicException) {
+            $this->assertSame($message, $logicException->getMessage());
+        }
+
+        $this->connection()->statement('DROP TRIGGER abandoned');
+        $this->assertTrue($manager->hasAdoptionInProgress($table), 'The link is rolled back.');
+        $this->assertSame(2, $manager->abandonAdoption($table));
+        $this->assertSame($before, $this->rows(Author::class));
     }
 
     public function testAnAdoptionInProgressCanBeAbandoned(): void

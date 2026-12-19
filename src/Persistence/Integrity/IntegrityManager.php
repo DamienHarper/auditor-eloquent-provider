@@ -293,7 +293,11 @@ final readonly class IntegrityManager
         };
 
         if ($dryRun) {
-            // the statement the real run would execute now
+            // the statement the real run would execute now, or its refusal
+            if ($this->hasAdoptionInProgress($auditTable)) {
+                throw self::adoptionInProgress($auditTable);
+            }
+
             [, $query] = $prefixOf($connection);
 
             return [0, $query()->exists() ? [$this->sql($query(), true)] : []];
@@ -350,6 +354,14 @@ final readonly class IntegrityManager
     }
 
     /**
+     * The refusal of a checkpoint (or of its dry run) while an adoption of the old entries of the table is in progress.
+     */
+    private static function adoptionInProgress(string $auditTable): \LogicException
+    {
+        return new \LogicException(\sprintf('An adoption of the old entries of "%s" is in progress: run audit:integrity:adopt again to finish it, then write its checkpoints.', $auditTable));
+    }
+
+    /**
      * Runs $build with the chain head of the table locked, signs and stores the checkpoint it returns, and dispatches
      * CheckpointCreatedEvent once committed.
      *
@@ -370,7 +382,7 @@ final readonly class IntegrityManager
             \assert(\is_string($head));
             // the hashes an adoption is rewriting: a checkpoint would name hashes about to change
             if (null !== $adoption) {
-                throw new \LogicException(\sprintf('An adoption of the old entries of "%s" is in progress: run audit:integrity:adopt again to finish it, then write its checkpoints.', $auditTable));
+                throw self::adoptionInProgress($auditTable);
             }
 
             $checkpoints = $this->getCheckpoints($auditTable);
