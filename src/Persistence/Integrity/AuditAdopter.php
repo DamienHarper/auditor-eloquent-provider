@@ -101,12 +101,17 @@ final readonly class AuditAdopter
         }
 
         if (null === $adoption) {
-            $connection->transaction(function () use ($connection, $auditTable, $lastOld): void {
+            $connection->transaction(function () use ($connection, $auditTable, $firstOld, $lastOld): void {
                 $this->provider->newChainHeads()->lock($connection, [$auditTable]);
                 // a checkpoint written since the check above, or an adoption started by another process
                 $this->assertNoCheckpoint($connection, $auditTable);
                 if (null !== $this->adoption($connection, $auditTable)) {
                     throw new \LogicException(\sprintf('An adoption of the old entries of "%s" was started by another process meanwhile: run the command again once it is finished.', $auditTable));
+                }
+
+                // or one finished meanwhile: it chained the old entries, and linked the others after them
+                if ($connection->table($auditTable)->where('id', '=', $firstOld)->whereNotNull('hash')->exists()) {
+                    throw new \LogicException(\sprintf('The old entries of "%s" were adopted by another process meanwhile: run audit:verify to check its chain.', $auditTable));
                 }
 
                 $connection->table($this->configuration->getChainTableName())->where('audit_table', '=', $auditTable)->update(['adoption' => $lastOld]);
@@ -132,8 +137,10 @@ final readonly class AuditAdopter
                         ++$count;
                     }
 
-                    // still in progress: an abandon (by another process) either ran before, and this batch is rolled
-                    // back, or waits for its commit, and unchains it too. The row is locked until the commit only
+                    // still in progress: an abandon (by another process) either committed before, and this batch is
+                    // rolled back, or waits for this commit, and unchains this batch too, or the database stops one of
+                    // the two (a deadlock: the abandon locks the head, then these entries). The row is locked until the
+                    // commit only, so the application is not held
                     $this->assertAdoption($connection, $auditTable, $lastOld, lock: true);
                 });
             } while ($count === $batchSize);

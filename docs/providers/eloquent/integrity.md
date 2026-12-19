@@ -264,7 +264,9 @@ run (the entries written since are not old ones). When it cannot finish (the cha
 refuses a write), `abandonAdoption()` gives the old entries it chained back their state before the adoption, with the
 head locked, and clears it (`$manager->hasAdoptionInProgress('posts_audit')` tells whether one is in progress). Each
 batch checks, at its end, that the adoption is still in progress, and the link checks it again with the head locked: a
-run abandoned by another process meanwhile stops, its last batch rolled back. It updates the `hash` and
+run abandoned by another process meanwhile stops, its last batch rolled back (or the database stops one of the two, as a deadlock: abandon a run
+that stopped, not one that runs). Of two runs started together, the second is refused once the first has recorded its
+adoption, or finished it. It updates the `hash` and
 `previous_hash` columns and the `{table_prefix}audit_chain` table: run it with a user allowed to.
 
 The legacy columns (`transaction_hash`, `blame_user`, `blame_user_fqdn`, `blame_user_firewall`, `ip`), which
