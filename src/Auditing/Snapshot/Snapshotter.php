@@ -5,9 +5,12 @@ declare(strict_types=1);
 namespace DH\Auditor\Provider\Eloquent\Auditing\Snapshot;
 
 use DH\Auditor\Exception\InvalidArgumentException;
+use DH\Auditor\Provider\Eloquent\Auditing\Integrity\ChainHeads;
 use DH\Auditor\Provider\Eloquent\Auditing\Transaction\TransactionProcessor;
 use DH\Auditor\Provider\Eloquent\EloquentProvider;
 use DH\Auditor\Provider\Eloquent\Persistence\AuditInsertBuffer;
+use DH\Auditor\Provider\Eloquent\Tests\Auditing\Snapshot\SnapshotterTest;
+use Illuminate\Database\Connection;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Symfony\Component\Uid\Ulid;
@@ -20,6 +23,8 @@ use Symfony\Component\Uid\Ulid;
  * they are). The rows are read in batches, ordered by key, without the global scopes of the model (soft deleted
  * rows included); each batch is written in its own database transaction of the storage connection and shares one
  * transaction id.
+ *
+ * @see SnapshotterTest
  */
 final readonly class Snapshotter
 {
@@ -87,7 +92,7 @@ final readonly class Snapshotter
             $transactionId = (string) new Ulid();
             $batchSnapshotted = $dryRun
                 ? $this->processor->snapshot($models, $transactionId, $force, true)
-                : $storage->transaction(fn (): int => $this->write($models, $transactionId, $force, $batchSize));
+                : $storage->transaction(fn (): int => $this->write($entity, $storage, $models, $transactionId, $force, $batchSize));
 
             $read += $batchRead;
             $snapshotted += $batchSnapshotted;
@@ -105,15 +110,28 @@ final readonly class Snapshotter
      * @param list<Model>  $models
      * @param positive-int $batchSize
      */
-    private function write(array $models, string $transactionId, bool $force, int $batchSize): int
+    private function write(string $entity, Connection $storage, array $models, string $transactionId, bool $force, int $batchSize): int
     {
+        // a chained audit table: its head is locked before the batch is read (on SQLite, a transaction that reads
+        // before it writes fails when another one writes meanwhile), saved once the batch is linked (created first:
+        // it reads the configuration, which may throw)
+        $chainHeads = $this->provider->createChainHeads();
         $buffer = new AuditInsertBuffer($batchSize, $this->provider->prepareRowInsert(...));
         $previous = $this->provider->useInsertBuffer($buffer);
+        $previousChainHeads = $this->provider->useChainHeads($chainHeads);
 
         try {
+            $auditTable = $chainHeads instanceof ChainHeads ? $this->provider->chainedAuditTable($entity, $storage) : null;
+            if (null !== $auditTable) {
+                \assert($chainHeads instanceof ChainHeads);
+                $chainHeads->lock($storage, [$auditTable]);
+            }
+
             $count = $this->processor->snapshot($models, $transactionId, $force);
+            $chainHeads?->save();
         } finally {
             $this->provider->useInsertBuffer($previous);
+            $this->provider->useChainHeads($previousChainHeads);
         }
 
         $buffer->flush();

@@ -4,11 +4,14 @@ declare(strict_types=1);
 
 namespace DH\Auditor\Provider\Eloquent\Persistence\Retention;
 
+use DH\Auditor\Exception\CheckpointDispatchException;
 use DH\Auditor\Exception\InvalidArgumentException;
 use DH\Auditor\Model\RetentionPolicy;
 use DH\Auditor\Provider\Eloquent\Configuration;
 use DH\Auditor\Provider\Eloquent\EloquentProvider;
+use DH\Auditor\Provider\Eloquent\Persistence\Integrity\IntegrityManager;
 use DH\Auditor\Provider\Eloquent\Persistence\Schema\SchemaManager;
+use DH\Auditor\Provider\Eloquent\Tests\Persistence\Retention\RetentionPrunerTest;
 use Illuminate\Database\Connection;
 use Illuminate\Database\Query\Builder;
 
@@ -24,6 +27,8 @@ use Illuminate\Database\Query\Builder;
  * one of them applies to all their entries.
  *
  * Rows of the audit root index that no longer match an entry of the table are deleted along with the entries.
+ *
+ * @see RetentionPrunerTest
  */
 final readonly class RetentionPruner
 {
@@ -120,7 +125,10 @@ final readonly class RetentionPruner
      *
      * @return list<string> the DELETE statements, parameters inlined, for display purposes
      *
-     * @throws InvalidArgumentException when the model has no audit table
+     * @throws InvalidArgumentException    when the model has no audit table
+     * @throws CheckpointDispatchException when the prune checkpoint of a chained table is stored but a listener of
+     *                                     CheckpointCreatedEvent failed: the entries are deleted all the same, the
+     *                                     statements run are in the exception
      */
     public function pruneEntity(string $entity, ?RetentionPolicy $policy, ?\DateTimeImmutable $defaultCutoff, bool $dryRun = false): array
     {
@@ -135,7 +143,16 @@ final readonly class RetentionPruner
 
         // Age-based deletion
         $cutoff = $policy?->getCutoff($this->now()) ?? $defaultCutoff;
-        if ($cutoff instanceof \DateTimeImmutable) {
+        $failure = null;
+        if ($this->configuration()->isChainedAuditTable($auditTable)) {
+            try {
+                $statements = $this->pruneChain($connection, $auditTable, $cutoff, $policy?->maxEntries, $dryRun);
+            } catch (CheckpointDispatchException $checkpointDispatchException) {
+                // the entries are deleted and the checkpoint stored, only its publication failed: the index is pruned too
+                $failure = $checkpointDispatchException;
+                $statements = $checkpointDispatchException->statements;
+            }
+        } elseif ($cutoff instanceof \DateTimeImmutable) {
             $statements[] = $this->delete(
                 $connection->table($auditTable)->where('created_at', '<', $cutoff->setTimezone($this->getTimezone())->format(self::DATE_FORMAT)),
                 $dryRun,
@@ -143,7 +160,7 @@ final readonly class RetentionPruner
         }
 
         // Count-based deletion: keep the "max_entries" most recent entries (most recent first, ties broken by id)
-        if (null !== $policy?->maxEntries) {
+        if (null !== $policy?->maxEntries && !$this->configuration()->isChainedAuditTable($auditTable)) {
             // the most recent entry beyond the "max_entries" kept ones; none means nothing to delete
             $boundary = $connection->table($auditTable)
                 ->select(['created_at', 'id'])
@@ -185,6 +202,57 @@ final readonly class RetentionPruner
                 $dryRun,
             );
         }
+
+        if ($failure instanceof CheckpointDispatchException) {
+            throw $failure->withStatements($statements);
+        }
+
+        return $statements;
+    }
+
+    /**
+     * Prunes a chained audit table: only its start, up to the first entry the policy keeps, so that the chain stays
+     * whole (an entry it selects after one it keeps stays until a later run can reach it). The deletion is recorded
+     * with a prune checkpoint.
+     *
+     * @return list<string>
+     */
+    private function pruneChain(Connection $connection, string $auditTable, ?\DateTimeImmutable $cutoff, ?int $maxEntries, bool $dryRun): array
+    {
+        $boundary = null;
+        if (null !== $maxEntries) {
+            $boundary = $connection->table($auditTable)
+                ->select(['created_at', 'id'])
+                ->orderByDesc('created_at')
+                ->orderByDesc('id')
+                ->offset($maxEntries)
+                ->limit(1)
+                ->first()
+            ;
+            $boundary = null === $boundary ? null : (array) $boundary;
+        }
+
+        if (!$cutoff instanceof \DateTimeImmutable && null === $boundary) {
+            return [];
+        }
+
+        $timezone = $this->getTimezone();
+        $condition = static function (Builder $query) use ($cutoff, $boundary, $timezone): void {
+            if ($cutoff instanceof \DateTimeImmutable) {
+                $query->orWhere('created_at', '<', $cutoff->setTimezone($timezone)->format(self::DATE_FORMAT));
+            }
+
+            if (null !== $boundary) {
+                \assert(\is_string($boundary['created_at']) && is_numeric($boundary['id']));
+                $createdAt = $boundary['created_at'];
+                $id = (int) $boundary['id'];
+                $query->orWhere('created_at', '<', $createdAt)
+                    ->orWhere(static fn (Builder $query): Builder => $query->where('created_at', '=', $createdAt)->where('id', '<=', $id))
+                ;
+            }
+        };
+
+        [, $statements] = new IntegrityManager($this->provider)->prunePrefix($auditTable, $condition, $dryRun);
 
         return $statements;
     }
