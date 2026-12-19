@@ -47,9 +47,45 @@ final class ChainHeads
 
     private readonly KnownHeads $known;
 
-    public function __construct(private readonly string $chainTable, ?KnownHeads $known = null)
+    /**
+     * Ids of the transactions whose entries are committed with $connection.
+     *
+     * @var array<string, true>
+     */
+    private array $transactionIds = [];
+
+    /**
+     * @param null|Connection $connection the connection whose transaction is committed: the heads of another
+     *                                    connection are refused, null when any is accepted
+     */
+    public function __construct(private readonly string $chainTable, ?KnownHeads $known = null, private readonly ?Connection $connection = null)
     {
         $this->known = $known ?? new KnownHeads();
+    }
+
+    /**
+     * Records a transaction whose entries are committed with the connection of these heads.
+     */
+    public function addTransaction(string $transactionId): void
+    {
+        $this->transactionIds[$transactionId] = true;
+    }
+
+    /**
+     * Whether the entries of the transaction are committed with the connection of these heads.
+     */
+    public function hasTransaction(mixed $transactionId): bool
+    {
+        return \is_string($transactionId) && isset($this->transactionIds[$transactionId]);
+    }
+
+    /**
+     * Whether the heads of the chained tables of $connection can be locked: an entry written on another connection
+     * than the one whose transaction is committed would be committed apart from it.
+     */
+    public function accepts(Connection $connection): bool
+    {
+        return !$this->connection instanceof Connection || $this->connection->getPdo() === $connection->getPdo();
     }
 
     /**
@@ -73,7 +109,7 @@ final class ChainHeads
         }
 
         self::assertSupportedConnection($connection);
-        $this->assertTransaction($pdo);
+        $this->assertTransaction($connection);
         // in the byte order of the names: the order of the index of the chain table (a binary collation on MySQL and
         // MariaDB), in which the locking read locks the rows, so that the upserts of existing heads lock them in the
         // same order (PostgreSQL locks no row on a conflict, SQLite none at all)
@@ -275,9 +311,10 @@ final class ChainHeads
         return $existing;
     }
 
-    private function assertTransaction(\PDO $pdo): void
+    private function assertTransaction(Connection $connection): void
     {
-        if (!$pdo->inTransaction()) {
+        // another connection may have a transaction of its own open: committed apart from the one committed here
+        if (!$this->accepts($connection) || !$connection->getPdo()->inTransaction()) {
             throw new \LogicException('The entries of a chained audit table must be written in a database transaction of its storage connection: store the audit table on the connection of the model it audits.');
         }
     }

@@ -108,13 +108,15 @@ the same table: they write their entries one after the other.
 - **SQLite**: no row lock; a transaction that has written holds the database lock until it commits, which serializes
   the writers the same way.
 
-The audit table must be stored on the connection of the model it audits (the default): with a
-[storage mapper](multi-database.md) that stores it elsewhere, its entries would be written outside of the audited
-transaction, and the provider refuses to chain them. Several storages, each on the connection it audits, each keep
-the chain heads and the checkpoints of their own tables; two of them cannot have a chained audit table of the same
-name: the schema update refuses it, and so does each integrity command for that table (the others are still
-served). Rename the table of one of the two models before turning integrity on. Two connections count as two
-storages, even to one database.
+The audit table must be stored on the connection of the model it audits (the default): with a [storage
+mapper](multi-database.md) that stores it elsewhere, its entries would be written outside of the audited transaction,
+and the provider refuses to chain them, also while that connection has a transaction of its own open. An entry
+dispatched by hand is linked in a transaction of its storage connection, also while another connection commits. The
+audit table of a model is created on every storage, but chained only on the one that stores the model. Several
+storages, each on the connection it audits, each keep the chain heads and the checkpoints of their own tables; two of
+them cannot have a chained audit table of the same name: the schema update refuses it, and so does each integrity
+command for that table (the others are still served). Rename the table of one of the two models before turning
+integrity on. Two connections count as two storages, even to one database.
 
 ### Cost
 

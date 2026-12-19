@@ -90,13 +90,15 @@ final readonly class SchemaManager
                     continue;
                 }
 
+                // the audit table of a model is created on every storage, but only chained where the model is stored
+                $chainedHere = $configuration->isChainedAuditTable($auditTableName) && $this->isStoredOn((string) $entity, $storageService);
                 if ($schema->hasTable($auditTableName)) {
-                    $this->updateAuditTable($auditTableName, $storageService);
+                    $this->updateAuditTable($auditTableName, $storageService, $chainedHere);
                 } else {
-                    $this->createAuditTable($auditTableName, $storageService);
+                    $this->createAuditTable($auditTableName, $storageService, $chainedHere);
                 }
 
-                $chained = $chained || ($configuration->isChainedAuditTable($auditTableName) && $this->isStoredOn((string) $entity, $storageService));
+                $chained = $chained || $chainedHere;
             }
 
             if ($chained) {
@@ -113,14 +115,17 @@ final readonly class SchemaManager
 
     /**
      * Creates the audit table for the given audit table name.
+     *
+     * @param null|bool $chained whether the table is chained on this storage (where its models are stored), from the
+     *                           configuration when null
      */
-    public function createAuditTable(string $auditTableName, StorageService $storageService): void
+    public function createAuditTable(string $auditTableName, StorageService $storageService, ?bool $chained = null): void
     {
         $schema = $storageService->getConnection()->getSchemaBuilder();
 
         /** @var Configuration $configuration */
         $configuration = $this->provider->getConfiguration();
-        $chained = $configuration->isChainedAuditTable($auditTableName);
+        $chained ??= $configuration->isChainedAuditTable($auditTableName);
         if ($chained) {
             ChainHeads::assertSupportedConnection($storageService->getConnection());
         }
@@ -160,22 +165,25 @@ final readonly class SchemaManager
      * A chained table stays chained: with its "integrity" option off, its new entries would be written without hash
      * and reported as unchained, so the update is refused.
      *
+     * @param null|bool $chained whether the table is chained on this storage (where its models are stored), from the
+     *                           configuration when null
+     *
      * @throws InvalidArgumentException when the "integrity" option of a chained table is off
      */
-    public function updateAuditTable(string $auditTableName, StorageService $storageService): void
+    public function updateAuditTable(string $auditTableName, StorageService $storageService, ?bool $chained = null): void
     {
         $connection = $storageService->getConnection();
 
         /** @var Configuration $configuration */
         $configuration = $this->provider->getConfiguration();
-        $chained = $configuration->isChainedAuditTable($auditTableName);
+        $chained ??= $configuration->isChainedAuditTable($auditTableName);
         if ($chained) {
             ChainHeads::assertSupportedConnection($connection);
         }
 
         $schema = $connection->getSchemaBuilder();
         $existing = array_flip($schema->getColumnListing($auditTableName));
-        if (!$chained && [] !== array_intersect_key(self::INTEGRITY_COLUMNS, $existing)) {
+        if (!$configuration->isChainedAuditTable($auditTableName) && [] !== array_intersect_key(self::INTEGRITY_COLUMNS, $existing)) {
             throw new InvalidArgumentException(\sprintf(
                 'The audit table "%s" is chained, but its "integrity" option is off: its new entries would be written without hash, and reported as unchained. Turn the option on again, or stop chaining the table: drop its "hash" and "previous_hash" columns and its row of "%s" (seal it and keep a copy of its checkpoints first).',
                 $auditTableName,
