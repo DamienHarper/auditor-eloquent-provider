@@ -41,6 +41,7 @@ use DH\Auditor\Provider\ProviderInterface;
 use Illuminate\Database\Capsule\Manager;
 use Illuminate\Database\Connection;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\MySqlConnection;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Database\QueryException;
 use Illuminate\Database\Schema\Blueprint;
@@ -1636,9 +1637,11 @@ final class IntegrityManagerTest extends TestCase
         }
 
         $this->rebuild(seed: false);
-        if ('mariadb' === $this->connection()->getDriverName()) {
+        $connection = $this->connection();
+        // a MariaDB server is also reached by the mysql driver
+        if ($connection instanceof MySqlConnection && $connection->isMaria()) {
             // as chained tables need it there (in REPEATABLE READ, MariaDB refuses the locking read: error 1020)
-            $this->connection()->statement('SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED');
+            $connection->statement('SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED');
         }
 
         foreach (['PT3M', 'PT2M', 'PT1M'] as $age) {
