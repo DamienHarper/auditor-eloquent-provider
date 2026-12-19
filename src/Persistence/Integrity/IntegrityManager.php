@@ -15,6 +15,8 @@ use DH\Auditor\Integrity\CheckpointSigner;
 use DH\Auditor\Integrity\EntryHasher;
 use DH\Auditor\Integrity\IntegrityReport;
 use DH\Auditor\Integrity\Timestamp\TimestampAuthorityInterface;
+use DH\Auditor\Integrity\Violation;
+use DH\Auditor\Integrity\ViolationKind;
 use DH\Auditor\Provider\Eloquent\Configuration;
 use DH\Auditor\Provider\Eloquent\EloquentProvider;
 use DH\Auditor\Provider\Eloquent\Tests\Persistence\Integrity\IntegrityManagerTest;
@@ -104,7 +106,7 @@ final readonly class IntegrityManager
     public function verify(string $auditTable, bool $fromLastSeal = false, ?array $anchored = null): IntegrityReport
     {
         $connection = $this->connection($auditTable);
-        $head = $this->head($connection, $auditTable);
+        [$head, $adoption] = $this->chain($connection, $auditTable);
         $checkpoints = $this->getCheckpoints($auditTable);
 
         $from = null;
@@ -118,7 +120,7 @@ final readonly class IntegrityManager
             }
         }
 
-        return new ChainVerifier($this->configuration->getCheckpointSigner(), $this->configuration->getTimestampVerifier())->verify(
+        $report = new ChainVerifier($this->configuration->getCheckpointSigner(), $this->configuration->getTimestampVerifier())->verify(
             $auditTable,
             $this->entries($connection, $auditTable, $from instanceof Checkpoint ? (int) $from->entryId : 0),
             $checkpoints,
@@ -126,6 +128,11 @@ final readonly class IntegrityManager
             $from,
             $anchored,
         );
+        if (null !== $adoption) {
+            $report->add(new Violation(ViolationKind::AdoptionInProgress, 'An adoption of the old entries is in progress (audit:integrity:adopt): those not chained yet are reported as unchained until it is finished.'));
+        }
+
+        return $report;
     }
 
     /**
@@ -191,7 +198,8 @@ final readonly class IntegrityManager
      * Seals the last entry of an audit table: a signed checkpoint of its id and hash. Returns null when the last
      * checkpoint of the table already seals it.
      *
-     * @throws \LogicException             without signing key: anyone could write an unsigned seal
+     * @throws \LogicException             without signing key (anyone could write an unsigned seal), or while an
+     *                                     adoption is in progress
      * @throws CheckpointDispatchException when a listener of CheckpointCreatedEvent fails: the checkpoint is stored
      */
     public function seal(string $auditTable): ?Checkpoint
@@ -216,6 +224,7 @@ final readonly class IntegrityManager
      * hash of its content now, so that the verification tells this change from a tampering. The chain is not rewritten.
      *
      * @throws InvalidArgumentException    when the entry does not exist or is not chained
+     * @throws \LogicException             while an adoption is in progress
      * @throws CheckpointDispatchException when a listener of CheckpointCreatedEvent fails: the checkpoint is stored
      */
     public function recordRedaction(string $auditTable, int $entryId): Checkpoint
@@ -249,6 +258,7 @@ final readonly class IntegrityManager
      *
      * @return array{int, list<string>}
      *
+     * @throws \LogicException             while an adoption is in progress
      * @throws CheckpointDispatchException when a listener of CheckpointCreatedEvent fails: the checkpoint is stored
      */
     public function prunePrefix(string $auditTable, \Closure $condition, bool $dryRun = false): array
@@ -328,6 +338,7 @@ final readonly class IntegrityManager
      * @param callable(Connection, string, ?Checkpoint): ?Checkpoint $build receives the head and the last checkpoint
      *
      * @throws InvalidArgumentException    when $build refuses
+     * @throws \LogicException             while an adoption of the old entries of the table is in progress
      * @throws CheckpointDispatchException when a listener fails: the checkpoint is stored
      */
     private function write(string $auditTable, callable $build): ?Checkpoint
@@ -337,8 +348,12 @@ final readonly class IntegrityManager
         /** @var ?Checkpoint $checkpoint */
         $checkpoint = $connection->transaction(function () use ($connection, $auditTable, $build): ?Checkpoint {
             $this->provider->newChainHeads()->lock($connection, [$auditTable]);
-            $head = $this->head($connection, $auditTable);
+            [$head, $adoption] = $this->chain($connection, $auditTable);
             \assert(\is_string($head));
+            // the hashes an adoption is rewriting: a checkpoint would name hashes about to change
+            if (null !== $adoption) {
+                throw new \LogicException(\sprintf('An adoption of the old entries of "%s" is in progress: run audit:integrity:adopt again to finish it, then write its checkpoints.', $auditTable));
+            }
 
             $checkpoints = $this->getCheckpoints($auditTable);
             $last = [] === $checkpoints ? null : $checkpoints[array_key_last($checkpoints)];
@@ -432,11 +447,19 @@ final readonly class IntegrityManager
         } while (self::PAGE_SIZE === \count($rows));
     }
 
-    private function head(Connection $connection, string $auditTable): ?string
+    /**
+     * The chain head of the table (null when it has none yet) and the last old entry of an adoption in progress.
+     *
+     * @return array{?string, ?int}
+     */
+    private function chain(Connection $connection, string $auditTable): array
     {
-        $head = $connection->table($this->configuration->getChainTableName())->where('audit_table', '=', $auditTable)->value('hash');
+        $row = $this->row($connection->table($this->configuration->getChainTableName())->where('audit_table', '=', $auditTable)->first(['hash', 'adoption']));
 
-        return \is_string($head) ? mb_trim($head) : null;
+        return [
+            \is_string($row['hash'] ?? null) ? mb_trim($row['hash']) : null,
+            is_numeric($row['adoption'] ?? null) ? (int) $row['adoption'] : null,
+        ];
     }
 
     private function connection(string $auditTable): Connection

@@ -56,7 +56,7 @@ Then update the schema (`SchemaManager::updateAuditSchema()`): the audit table o
 
 | Table                          | Content |
 |--------------------------------|---------|
-| `{table_prefix}audit_chain`      | The head of each chained audit table: the hash of its last entry |
+| `{table_prefix}audit_chain`      | The head of each chained audit table: the hash of its last entry, and the last old entry of an [adoption](#-adopting-existing-entries) in progress |
 | `{table_prefix}audit_checkpoint` | The checkpoints: seals, prunes and redactions |
 
 Models sharing an audit table must have the same `integrity` value: the provider refuses a configuration where they
@@ -205,7 +205,8 @@ its signed payload. The verification checks each token (CMS signature, certifica
 `integrity_timestamp_trusted_certificates`, time-stamping usage, message imprint) and gives the date of the latest
 (`IntegrityReport::$lastTimestamp`); without trusted certificate, or for a kind of timestamp it does not know, it
 reports the `unverified_timestamps` notice. Once the certificate of an authority has expired, its tokens are reported
-as `untrusted_timestamp`: timestamp with a second authority to keep the checkpoints provable. See
+as `untrusted_timestamp`, unless another authority timestamped the checkpoint (the `superseded_timestamps` notice
+then): timestamp with a second authority to keep the checkpoints provable. See
 [Timestamps](https://damienharper.github.io/auditor-docs/auditor/concepts/integrity#-timestamps).
 
 ## 📌 Anchored copy
@@ -224,8 +225,8 @@ $auditor->getEventDispatcher()->addListener(CheckpointCreatedEvent::class, stati
 $report = $manager->verify('posts_audit', anchored: $log->read());
 ```
 
-Every checkpoint of the copy must be in the database, unchanged (`anchor_mismatch` otherwise); the checkpoints written
-after the last one of the copy are reported by the `unanchored_checkpoints` notice. Any other store (an S3 bucket with
+Every checkpoint of the copy must be in the database, unchanged (`anchor_mismatch` otherwise); the checkpoints of the
+database missing from the copy are reported by the `unanchored_checkpoints` notice. Any other store (an S3 bucket with
 Object Lock, a transparency log) implements `CheckpointPublisherInterface`.
 
 ## 📥 Adopting existing entries
@@ -240,11 +241,20 @@ $manager->seal('posts_audit');
 ```
 
 It freezes those entries as they are when it runs: a change made before proves nothing. Run it right after enabling
-`integrity`, before the first checkpoint: it is refused once a table has one, whose hashes would change. The old
-entries are chained by batches (1,000 by default), one transaction each, while the application keeps writing; an
-interrupted run goes on where it stopped. The entries chained since the activation are then linked again with the head
-of the table locked, each checked first (a broken chain is refused, not laundered): the writes to the table wait
-meanwhile. It updates the `hash` and `previous_hash` columns: run it with a user allowed to.
+`integrity`, before the first checkpoint: it is refused once a table has one, whose hashes would change. The entries
+chained since the activation are checked first, up to the head read at the start (a broken chain is refused, not
+laundered), and nothing is written when a check fails.
+
+The run then records the adoption in `{table_prefix}audit_chain` (the id of the last old entry), with the head locked.
+Until it is finished, no checkpoint can be written (seals, prunes and redactions are refused: they would name hashes
+that the adoption changes), and `verify()` fails with the `adoption_in_progress` notice: the old entries not chained
+yet follow chained ones, so they are reported as `unchained_entry` until the adoption is finished. The old entries are
+chained by batches (1,000 by default), one transaction each, while the application keeps writing. The entries chained
+since the activation are then linked again with the head of the table locked, each checked again: the writes to the
+table wait meanwhile. The head is moved and the adoption cleared in the same transaction. An interrupted run goes on
+where it stopped when it runs again, with the old entries recorded by the first run (the entries written since are
+not old ones). It updates the `hash` and `previous_hash` columns and the `{table_prefix}audit_chain` table: run it with
+a user allowed to.
 
 The legacy columns (`transaction_hash`, `blame_user`, `blame_user_fqdn`, `blame_user_firewall`, `ip`), which
 `Entry::fromArray()` reads whenever a row has them, are part of the hash of an entry once they hold a value: a column

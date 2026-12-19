@@ -264,6 +264,8 @@ final readonly class SchemaManager
 
                 $column->primary();
                 $table->char('hash', 64);
+                // the last old entry of an adoption in progress
+                $table->unsignedBigInteger('adoption')->nullable();
                 $table->dateTime('updated_at');
             });
         }
