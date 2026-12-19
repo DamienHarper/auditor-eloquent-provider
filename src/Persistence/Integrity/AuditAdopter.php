@@ -337,7 +337,9 @@ final readonly class AuditAdopter
      */
     private function assertChainedUpTo(Connection $connection, string $auditTable, int $id, string $expected): void
     {
-        $last = $connection->table($auditTable)->where('id', '<=', $id)->orderByDesc('id')->first(['hash']);
+        // a locking read: the latest committed hash, not the snapshot of the transaction (MySQL and MariaDB in
+        // REPEATABLE READ), in which an abandon committed since the batch read is not seen
+        $last = $connection->table($auditTable)->where('id', '<=', $id)->orderByDesc('id')->lockForUpdate()->first(['hash']);
         $hash = EntryHasher::GENESIS;
         if (null !== $last) {
             $value = ((array) $last)['hash'] ?? null;

@@ -1625,6 +1625,58 @@ final class IntegrityManagerTest extends TestCase
     }
 
     /**
+     * The abandon is committed by another connection once the batch, or the link, has read: a check that read the
+     * snapshot of its transaction (MySQL and MariaDB in REPEATABLE READ) would miss it.
+     */
+    #[DataProvider('provideAnAdoptionStopsOnceAnAbandonUnchainedItsEntriesCases')]
+    public function testAnAdoptionStopsOnceAnAbandonCommittedByAnotherConnectionUnchainedItsEntries(int $check, int $unchained): void
+    {
+        if ('sqlite' === $this->connection()->getDriverName()) {
+            $this->markTestSkipped('Another SQLite connection waits for the write lock of the batch.');
+        }
+
+        $this->rebuild(seed: false);
+        if ('mariadb' === $this->connection()->getDriverName()) {
+            // as chained tables need it there (in REPEATABLE READ, MariaDB refuses the locking read: error 1020)
+            $this->connection()->statement('SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED');
+        }
+
+        foreach (['PT3M', 'PT2M', 'PT1M'] as $age) {
+            $this->insertUnchainedEntry(Author::class, $age);
+        }
+
+        $this->writeBlog();
+        $table = $this->auditTable(Author::class);
+        $before = $this->rows(Author::class);
+        $other = new Manager();
+        $other->addConnection($this->buildConnectionConfig());
+        $otherConnection = $other->getConnection();
+        $pdo = $this->connection()->getPdo();
+        $checks = 0;
+
+        HookedStatement::attach($pdo, '/^select [`"]?hash[`"]? from [`"]?'.$table.'[`"]? where [`"]?id[`"]? <= \? order by [`"]?id[`"]? desc/i', static function () use (&$checks, $check, $unchained, $before, $table, $otherConnection): void {
+            if ($check === ++$checks) {
+                $otherConnection->table($table)->where('id', '=', $before[$unchained]['id'])->update(['hash' => null, 'previous_hash' => null]);
+            }
+        });
+
+        try {
+            new IntegrityManager($this->provider)->adopt($table, 2);
+            $this->fail('An adoption whose entries were unchained must stop.');
+        } catch (\LogicException $logicException) {
+            $this->assertSame(\sprintf('The old entries of "%s" chained by this adoption were unchained by another process (an abandon): run audit:verify.', $table), $logicException->getMessage());
+        } finally {
+            HookedStatement::detach($pdo);
+            $otherConnection->disconnect();
+        }
+
+        $this->assertSame($check, $checks);
+        $rows = $this->rows(Author::class);
+        // the entry unchained by the other connection stays so
+        $this->assertSame([false, 1 === $unchained, true], array_map(static fn (array $row): bool => null === $row['hash'], \array_slice($rows, 0, 3)), 'The batch, or the link, is rolled back.');
+    }
+
+    /**
      * @return iterable<string, array{int, int}>
      */
     public static function provideAnAdoptionStopsOnceAnAbandonUnchainedItsEntriesCases(): iterable
