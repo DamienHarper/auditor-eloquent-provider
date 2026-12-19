@@ -60,6 +60,11 @@
         "type": "doc",
         "id": "providers/eloquent/multi-database",
         "label": "Multi-database"
+      },
+      {
+        "type": "doc",
+        "id": "providers/eloquent/integrity",
+        "label": "Integrity"
       }
     ]
   },

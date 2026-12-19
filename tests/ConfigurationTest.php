@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace DH\Auditor\Provider\Eloquent\Tests;
 
 use DH\Auditor\Exception\InvalidArgumentException;
+use DH\Auditor\Integrity\Timestamp\TimestampVerifier;
 use DH\Auditor\Provider\Eloquent\Configuration;
 use DH\Auditor\Provider\Eloquent\Persistence\Reader\Reader;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Author;
@@ -46,6 +47,22 @@ final class ConfigurationTest extends TestCase
         $this->assertSame('_log', $config->getTableSuffix());
         $this->assertSame(['password', 'remember_token'], $config->getIgnoredColumns());
         $this->assertFalse($config->isViewerEnabled());
+    }
+
+    public function testTheTimestampVerifierGetsTheCertificates(): void
+    {
+        $verifier = new Configuration([
+            'integrity_timestamp_trusted_certificates' => ['/etc/tsa/root.pem'],
+            'integrity_timestamp_untrusted_certificates' => ['/etc/tsa/intermediate.pem'],
+        ])->getTimestampVerifier();
+
+        $this->assertInstanceOf(TimestampVerifier::class, $verifier);
+        $this->assertTrue($verifier->canVerifyAuthorities());
+        $this->assertSame(['/etc/tsa/intermediate.pem'], new \ReflectionProperty(TimestampVerifier::class, 'untrustedCertificates')->getValue($verifier));
+
+        $verifier = new Configuration([])->getTimestampVerifier();
+        $this->assertInstanceOf(TimestampVerifier::class, $verifier);
+        $this->assertFalse($verifier->canVerifyAuthorities(), 'Without trusted certificates, the timestamps are reported as not verified.');
     }
 
     public function testComputeAuditTableName(): void

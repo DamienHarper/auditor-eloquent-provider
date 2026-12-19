@@ -72,6 +72,11 @@ trait BenchSetupTrait
             }
         }
 
+        // BENCH_INTEGRITY=1 chains the audit entries (see docs/providers/eloquent/integrity.md)
+        if ('1' === getenv('BENCH_INTEGRITY')) {
+            $options['integrity'] = true;
+        }
+
         $this->provider = new EloquentProvider(new Configuration($options));
         $this->provider->registerStorageService(new StorageService('default', $this->connection));
         $this->provider->registerAuditingService(new AuditingService('default', $this->connection));

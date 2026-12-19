@@ -11,6 +11,7 @@ use DH\Auditor\Attribute\Ignore;
 use DH\Auditor\Attribute\Mask;
 use DH\Auditor\Attribute\Security;
 use DH\Auditor\Exception\InvalidArgumentException;
+use DH\Auditor\Provider\Eloquent\Tests\Auditing\Attribute\AttributeLoaderTest;
 
 /**
  * Reads PHP attributes (#[Auditable], #[Ignore], #[Security], #[Mask], #[DiffLabel], #[AuditRoot]) from Eloquent
@@ -19,6 +20,8 @@ use DH\Auditor\Exception\InvalidArgumentException;
  *
  * Eloquent models seldom declare a property per column: #[Ignore], #[Mask] and #[DiffLabel] are read on the class
  * (with their "field" argument) as well as on the properties.
+ *
+ * @see AttributeLoaderTest
  */
 final class AttributeLoader
 {
@@ -63,8 +66,8 @@ final class AttributeLoader
 
     /**
      * Merges the configuration read from the attributes with the explicit one: an explicit option wins, except that
-     * the ignored columns and the roots of both are kept, and that the masks and the diff label resolvers are merged
-     * field by field.
+     * the ignored columns and the roots of both are kept, that the masks and the diff label resolvers are merged
+     * field by field, and that an "integrity" option left null keeps the attribute one.
      *
      * @param array<string, mixed> $attributes
      * @param array<mixed>         $explicit
@@ -74,6 +77,11 @@ final class AttributeLoader
     private function merge(array $attributes, array $explicit): array
     {
         $merged = array_replace($attributes, $explicit);
+
+        // an "integrity" option left null keeps the one of #[Auditable]
+        if (null === ($explicit['integrity'] ?? null) && \array_key_exists('integrity', $attributes)) {
+            $merged['integrity'] = $attributes['integrity'];
+        }
 
         foreach (['ignored_columns', 'roots'] as $option) {
             if (\is_array($attributes[$option] ?? null) && \is_array($explicit[$option] ?? null)) {
@@ -91,7 +99,7 @@ final class AttributeLoader
     }
 
     /**
-     * The configuration read from the attributes of a class: its "enabled", "max_age" and "max_entries" options only
+     * The configuration read from the attributes of a class: its "enabled", "max_age", "max_entries" and "integrity" options only
      * when it declares #[Auditable].
      *
      * @return null|array<string, mixed>
@@ -129,6 +137,7 @@ final class AttributeLoader
             // retention policy: an explicit "max_age" or "max_entries" wins key by key (null disables it)
             $config['max_age'] = $auditable->maxAge;
             $config['max_entries'] = $auditable->maxEntries;
+            $config['integrity'] = $auditable->integrity;
         }
 
         $config += [

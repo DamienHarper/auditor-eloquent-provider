@@ -120,7 +120,8 @@ that adds it, then its default becomes `2`. The legacy columns
 (`transaction_hash`, `blame_user`, `blame_user_fqdn`, `blame_user_firewall`, `ip`) are kept and still read:
 `Entry::fromArray()` uses `transaction_hash` as the transaction id of a legacy entry and builds its blame from the
 legacy columns, and `Reader::getAuditsByTransactionId()` finds legacy entries by their `transaction_hash`. Drop the
-legacy columns yourself once you no longer need the legacy entries.
+legacy columns yourself once you no longer need the legacy entries; on a chained table, the legacy columns that
+hold a value are hashed: drop them before [adopting the entries](integrity.md#-adopting-existing-entries), or not at all.
 
 ## 🛠️ Using SchemaManager
 
