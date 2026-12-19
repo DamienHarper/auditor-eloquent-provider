@@ -206,14 +206,18 @@ its signed payload. The verification checks each token (CMS signature, certifica
 (`IntegrityReport::$lastTimestamp`); without trusted certificate, or for a kind of timestamp it does not know, it
 reports the `unverified_timestamps` notice. Once the certificate of an authority has expired, its tokens are reported
 as `untrusted_timestamp`, unless another authority timestamped the checkpoint (the `superseded_timestamps` notice
-then): timestamp with a second authority to keep the checkpoints provable. See
+then): timestamp with a second authority to keep the checkpoints provable. The checkpoints written after the first
+timestamped one that have no timestamp are the `untimestamped_checkpoints` notice (an authority that failed, or
+checkpoints signed again). See
 [Timestamps](https://damienharper.github.io/auditor-docs/auditor/concepts/integrity#-timestamps).
 
 ## 📌 Anchored copy
 
 A copy of the checkpoints kept outside the database finds what the database alone cannot: the last checkpoints
 deleted, then the entries after the last one left rewritten. `NdjsonCheckpointLog` (core) appends each checkpoint to
-a file, one JSON object per line; put it on a write-once storage, or commit it to a Git repository:
+a file, one JSON object per line; put it on a write-once storage, or commit it to a Git repository. Create the file
+once, empty (`touch /mnt/worm/checkpoints.ndjson`): a checkpoint is never appended to a file that does not exist, so
+that a copy that was deleted fails the next publication instead of being started again:
 
 ```php
 use DH\Auditor\Event\CheckpointCreatedEvent;
@@ -227,7 +231,9 @@ $report = $manager->verify('posts_audit', anchored: $log->read());
 
 Every checkpoint of the copy must be in the database, unchanged (`anchor_mismatch` otherwise); the checkpoints of the
 database missing from the copy are reported by the `unanchored_checkpoints` notice. Any other store (an S3 bucket with
-Object Lock, a transparency log) implements `CheckpointPublisherInterface`.
+Object Lock, a transparency log) implements `CheckpointPublisherInterface`. A checkpoint whose publication failed is
+appended with `$log->publishMissing($manager->getCheckpoints('posts_audit'))` (the scheduled seals of auditor-laravel
+do it), never to a copy that does not exist.
 
 ## 📥 Adopting existing entries
 
