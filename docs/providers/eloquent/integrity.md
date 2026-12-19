@@ -261,8 +261,11 @@ The run then records the adoption in `{table_prefix}audit_chain` (the id of the 
 Until it is finished, no checkpoint can be written (seals, prunes and redactions are refused, the dry run of a prune
 too: they would name hashes that the adoption changes), and `verify()` reports the `adoption_in_progress` notice: the
 old entries chained so far are verified as a chain from the genesis, those not chained yet are counted as written
-before the activation, and the entries chained since the activation as a chain of their own, from the genesis. The old entries are chained by batches (1,000 by default), one transaction each, while the application keeps
-writing. The entries chained since the activation are then linked again with the head of the table locked, each
+before the activation, and the entries chained since the activation as a chain of their own, from the genesis. A
+verification that finds a broken link, an unchained entry or a head mismatch while the head or the adoption changed
+under it (an adoption that chained, linked or unchained entries as they were read) is run again from the start, three
+times at most (`IntegrityManager::VERIFY_ATTEMPTS`). The old entries are chained by batches (1,000 by default), one
+transaction each, while the application keeps writing. The entries chained since the activation are then linked again with the head of the table locked, each
 checked again: the writes to the table wait meanwhile. The head is moved and the adoption cleared in the same
 transaction. An interrupted run goes on where it stopped when it runs again, with the old entries recorded by the first
 run (the entries written since are not old ones), once it has checked the old entries that run chained: changed

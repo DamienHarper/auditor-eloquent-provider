@@ -28,6 +28,7 @@ use DH\Auditor\Provider\Eloquent\Persistence\Integrity\IntegrityManager;
 use DH\Auditor\Provider\Eloquent\Persistence\Retention\RetentionPruner;
 use DH\Auditor\Provider\Eloquent\Persistence\Schema\SchemaManager;
 use DH\Auditor\Provider\Eloquent\Service\StorageService;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\HookedStatement;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Integrity\FakeTimestampAuthority;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Author;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\ChainedTag;
@@ -859,6 +860,133 @@ final class IntegrityManagerTest extends TestCase
         $report = $this->verify(Author::class);
         $this->assertTrue($report->isValid(), (string) json_encode($report->toArray()));
         $this->assertSame(3 + $chained, $report->entries);
+    }
+
+    public function testAVerificationDuringWhichAnAdoptionRunsIsRunAgain(): void
+    {
+        $this->rebuild(seed: false);
+        $this->insertUnchainedEntry(Author::class, 'PT2M');
+        $this->insertUnchainedEntry(Author::class, 'PT1M');
+        $this->writeBlog();
+        $table = $this->auditTable(Author::class);
+        $manager = new IntegrityManager($this->provider);
+        $pdo = $this->connection()->getPdo();
+        $pattern = '/^select \* from [`"]?'.$table.'[`"]? where [`"]?id[`"]? > /i';
+        $walks = 0;
+
+        // another process adopts the old entries once the head is read: the entries read no longer end with it
+        HookedStatement::attach($pdo, $pattern, static function () use (&$walks, $manager, $pdo, $pattern, $table): void {
+            if (1 === ++$walks) {
+                HookedStatement::detach($pdo);
+
+                try {
+                    $manager->adopt($table);
+                } finally {
+                    HookedStatement::attach($pdo, $pattern, static function () use (&$walks): void {
+                        ++$walks;
+                    });
+                }
+            }
+        });
+
+        try {
+            $report = $manager->verify($table);
+        } finally {
+            HookedStatement::detach($pdo);
+        }
+
+        $this->assertTrue($report->isValid(), (string) json_encode($report->toArray()));
+        $this->assertSame(0, $report->entriesBeforeActivation);
+        $this->assertSame(\count($this->rows(Author::class)), $report->entries);
+        $this->assertSame(2, $walks, 'Verified again once.');
+    }
+
+    /**
+     * @param array<string, ?string> $change
+     */
+    #[DataProvider('provideAVerificationIsRunAgainOnlyForTheViolationsOfARaceCases')]
+    public function testAVerificationIsRunAgainOnlyForTheViolationsOfARace(array $change, bool $again): void
+    {
+        $this->writeBlog();
+        $table = $this->auditTable(Author::class);
+        $chain = $this->configuration()->getChainTableName();
+        $rows = $this->rows(Author::class);
+        $head = $this->head(Author::class);
+        $connection = $this->connection();
+        $pdo = $connection->getPdo();
+        $walks = 0;
+        if (isset($change['previous_hash']) && 'link' === $change['previous_hash']) {
+            // linked after another entry, with the hash that this link gives
+            $change = ['previous_hash' => $rows[0]['previous_hash'], 'hash' => EntryHasher::hash($rows[1], (string) $rows[0]['previous_hash'])];
+        }
+
+        // the second entry changed while the head moves to the first one (a head that the entries read hold), then put back
+        HookedStatement::attach($pdo, '/^select \* from [`"]?'.$table.'[`"]? where [`"]?id[`"]? > /i', static function () use (&$walks, $change, $rows, $head, $table, $chain, $connection): void {
+            $values = 1 === ++$walks ? $change : array_intersect_key($rows[1], $change);
+            $connection->table($table)->where('id', '=', $rows[1]['id'])->update($values);
+            $connection->table($chain)->where('audit_table', '=', $table)->update(['hash' => 1 === $walks ? $rows[0]['hash'] : $head]);
+        });
+
+        try {
+            $report = new IntegrityManager($this->provider)->verify($table);
+        } finally {
+            HookedStatement::detach($pdo);
+        }
+
+        $this->assertSame($again ? 2 : 1, $walks);
+        $this->assertSame($again, $report->isValid(), (string) json_encode($report->toArray()));
+    }
+
+    /**
+     * @return iterable<string, array{array<string, ?string>, bool}>
+     */
+    public static function provideAVerificationIsRunAgainOnlyForTheViolationsOfARaceCases(): iterable
+    {
+        yield 'a broken link' => [['previous_hash' => 'link'], true];
+
+        yield 'an unchained entry' => [['hash' => null, 'previous_hash' => null], true];
+
+        yield 'a modified entry' => [['diffs' => '{}'], false];
+    }
+
+    public function testAVerificationIsRunAgainAFewTimesAtMost(): void
+    {
+        $this->writeBlog();
+        $table = $this->auditTable(Author::class);
+        $chain = $this->configuration()->getChainTableName();
+        $manager = new IntegrityManager($this->provider);
+        $connection = $this->connection();
+        $pdo = $connection->getPdo();
+        $walks = 0;
+
+        // a head that another process keeps moving: the verification fails each time
+        $connection->table($chain)->where('audit_table', '=', $table)->update(['hash' => hash('sha256', 'forged')]);
+        HookedStatement::attach($pdo, '/^select \* from [`"]?'.$table.'[`"]? where [`"]?id[`"]? > /i', static function () use (&$walks, $table, $chain, $connection): void {
+            ++$walks;
+            $connection->table($chain)->where('audit_table', '=', $table)->update(['hash' => hash('sha256', (string) $walks)]);
+        });
+
+        try {
+            $report = $manager->verify($table);
+        } finally {
+            HookedStatement::detach($pdo);
+        }
+
+        $this->assertFindings([[ViolationKind::HeadMismatch, null]], $report);
+        $this->assertSame(IntegrityManager::VERIFY_ATTEMPTS, $walks);
+
+        // a violation under a head that does not move is reported at once, as one that a race cannot cause
+        $walks = 0;
+        HookedStatement::attach($pdo, '/^select \* from [`"]?'.$table.'[`"]? where [`"]?id[`"]? > /i', static function () use (&$walks): void {
+            ++$walks;
+        });
+
+        try {
+            $this->assertFindings([[ViolationKind::HeadMismatch, null]], $manager->verify($table));
+            $this->assertSame(1, $walks);
+        } finally {
+            HookedStatement::detach($pdo);
+        }
     }
 
     #[DataProvider('provideAnInterruptedAdoptionGoesOnCases')]

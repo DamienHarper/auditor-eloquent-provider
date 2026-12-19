@@ -40,6 +40,11 @@ final readonly class IntegrityManager
      */
     public const int PAGE_SIZE = 1_000;
 
+    /**
+     * Verifications of a table at most, while its chain head or its adoption changes under a verification that fails.
+     */
+    public const int VERIFY_ATTEMPTS = 3;
+
     private Configuration $configuration;
 
     public function __construct(private EloquentProvider $provider)
@@ -99,41 +104,23 @@ final readonly class IntegrityManager
      * the copy of the checkpoints kept outside the database when one is given (of every table, see
      * NdjsonCheckpointLog).
      *
-     * The head is read first: entries written during the verification continue the chain after it.
+     * The head is read first: entries written during the verification continue the chain after it. An adoption of the
+     * old entries (see AuditAdopter) rewrites hashes: a verification that finds a broken link, an unchained entry or a
+     * head mismatch while the head or the adoption changed under it is run again, from the start (VERIFY_ATTEMPTS at
+     * most).
      *
      * @param null|list<Checkpoint> $anchored
      */
     public function verify(string $auditTable, bool $fromLastSeal = false, ?array $anchored = null): IntegrityReport
     {
         $connection = $this->connection($auditTable);
-        [$head, $adoption] = $this->chain($connection, $auditTable);
-        $checkpoints = $this->getCheckpoints($auditTable);
-
-        $from = null;
-        if ($fromLastSeal) {
-            foreach (array_reverse($checkpoints) as $checkpoint) {
-                if (CheckpointKind::Seal === $checkpoint->kind && null !== $checkpoint->entryId) {
-                    $from = $checkpoint;
-
-                    break;
-                }
+        for ($attempt = 1;; ++$attempt) {
+            $chain = $this->chain($connection, $auditTable);
+            $report = $this->verifyChain($connection, $auditTable, $chain, $fromLastSeal, $anchored);
+            if ($attempt >= self::VERIFY_ATTEMPTS || !self::mayBeAnAdoptionRace($report) || $this->chain($connection, $auditTable) === $chain) {
+                return $report;
             }
         }
-
-        $report = new ChainVerifier($this->configuration->getCheckpointSigner(), $this->configuration->getTimestampVerifier())->verify(
-            $auditTable,
-            $this->entries($connection, $auditTable, $from instanceof Checkpoint ? (int) $from->entryId : 0),
-            $checkpoints,
-            $head,
-            $from,
-            $anchored,
-            $adoption,
-        );
-        if (null !== $adoption) {
-            $report->add(new Violation(ViolationKind::AdoptionInProgress, 'An adoption of the old entries is in progress (audit:integrity:adopt): until it is finished, those not chained yet are counted as written before integrity was enabled, and the entries chained since are verified as a chain of their own.'));
-        }
-
-        return $report;
     }
 
     /**
@@ -363,6 +350,57 @@ final readonly class IntegrityManager
         }
 
         return $checkpoints;
+    }
+
+    /**
+     * Whether the report has a violation that an adoption chaining, linking or unchaining entries during the
+     * verification can cause.
+     */
+    private static function mayBeAnAdoptionRace(IntegrityReport $report): bool
+    {
+        foreach ($report->getViolations() as $violation) {
+            if (\in_array($violation->kind, [ViolationKind::BrokenLink, ViolationKind::HeadMismatch, ViolationKind::UnchainedEntry], true)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param array{?string, ?int}  $chain
+     * @param null|list<Checkpoint> $anchored
+     */
+    private function verifyChain(Connection $connection, string $auditTable, array $chain, bool $fromLastSeal, ?array $anchored): IntegrityReport
+    {
+        [$head, $adoption] = $chain;
+        $checkpoints = $this->getCheckpoints($auditTable);
+
+        $from = null;
+        if ($fromLastSeal) {
+            foreach (array_reverse($checkpoints) as $checkpoint) {
+                if (CheckpointKind::Seal === $checkpoint->kind && null !== $checkpoint->entryId) {
+                    $from = $checkpoint;
+
+                    break;
+                }
+            }
+        }
+
+        $report = new ChainVerifier($this->configuration->getCheckpointSigner(), $this->configuration->getTimestampVerifier())->verify(
+            $auditTable,
+            $this->entries($connection, $auditTable, $from instanceof Checkpoint ? (int) $from->entryId : 0),
+            $checkpoints,
+            $head,
+            $from,
+            $anchored,
+            $adoption,
+        );
+        if (null !== $adoption) {
+            $report->add(new Violation(ViolationKind::AdoptionInProgress, 'An adoption of the old entries is in progress (audit:integrity:adopt): until it is finished, those not chained yet are counted as written before integrity was enabled, and the entries chained since are verified as a chain of their own.'));
+        }
+
+        return $report;
     }
 
     /**
