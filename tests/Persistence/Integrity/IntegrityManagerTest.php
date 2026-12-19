@@ -1506,6 +1506,223 @@ final class IntegrityManagerTest extends TestCase
         $this->assertTrue($this->verify(Author::class)->isValid());
     }
 
+    public function testAnAdoptionInProgressIsAbandonedByBatchesFromTheLastOldEntryDown(): void
+    {
+        $this->rebuild(seed: false);
+        foreach (['PT3M', 'PT2M', 'PT1M'] as $age) {
+            $this->insertUnchainedEntry(Author::class, $age);
+        }
+
+        $this->writeBlog();
+        $before = $this->rows(Author::class);
+        $table = $this->auditTable(Author::class);
+        $manager = new IntegrityManager($this->provider);
+
+        // the old entries chained by a run that could not link the others
+        $this->connection()->table($this->configuration()->getChainTableName())->where('audit_table', '=', $table)->update(['adoption' => $before[2]['id']]);
+        $previous = EntryHasher::GENESIS;
+        foreach (\array_slice($before, 0, 3) as $row) {
+            $hash = EntryHasher::hash($row, $previous);
+            $this->connection()->table($table)->where('id', '=', $row['id'])->update(['hash' => $hash, 'previous_hash' => $previous]);
+            $previous = $hash;
+        }
+
+        $chained = $this->rows(Author::class);
+
+        // interrupted after its first batch: the last old entry is unchained, the others are still a chain from the genesis
+        $pdo = $this->connection()->getPdo();
+        $batches = 0;
+        HookedStatement::attach($pdo, '/^select [`"]?id[`"]? from [`"]?'.$table.'[`"]? /i', static function () use (&$batches): void {
+            if (2 === ++$batches) {
+                throw new \RuntimeException('interrupted');
+            }
+        });
+
+        try {
+            $manager->abandonAdoption($table, 1);
+            $this->fail('The abandon must be interrupted.');
+        } catch (\RuntimeException $runtimeException) {
+            $this->assertStringStartsWith('interrupted', $runtimeException->getMessage());
+        } finally {
+            HookedStatement::detach($pdo);
+        }
+
+        $rows = $this->rows(Author::class);
+        $this->assertSame([$chained[0], $chained[1], $before[2]], \array_slice($rows, 0, 3));
+        $this->assertTrue($manager->hasAdoptionInProgress($table));
+        $report = $this->verify(Author::class);
+        $this->assertTrue($report->isValid(), (string) json_encode($report->toArray()));
+        $this->assertSame(1, $report->entriesBeforeActivation);
+
+        // and it goes on when it runs again
+        $this->assertSame(2, $manager->abandonAdoption($table, 1));
+        $this->assertFalse($manager->hasAdoptionInProgress($table));
+        $this->assertSame($before, $this->rows(Author::class));
+        $this->assertNull($manager->abandonAdoption($table, 1));
+
+        // in batches of any size
+        $this->assertSame([3, \count($before) - 3], $manager->adopt($table, 2));
+        $this->connection()->table($this->configuration()->getChainTableName())->where('audit_table', '=', $table)->update(['adoption' => $before[2]['id']]);
+        $this->assertSame(3, $manager->abandonAdoption($table, 2));
+        $this->assertSame(\count($before) - 3, \count(array_filter($this->rows(Author::class), static fn (array $row): bool => null !== $row['hash'])), 'The entries since the activation are left chained.');
+
+        try {
+            $manager->abandonAdoption($table, 0);
+            $this->fail('A batch size of 0 must be refused.');
+        } catch (\LogicException $logicException) {
+            $this->assertSame('The batch size must be at least 1.', $logicException->getMessage());
+        }
+    }
+
+    #[DataProvider('provideAnAdoptionStopsOnceAnAbandonUnchainedItsEntriesCases')]
+    public function testAnAdoptionStopsOnceAnAbandonUnchainedItsEntries(int $check, int $unchained): void
+    {
+        $this->rebuild(seed: false);
+        foreach (['PT3M', 'PT2M', 'PT1M'] as $age) {
+            $this->insertUnchainedEntry(Author::class, $age);
+        }
+
+        $this->writeBlog();
+        $table = $this->auditTable(Author::class);
+        $before = $this->rows(Author::class);
+        $connection = $this->connection();
+        $pdo = $connection->getPdo();
+        $checks = 0;
+
+        // an abandon by another process unchains the last old entry committed chained, the adoption still recorded
+        HookedStatement::attach($pdo, '/^select [`"]?hash[`"]? from [`"]?'.$table.'[`"]? where [`"]?id[`"]? <= \? order by [`"]?id[`"]? desc/i', static function () use (&$checks, $check, $unchained, $before, $table, $connection): void {
+            if ($check === ++$checks) {
+                $connection->table($table)->where('id', '=', $before[$unchained]['id'])->update(['hash' => null, 'previous_hash' => null]);
+            }
+        });
+
+        try {
+            new IntegrityManager($this->provider)->adopt($table, 2);
+            $this->fail('An adoption whose entries were unchained must stop.');
+        } catch (\LogicException $logicException) {
+            $this->assertSame(\sprintf('The old entries of "%s" chained by this adoption were unchained by another process (an abandon): run audit:verify.', $table), $logicException->getMessage());
+        } finally {
+            HookedStatement::detach($pdo);
+        }
+
+        $this->assertSame($check, $checks);
+        $rows = $this->rows(Author::class);
+        $this->assertSame(1 === $unchained ? [false, false, true] : [false, false, false], array_map(static fn (array $row): bool => null === $row['hash'], \array_slice($rows, 0, 3)), 'The batch, or the link, is rolled back.');
+        $this->assertSame(\array_slice($before, 3), \array_slice($rows, 3));
+    }
+
+    /**
+     * @return iterable<string, array{int, int}>
+     */
+    public static function provideAnAdoptionStopsOnceAnAbandonUnchainedItsEntriesCases(): iterable
+    {
+        // the check of the second batch (of the third old entry), after the first one, of two, was committed
+        yield 'between two batches' => [2, 1];
+
+        // the check of the link, once the old entries are chained
+        yield 'before the link' => [3, 2];
+    }
+
+    public function testAnEntryChainedWhileTheAdoptionChecksTheChainIsLinked(): void
+    {
+        $this->rebuild(seed: false);
+        $this->insertUnchainedEntry(Author::class, 'PT2M');
+        $this->insertUnchainedEntry(Author::class, 'PT1M');
+        $table = $this->auditTable(Author::class);
+        $chain = $this->configuration()->getChainTableName();
+        $pdo = $this->connection()->getPdo();
+        $reads = 0;
+
+        // the first entry since the activation, committed once the start of the chain is read, before the head
+        HookedStatement::attach($pdo, '/^select [`"]?hash[`"]? from [`"]?'.$chain.'[`"]? /i', static function () use (&$reads, $pdo): void {
+            if (1 === ++$reads) {
+                HookedStatement::detach($pdo);
+                $author = new Author();
+                $author->fullname = 'John';
+                $author->email = 'john@example.com';
+                $author->save();
+            }
+        });
+
+        try {
+            $this->assertSame([2, 1], new IntegrityManager($this->provider)->adopt($table));
+        } finally {
+            HookedStatement::detach($pdo);
+        }
+
+        $report = $this->verify(Author::class);
+        $this->assertTrue($report->isValid(), (string) json_encode($report->toArray()));
+        $this->assertSame(3, $report->entries);
+    }
+
+    public function testAnEntryChainedOnceTheAdoptionReadTheHeadIsLeftToTheLink(): void
+    {
+        $this->rebuild(seed: false);
+        $this->insertUnchainedEntry(Author::class, 'PT2M');
+        $this->insertUnchainedEntry(Author::class, 'PT1M');
+        $table = $this->auditTable(Author::class);
+        $chain = $this->configuration()->getChainTableName();
+        $connection = $this->connection();
+        $pdo = $connection->getPdo();
+        $headRead = false;
+        $saved = false;
+
+        // the first entry since the activation, committed once the head (at the genesis) is read: the checks before the
+        // adoption do not look for it, the link, with the head locked, does
+        HookedStatement::attach($pdo, '/^select (min\([`"]?id[`"]?\) as [`"]?aggregate[`"]?|[`"]?hash[`"]?) from /i', static function (string $sql) use (&$headRead, &$saved, $chain, $connection, $pdo): void {
+            if (str_contains($sql, $chain)) {
+                $headRead = true;
+            } elseif ($headRead && !$saved && str_starts_with(mb_strtolower($sql), 'select min') && 0 === $connection->transactionLevel()) {
+                $saved = true;
+                HookedStatement::detach($pdo);
+                $author = new Author();
+                $author->fullname = 'John';
+                $author->email = 'john@example.com';
+                $author->save();
+            }
+        });
+
+        try {
+            $result = new IntegrityManager($this->provider)->adopt($table);
+        } finally {
+            HookedStatement::detach($pdo);
+        }
+
+        $this->assertFalse($saved, 'The start of the chain is not read again once the head is at the genesis.');
+        $this->assertSame([2, 0], $result);
+        $this->assertTrue($this->verify(Author::class)->isValid());
+    }
+
+    public function testAnAdoptionBatchTakesTheWriteLockBeforeItReadsOnSqlite(): void
+    {
+        if ('sqlite' !== $this->connection()->getDriverName()) {
+            $this->markTestSkipped('SQLite only: the other databases lock rows.');
+        }
+
+        $this->rebuild(seed: false);
+        $this->insertUnchainedEntry(Author::class, 'PT2M');
+        $this->insertUnchainedEntry(Author::class, 'PT1M');
+        $this->writeBlog();
+        $table = $this->auditTable(Author::class);
+        $pdo = $this->connection()->getPdo();
+        $statements = [];
+        HookedStatement::attach($pdo, '/./', static function (string $sql) use (&$statements): void {
+            $statements[] = $sql;
+        });
+
+        try {
+            new IntegrityManager($this->provider)->adopt($table, 1);
+        } finally {
+            HookedStatement::detach($pdo);
+        }
+
+        $locks = array_keys(array_filter($statements, static fn (string $sql): bool => 1 === preg_match('/^update [`"]?\w+[`"]? set [`"]?adoption[`"]? = adoption /i', $sql)));
+        $this->assertCount(3, $locks, 'One per batch: two of one entry, then an empty one.');
+        foreach ($locks as $position) {
+            $this->assertMatchesRegularExpression('/^select \* from [`"]?'.$table.'[`"]? where [`"]?id[`"]? > \? and [`"]?id[`"]? <= \?/i', $statements[$position + 1] ?? '');
+        }
+    }
+
     #[DataProvider('provideACheckpointWrittenDuringTheAdoptionStopsItCases')]
     public function testACheckpointWrittenDuringTheAdoptionStopsIt(bool $beforeTheLink): void
     {

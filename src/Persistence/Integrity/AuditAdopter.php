@@ -10,6 +10,7 @@ use DH\Auditor\Provider\Eloquent\Configuration;
 use DH\Auditor\Provider\Eloquent\EloquentProvider;
 use DH\Auditor\Provider\Eloquent\Tests\Persistence\Integrity\IntegrityManagerTest;
 use Illuminate\Database\Connection;
+use Illuminate\Database\Query\Expression;
 
 /**
  * Chains the entries an audit table holds from before it was chained (`audit:integrity:adopt` of auditor-laravel),
@@ -75,6 +76,8 @@ final readonly class AuditAdopter
         // The head is read after the start: it names every entry committed before
         $start = $this->chainStart($connection, $auditTable, $lastOld);
         $head = $this->head($connection, $auditTable);
+        // the first entry since the activation, committed between the two reads: the head names it
+        $start ??= EntryHasher::GENESIS === $head ? null : $this->chainStart($connection, $auditTable, $lastOld);
         if (null === $start && EntryHasher::GENESIS !== $head) {
             throw new \LogicException(\sprintf('The chain head of "%s" names entries that are missing: run audit:verify.', $auditTable));
         }
@@ -128,6 +131,14 @@ final readonly class AuditAdopter
             do {
                 $count = 0;
                 $connection->transaction(function () use ($connection, $auditTable, $lastOld, $batchSize, &$after, &$previous, &$count): void {
+                    if ('sqlite' === $connection->getDriverName()) {
+                        // the write lock first: a transaction that reads, then writes, is refused at once (SQLITE_BUSY,
+                        // whatever the busy timeout) when another connection wrote since its read
+                        $connection->table($this->configuration->getChainTableName())->where('audit_table', '=', $auditTable)->update(['adoption' => new Expression('adoption')]);
+                    }
+
+                    $before = $after;
+                    $follows = $previous;
                     foreach ($this->rows($connection, $auditTable, $after, $lastOld, $batchSize) as $row) {
                         $hash = $this->hash($row, $previous, $auditTable);
                         $id = (int) self::int($row['id']);
@@ -145,6 +156,9 @@ final readonly class AuditAdopter
                     // the two (a deadlock: the abandon locks the head, then these entries). The row is locked until the
                     // commit only, so the application is not held
                     $this->assertAdoption($connection, $auditTable, $lastOld, lock: true);
+                    // and the entry before the batch still has the hash it follows: an abandon unchains the old entries
+                    // from the last one down, the adoption recorded until it is done
+                    $this->assertChainedUpTo($connection, $auditTable, $before, $follows);
                 });
             } while ($count === $batchSize);
         }
@@ -156,29 +170,45 @@ final readonly class AuditAdopter
 
     /**
      * Abandons an adoption in progress (interrupted, or refused once recorded): the old entries it chained are
-     * unchained again, with the head locked. Returns the number of entries unchained, null without adoption in
-     * progress.
+     * unchained again, from the last one down, by batches with the head locked (the writes to the table wait for one
+     * batch at a time), then the adoption is cleared. The old entries left chained stay a chain from the genesis: an
+     * abandon interrupted goes on when it runs again. Returns the number of entries unchained, null without adoption
+     * in progress.
      */
-    public function abandon(Connection $connection, string $auditTable): ?int
+    public function abandon(Connection $connection, string $auditTable, int $batchSize = self::BATCH_SIZE): ?int
     {
+        if ($batchSize < 1) {
+            throw new \LogicException('The batch size must be at least 1.');
+        }
+
         if (null === $this->adoption($connection, $auditTable)) {
             return null;
         }
 
-        return $connection->transaction(function () use ($connection, $auditTable): ?int {
-            $this->provider->newChainHeads()->lock($connection, [$auditTable]);
-            $adoption = $this->adoption($connection, $auditTable);
-            if (null === $adoption) {
-                // finished meanwhile
-                return null;
-            }
+        $unchained = null;
+        do {
+            $count = $connection->transaction(function () use ($connection, $auditTable, $batchSize): ?int {
+                $this->provider->newChainHeads()->lock($connection, [$auditTable]);
+                $adoption = $this->adoption($connection, $auditTable);
+                if (null === $adoption) {
+                    // finished (or abandoned) meanwhile
+                    return null;
+                }
 
-            // only the adoption chains the entries up to the last old one: the link, which moves the head, clears it
-            $unchained = $connection->table($auditTable)->where('id', '<=', $adoption)->whereNotNull('hash')->update(['hash' => null, 'previous_hash' => null]);
-            $connection->table($this->configuration->getChainTableName())->where('audit_table', '=', $auditTable)->update(['adoption' => null]);
+                // only the adoption chains the entries up to the last old one: the link, which moves the head, clears it
+                $ids = $connection->table($auditTable)->where('id', '<=', $adoption)->whereNotNull('hash')->orderByDesc('id')->limit($batchSize)->pluck('id')->all();
+                if ([] === $ids) {
+                    $connection->table($this->configuration->getChainTableName())->where('audit_table', '=', $auditTable)->update(['adoption' => null]);
 
-            return $unchained;
-        });
+                    return 0;
+                }
+
+                return $connection->table($auditTable)->whereIn('id', $ids)->update(['hash' => null, 'previous_hash' => null]);
+            });
+            $unchained = null === $count ? $unchained : (int) $unchained + $count;
+        } while (null !== $count && 0 !== $count);
+
+        return $unchained;
     }
 
     /**
@@ -193,6 +223,8 @@ final readonly class AuditAdopter
         $chainHeads->lock($connection, [$auditTable]);
         $this->assertNoCheckpoint($connection, $auditTable);
         $this->assertAdoption($connection, $auditTable, $lastOld);
+        // the last old entry still chained as this run chained it: an abandon unchains from it down
+        $this->assertChainedUpTo($connection, $auditTable, $lastOld, $previous);
         $head = $this->head($connection, $auditTable);
 
         $linked = 0;
@@ -289,6 +321,24 @@ final readonly class AuditAdopter
     {
         if ($lastOld !== $this->adoption($connection, $auditTable, $lock)) {
             throw new \LogicException(\sprintf('The adoption of the old entries of "%s" was abandoned or finished by another process: run audit:verify.', $auditTable));
+        }
+    }
+
+    /**
+     * @throws \LogicException when the last entry up to $id (the genesis when there is none) does not have the hash
+     *                         $expected: an abandon (by another process) unchained it
+     */
+    private function assertChainedUpTo(Connection $connection, string $auditTable, int $id, string $expected): void
+    {
+        $last = $connection->table($auditTable)->where('id', '<=', $id)->orderByDesc('id')->first(['hash']);
+        $hash = EntryHasher::GENESIS;
+        if (null !== $last) {
+            $value = ((array) $last)['hash'] ?? null;
+            $hash = \is_string($value) ? mb_trim($value) : '';
+        }
+
+        if ($expected !== $hash) {
+            throw new \LogicException(\sprintf('The old entries of "%s" chained by this adoption were unchained by another process (an abandon): run audit:verify.', $auditTable));
         }
     }
 
