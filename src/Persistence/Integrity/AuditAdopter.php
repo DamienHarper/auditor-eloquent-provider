@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace DH\Auditor\Provider\Eloquent\Persistence\Integrity;
 
+use DH\Auditor\Exception\InvalidArgumentException;
 use DH\Auditor\Integrity\EntryHasher;
 use DH\Auditor\Provider\Eloquent\Configuration;
 use DH\Auditor\Provider\Eloquent\EloquentProvider;
@@ -52,7 +53,7 @@ final readonly class AuditAdopter
         $this->assertNoCheckpoint($connection, $auditTable);
 
         // the last old entry of an interrupted run, or of this one
-        $adoption = self::int($connection->table($this->configuration->getChainTableName())->where('audit_table', '=', $auditTable)->value('adoption'));
+        $adoption = $this->adoption($connection, $auditTable);
         $lastOld = $adoption ?? self::int($connection->table($auditTable)->whereNull('hash')->max('id'));
         if (null === $lastOld) {
             // nothing written before the chain
@@ -70,12 +71,29 @@ final readonly class AuditAdopter
         $old = $connection->table($auditTable)->whereNull('hash')->where('id', '<=', $lastOld)->count();
 
         // checked before anything is written: the entries after the old ones must be a chain from the genesis that ends
-        // with the head (or there are none, and the head is at the genesis); the application keeps writing after it
-        $head = $this->head($connection, $auditTable);
+        // with the head (or there are none, and the head is at the genesis); the application keeps writing after it.
+        // The head is read after the start: it names every entry committed before
         $start = $this->chainStart($connection, $auditTable, $lastOld);
-        $toLink = null === $start ? 0 : $this->walk($connection, $auditTable, $start, $batchSize, $head, stopAtHead: true);
+        $head = $this->head($connection, $auditTable);
         if (null === $start && EntryHasher::GENESIS !== $head) {
             throw new \LogicException(\sprintf('The chain head of "%s" names entries that are missing: run audit:verify.', $auditTable));
+        }
+
+        if (null !== $start && EntryHasher::GENESIS === $head) {
+            throw new \LogicException(\sprintf('The chain head of "%s" is missing although entries are chained: run audit:verify.', $auditTable));
+        }
+
+        $toLink = null === $start ? 0 : $this->walk($connection, $auditTable, $start, $batchSize, $head, stopAtHead: true);
+        // and every old entry can be hashed, so that a run is not stopped by one once the adoption is recorded
+        if (null !== $firstOld) {
+            $after = $firstOld - 1;
+            do {
+                $rows = $this->rows($connection, $auditTable, $after, $lastOld, $batchSize);
+                foreach ($rows as $row) {
+                    $this->hash($row, EntryHasher::GENESIS, $auditTable);
+                    $after = (int) self::int($row['id']);
+                }
+            } while (\count($rows) === $batchSize);
         }
 
         if ($dryRun) {
@@ -99,7 +117,7 @@ final readonly class AuditAdopter
                 $count = 0;
                 $connection->transaction(function () use ($connection, $auditTable, $lastOld, $batchSize, &$after, &$previous, &$count): void {
                     foreach ($this->rows($connection, $auditTable, $after, $lastOld, $batchSize) as $row) {
-                        $hash = EntryHasher::hash($row, $previous);
+                        $hash = $this->hash($row, $previous, $auditTable);
                         $id = (int) self::int($row['id']);
                         if (1 !== $connection->table($auditTable)->where('id', '=', $id)->whereNull('hash')->update(['hash' => $hash, 'previous_hash' => $previous])) {
                             throw new \LogicException(\sprintf('Entry #%d of "%s" was chained by another process: run the command again.', $id, $auditTable));
@@ -116,6 +134,33 @@ final readonly class AuditAdopter
         $linked = $connection->transaction(fn (): int => $this->link($connection, $auditTable, $lastOld, $previous, $batchSize));
 
         return [$old, $linked];
+    }
+
+    /**
+     * Abandons an adoption in progress (interrupted, or refused once recorded): the old entries it chained are
+     * unchained again, with the head locked. Returns the number of entries unchained, null without adoption in
+     * progress.
+     */
+    public function abandon(Connection $connection, string $auditTable): ?int
+    {
+        if (null === $this->adoption($connection, $auditTable)) {
+            return null;
+        }
+
+        return $connection->transaction(function () use ($connection, $auditTable): ?int {
+            $this->provider->newChainHeads()->lock($connection, [$auditTable]);
+            $adoption = $this->adoption($connection, $auditTable);
+            if (null === $adoption) {
+                // finished meanwhile
+                return null;
+            }
+
+            // only the adoption chains the entries up to the last old one: the link, which moves the head, clears it
+            $unchained = $connection->table($auditTable)->where('id', '<=', $adoption)->whereNotNull('hash')->update(['hash' => null, 'previous_hash' => null]);
+            $connection->table($this->configuration->getChainTableName())->where('audit_table', '=', $auditTable)->update(['adoption' => null]);
+
+            return $unchained;
+        });
     }
 
     /**
@@ -139,8 +184,8 @@ final readonly class AuditAdopter
                 throw new \LogicException(\sprintf('The chain head of "%s" names entries that are missing: run audit:verify.', $auditTable));
             }
         } else {
-            $linked = $this->walk($connection, $auditTable, $start, $batchSize, $head, static function (array $row) use ($connection, $auditTable, &$previous): void {
-                $linkedHash = EntryHasher::hash($row, $previous);
+            $linked = $this->walk($connection, $auditTable, $start, $batchSize, $head, function (array $row) use ($connection, $auditTable, &$previous): void {
+                $linkedHash = $this->hash($row, $previous, $auditTable);
                 $connection->table($auditTable)->where('id', '=', self::int($row['id']))->update(['hash' => $linkedHash, 'previous_hash' => $previous]);
                 $previous = $linkedHash;
             });
@@ -187,7 +232,7 @@ final readonly class AuditAdopter
 
                 $hash = \is_string($row['hash'] ?? null) ? mb_trim($row['hash']) : '';
                 $previous = \is_string($row['previous_hash'] ?? null) ? mb_trim($row['previous_hash']) : '';
-                if ($previous !== $expected || EntryHasher::hash($row, $previous) !== $hash) {
+                if ($previous !== $expected || $this->hash($row, $previous, $auditTable) !== $hash) {
                     throw new \LogicException(\sprintf('The chain of "%s" is broken at entry #%s: run audit:verify, adopting would hide it.', $auditTable, self::int($row['id']) ?? '?'));
                 }
 
@@ -206,6 +251,28 @@ final readonly class AuditAdopter
         }
 
         return $count;
+    }
+
+    /**
+     * The last old entry of the adoption in progress, null when there is none.
+     */
+    private function adoption(Connection $connection, string $auditTable): ?int
+    {
+        return self::int($connection->table($this->configuration->getChainTableName())->where('audit_table', '=', $auditTable)->value('adoption'));
+    }
+
+    /**
+     * @param array<string, mixed> $row
+     *
+     * @throws \LogicException when the entry cannot be read
+     */
+    private function hash(array $row, string $previous, string $auditTable): string
+    {
+        try {
+            return EntryHasher::hash($row, $previous);
+        } catch (InvalidArgumentException $invalidArgumentException) {
+            throw new \LogicException(\sprintf('Entry #%s of "%s" cannot be hashed (%s): run audit:verify.', self::int($row['id'] ?? null) ?? '?', $auditTable, $invalidArgumentException->getMessage()), 0, $invalidArgumentException);
+        }
     }
 
     /**

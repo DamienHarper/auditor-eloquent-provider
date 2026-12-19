@@ -1027,8 +1027,7 @@ final class IntegrityManagerTest extends TestCase
         $this->assertNull($this->adoption(Author::class));
     }
 
-    #[DataProvider('provideTheChecksBeforeTheAdoptionStopAtTheHeadTheyReadCases')]
-    public function testTheChecksBeforeTheAdoptionStopAtTheHeadTheyRead(bool $atTheGenesis): void
+    public function testTheChecksBeforeTheAdoptionStopAtTheHeadTheyRead(): void
     {
         // entries written after the head was read: the dry run checks the chain up to that head
         $this->rebuild(seed: false);
@@ -1036,10 +1035,9 @@ final class IntegrityManagerTest extends TestCase
         $this->writeBlog();
         $table = $this->auditTable(Author::class);
         $rows = $this->rows(Author::class);
-        $head = $atTheGenesis ? EntryHasher::GENESIS : $rows[\count($rows) - 2]['hash'];
-        $this->connection()->table($this->configuration()->getChainTableName())->where('audit_table', '=', $table)->update(['hash' => $head]);
+        $this->connection()->table($this->configuration()->getChainTableName())->where('audit_table', '=', $table)->update(['hash' => $rows[\count($rows) - 2]['hash']]);
 
-        $this->assertSame([1, $atTheGenesis ? 0 : \count($rows) - 2], new IntegrityManager($this->provider)->adopt($table, 1, dryRun: true));
+        $this->assertSame([1, \count($rows) - 2], new IntegrityManager($this->provider)->adopt($table, 1, dryRun: true));
 
         // under the lock, the head must end the chain
         $this->expectException(\LogicException::class);
@@ -1048,14 +1046,124 @@ final class IntegrityManagerTest extends TestCase
         new IntegrityManager($this->provider)->adopt($table, 1);
     }
 
+    #[DataProvider('provideAMissingHeadIsRefusedBeforeTheAdoptionCases')]
+    public function testAMissingHeadIsRefusedBeforeTheAdoption(bool $deleted): void
+    {
+        $this->rebuild(seed: false);
+        $this->insertUnchainedEntry(Author::class);
+        $this->writeBlog();
+        $table = $this->auditTable(Author::class);
+        $chain = $this->connection()->table($this->configuration()->getChainTableName())->where('audit_table', '=', $table);
+        $deleted ? $chain->delete() : $chain->update(['hash' => EntryHasher::GENESIS]);
+
+        foreach ([true, false] as $dryRun) {
+            try {
+                new IntegrityManager($this->provider)->adopt($table, dryRun: $dryRun);
+                $this->fail('A missing head must be refused.');
+            } catch (\LogicException $logicException) {
+                $this->assertStringContainsString('The chain head of "'.$table.'" is missing although entries are chained', $logicException->getMessage());
+            }
+        }
+
+        $this->assertNull($this->rows(Author::class)[0]['hash'], 'nothing is written');
+        $this->assertNull($this->adoption(Author::class));
+    }
+
     /**
      * @return iterable<string, array{bool}>
      */
-    public static function provideTheChecksBeforeTheAdoptionStopAtTheHeadTheyReadCases(): iterable
+    public static function provideAMissingHeadIsRefusedBeforeTheAdoptionCases(): iterable
     {
-        yield 'head at an entry' => [false];
+        yield 'deleted' => [true];
 
-        yield 'head at the genesis' => [true];
+        yield 'at the genesis' => [false];
+    }
+
+    public function testAnOldEntryThatCannotBeHashedIsRefusedBeforeTheAdoption(): void
+    {
+        $this->rebuild(seed: false);
+        if (!$this->connection() instanceof SQLiteConnection) {
+            $this->markTestSkipped('A JSON column holds valid JSON only.');
+        }
+
+        $this->insertUnchainedEntry(Author::class, 'PT2M');
+        $this->insertUnchainedEntry(Author::class, 'PT1M');
+        $this->writeBlog();
+        $table = $this->auditTable(Author::class);
+        $rows = $this->rows(Author::class);
+        $this->connection()->table($table)->where('id', '=', $rows[1]['id'])->update(['extra_data' => 'not json']);
+
+        foreach ([true, false] as $dryRun) {
+            try {
+                new IntegrityManager($this->provider)->adopt($table, 1, $dryRun);
+                $this->fail('An entry that cannot be hashed must be refused.');
+            } catch (\LogicException $logicException) {
+                $this->assertStringContainsString('Entry #'.$rows[1]['id'].' of "'.$table.'" cannot be hashed (The "extra_data" column', $logicException->getMessage());
+            }
+        }
+
+        $this->assertNull($this->rows(Author::class)[0]['hash'], 'nothing is written');
+        $this->assertNull($this->adoption(Author::class));
+    }
+
+    public function testAnAdoptionFinishedWhileTheHeadWasLockedIsNotAbandoned(): void
+    {
+        $this->rebuild(seed: false);
+        if (!$this->connection() instanceof SQLiteConnection) {
+            $this->markTestSkipped('The other process is played by an SQLite trigger.');
+        }
+
+        $this->insertUnchainedEntry(Author::class);
+        $this->writeBlog();
+        $table = $this->auditTable(Author::class);
+        $chain = $this->configuration()->getChainTableName();
+        $this->connection()->table($chain)->where('audit_table', '=', $table)->update(['adoption' => $this->rows(Author::class)[0]['id']]);
+        // the head locked once the other run finished
+        $this->connection()->statement(\sprintf('CREATE TRIGGER finished AFTER UPDATE OF hash ON %s BEGIN UPDATE %s SET adoption = NULL; END', $chain, $chain));
+
+        $this->assertNull(new IntegrityManager($this->provider)->abandonAdoption($table));
+    }
+
+    public function testAnAdoptionInProgressCanBeAbandoned(): void
+    {
+        $this->rebuild(seed: false);
+        $this->insertUnchainedEntry(Author::class, 'PT2M');
+        $this->insertUnchainedEntry(Author::class, 'PT1M');
+        $table = $this->auditTable(Author::class);
+        $manager = new IntegrityManager($this->provider);
+        // no head yet: none is created
+        $this->assertFalse($manager->hasAdoptionInProgress($table));
+        $this->assertNull($manager->abandonAdoption($table), 'no adoption in progress');
+        $this->assertNull($this->head(Author::class));
+
+        $this->writeBlog();
+        $before = $this->rows(Author::class);
+        $head = $this->head(Author::class);
+        $this->assertFalse($manager->hasAdoptionInProgress($table));
+        $this->assertNull($manager->abandonAdoption($table), 'no adoption in progress');
+
+        // the old entries chained by a run that could not link the others
+        $this->connection()->table($this->configuration()->getChainTableName())->where('audit_table', '=', $table)->update(['adoption' => $before[1]['id']]);
+        $previous = EntryHasher::GENESIS;
+        foreach (\array_slice($before, 0, 2) as $row) {
+            $hash = EntryHasher::hash($row, $previous);
+            $this->connection()->table($table)->where('id', '=', $row['id'])->update(['hash' => $hash, 'previous_hash' => $previous]);
+            $previous = $hash;
+        }
+
+        $this->assertTrue($manager->hasAdoptionInProgress($table));
+
+        $this->assertSame(2, $manager->abandonAdoption($table));
+        $this->assertFalse($manager->hasAdoptionInProgress($table));
+        $this->assertSame($before, $this->rows(Author::class), 'the table is as before the adoption');
+        $this->assertSame($head, $this->head(Author::class));
+        $report = $this->verify(Author::class);
+        $this->assertTrue($report->isValid(), (string) json_encode($report->toArray()));
+        $this->assertSame(2, $report->entriesBeforeActivation);
+
+        // and the old entries can be adopted again
+        $this->assertSame([2, \count($before) - 2], $manager->adopt($table));
+        $this->assertTrue($this->verify(Author::class)->isValid());
     }
 
     #[DataProvider('provideACheckpointWrittenDuringTheAdoptionStopsItCases')]

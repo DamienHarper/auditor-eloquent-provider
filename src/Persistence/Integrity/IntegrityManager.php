@@ -182,6 +182,24 @@ final readonly class IntegrityManager
     }
 
     /**
+     * Whether an adoption of the old entries of an audit table is in progress (see AuditAdopter): no checkpoint can be
+     * written until it is finished or abandoned.
+     */
+    public function hasAdoptionInProgress(string $auditTable): bool
+    {
+        return null !== $this->chain($this->connection($auditTable), $auditTable)[1];
+    }
+
+    /**
+     * Abandons the adoption in progress of an audit table (see AuditAdopter): the old entries it chained are unchained
+     * again. Returns the number of entries unchained, null when no adoption is in progress.
+     */
+    public function abandonAdoption(string $auditTable): ?int
+    {
+        return new AuditAdopter($this->provider, $this->configuration)->abandon($this->connection($auditTable), $auditTable);
+    }
+
+    /**
      * Refuses to seal without signing key: anyone could write an unsigned seal.
      *
      * @throws \LogicException
