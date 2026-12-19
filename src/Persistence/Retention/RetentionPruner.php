@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace DH\Auditor\Provider\Eloquent\Persistence\Retention;
 
+use DH\Auditor\Exception\CheckpointDispatchException;
 use DH\Auditor\Exception\InvalidArgumentException;
 use DH\Auditor\Model\RetentionPolicy;
 use DH\Auditor\Provider\Eloquent\Configuration;
@@ -121,7 +122,10 @@ final readonly class RetentionPruner
      *
      * @return list<string> the DELETE statements, parameters inlined, for display purposes
      *
-     * @throws InvalidArgumentException when the model has no audit table
+     * @throws InvalidArgumentException    when the model has no audit table
+     * @throws CheckpointDispatchException when the prune checkpoint of a chained table is stored but a listener of
+     *                                     CheckpointCreatedEvent failed: the entries are deleted all the same, the
+     *                                     statements run are in the exception
      */
     public function pruneEntity(string $entity, ?RetentionPolicy $policy, ?\DateTimeImmutable $defaultCutoff, bool $dryRun = false): array
     {
@@ -136,8 +140,15 @@ final readonly class RetentionPruner
 
         // Age-based deletion
         $cutoff = $policy?->getCutoff($this->now()) ?? $defaultCutoff;
+        $failure = null;
         if ($this->configuration()->isChainedAuditTable($auditTable)) {
-            $statements = $this->pruneChain($connection, $auditTable, $cutoff, $policy?->maxEntries, $dryRun);
+            try {
+                $statements = $this->pruneChain($connection, $auditTable, $cutoff, $policy?->maxEntries, $dryRun);
+            } catch (CheckpointDispatchException $checkpointDispatchException) {
+                // the entries are deleted and the checkpoint stored, only its publication failed: the index is pruned too
+                $failure = $checkpointDispatchException;
+                $statements = $checkpointDispatchException->statements;
+            }
         } elseif ($cutoff instanceof \DateTimeImmutable) {
             $statements[] = $this->delete(
                 $connection->table($auditTable)->where('created_at', '<', $cutoff->setTimezone($this->getTimezone())->format(self::DATE_FORMAT)),
@@ -187,6 +198,10 @@ final readonly class RetentionPruner
                         ->whereColumn($auditTable.'.transaction_id', '=', $indexTable.'.transaction_id')),
                 $dryRun,
             );
+        }
+
+        if ($failure instanceof CheckpointDispatchException) {
+            throw $failure->withStatements($statements);
         }
 
         return $statements;

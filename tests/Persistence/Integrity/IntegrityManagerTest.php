@@ -1483,6 +1483,36 @@ final class IntegrityManagerTest extends TestCase
         $this->assertSame(2, $report->entries);
     }
 
+    public function testRetentionWhoseCheckpointIsNotPublishedPrunesTheRootIndexToo(): void
+    {
+        $this->entityOptions = [Comment::class => ['roots' => ['post']]];
+        $this->rebuild(seed: false);
+        $this->dispatchEntry(Comment::class, 'old', 'P40D');
+        $this->dispatchEntry(Comment::class, 'kept', 'P1D');
+        $index = $this->configuration()->getRootIndexTableName();
+        // the row of an entry that the prune deletes
+        $this->connection()->table($index)->insert(['root_class' => Post::class, 'root_id' => '1', 'root_path' => 'post', 'audit_table' => $this->auditTable(Comment::class), 'object_id' => 'gone', 'transaction_id' => 'tx-gone', 'created_at' => '2026-01-01 00:00:00']);
+        $failure = new \RuntimeException('Unreachable storage.');
+        $this->provider->getAuditor()->getEventDispatcher()->addListener(CheckpointCreatedEvent::class, static function () use ($failure): never {
+            throw $failure;
+        });
+        $pruner = new RetentionPruner($this->provider);
+
+        try {
+            $pruner->pruneEntity(Comment::class, null, $pruner->now()->sub(new \DateInterval('P30D')));
+            $this->fail('The failure of the listener is reported.');
+        } catch (CheckpointDispatchException $checkpointDispatchException) {
+            $this->assertSame($failure, $checkpointDispatchException->getPrevious());
+            $this->assertCount(2, $checkpointDispatchException->statements, 'The entries, then the index rows.');
+            $this->assertStringContainsString($this->auditTable(Comment::class), $checkpointDispatchException->statements[0]);
+            $this->assertStringContainsString($index, $checkpointDispatchException->statements[1]);
+        }
+
+        $this->assertSame(['kept'], $this->objectIds(Comment::class));
+        $this->assertSame(0, $this->connection()->table($index)->count());
+        $this->assertCount(1, new IntegrityManager($this->provider)->getCheckpoints($this->auditTable(Comment::class)), 'The prune checkpoint is stored.');
+    }
+
     public function testRetentionByCountKeepsTheChainVerifiable(): void
     {
         $this->rebuild(seed: false);

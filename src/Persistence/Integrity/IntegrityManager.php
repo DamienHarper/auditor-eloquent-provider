@@ -285,7 +285,8 @@ final readonly class IntegrityManager
      * @return array{int, list<string>}
      *
      * @throws \LogicException             while an adoption is in progress
-     * @throws CheckpointDispatchException when a listener of CheckpointCreatedEvent fails: the checkpoint is stored
+     * @throws CheckpointDispatchException when a listener of CheckpointCreatedEvent fails: the checkpoint is stored, the
+     *                                     entries deleted (the statements run are in the exception)
      */
     public function prunePrefix(string $auditTable, \Closure $condition, bool $dryRun = false): array
     {
@@ -312,7 +313,7 @@ final readonly class IntegrityManager
         }
 
         $result = [0, []];
-        $this->write($auditTable, function (Connection $connection, string $head, ?Checkpoint $last) use ($auditTable, $condition, $prefixOf, &$result): ?Checkpoint {
+        $build = function (Connection $connection, string $head, ?Checkpoint $last) use ($auditTable, $condition, $prefixOf, &$result): ?Checkpoint {
             [$firstKept, $prefix] = $prefixOf($connection);
             $lastDeleted = $this->row($prefix()->select(['id', 'hash'])->orderByDesc('id')->first());
             if (null === $lastDeleted) {
@@ -335,7 +336,14 @@ final readonly class IntegrityManager
                 'deleted' => $deleted,
                 'condition' => $this->where($matched),
             ]);
-        });
+        };
+
+        try {
+            $this->write($auditTable, $build);
+        } catch (CheckpointDispatchException $checkpointDispatchException) {
+            // committed: the entries are deleted
+            throw $checkpointDispatchException->withStatements($result[1]);
+        }
 
         return $result;
     }
