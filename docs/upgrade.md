@@ -20,6 +20,12 @@ tables of the chain heads, the checkpoints and the verification records.
 - `Reader` implements the core `IntegrityStatusReaderInterface`: the integrity status of each chained table, as the
   last verification record left it.
 
+### Before turning integrity on
+
+- **Isolation level**: PostgreSQL needs `READ COMMITTED` (its default), MariaDB 11.6 and later `READ COMMITTED` or
+  `innodb_snapshot_isolation=OFF` (see [Isolation level](providers/eloquent/integrity.md#isolation-level)).
+- **ext-sodium** is needed to sign and verify.
+
 ## ⬆️ Upgrading to 1.2
 
 1.2 needs `damienharper/auditor` 5.2 and no schema change: update the packages, then check the points below.
