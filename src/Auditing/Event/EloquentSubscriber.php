@@ -489,12 +489,14 @@ final class EloquentSubscriber implements ResetInterface
      */
     private function process(Transaction $transaction, Connection $connection): void
     {
-        $chainHeads = $this->provider->createChainHeads();
+        $chainHeads = $this->provider->createChainHeads($connection);
         if (!$chainHeads instanceof ChainHeads) {
             $this->write($transaction);
 
             return;
         }
+
+        $chainHeads->addTransaction($transaction->getTransactionId());
 
         $ownTransaction = !$connection->getPdo()->inTransaction();
         if ($ownTransaction) {

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace DH\Auditor\Provider\Eloquent\Tests\Persistence\Integrity;
 
+use DH\Auditor\Event\LifecycleEvent;
 use DH\Auditor\Exception\InvalidArgumentException;
 use DH\Auditor\Integrity\Checkpoint;
 use DH\Auditor\Integrity\KeyPair;
@@ -29,7 +30,9 @@ use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Events\Dispatcher;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Small;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
+use Symfony\Component\Uid\Ulid;
 
 /**
  * Chained audit tables stored by two storages, each on the connection of the models it audits: Author on the default
@@ -83,6 +86,94 @@ final class MultipleStoragesTest extends TestCase
         $violations = $manager->verify('writers_audit')->getViolations();
         $this->assertSame([ViolationKind::ModifiedEntry], array_map(static fn (Violation $violation): ViolationKind => $violation->kind, $violations));
         $this->assertTrue($manager->verify('authors_audit')->isValid());
+    }
+
+    /**
+     * The audit table of a model is created on every storage, but only chained (and its driver checked) on the one
+     * that stores the model; a table already chained there is not taken for a table whose "integrity" is off.
+     */
+    public function testAnAuditTableIsOnlyChainedOnTheStorageOfItsModels(): void
+    {
+        $this->build(Writer::class);
+        new SchemaManager($this->provider)->updateAuditSchema();
+
+        $columns = static fn (string $connection, string $table): bool => Manager::schema($connection)->hasColumn($table, 'hash');
+        $this->assertTrue($columns('default', 'authors_audit'));
+        $this->assertFalse($columns('second', 'authors_audit'), 'Author is not stored on the second storage.');
+        $this->assertTrue($columns('second', 'writers_audit'));
+        $this->assertFalse($columns('default', 'writers_audit'), 'Writer is not stored on the default storage.');
+
+        // say, chained there before the storage mapper moved Writer: the update leaves it as it is
+        Manager::schema()->table('writers_audit', static function (Blueprint $table): void {
+            $table->char('hash', 64)->nullable();
+        });
+        new SchemaManager($this->provider)->updateAuditSchema();
+        $this->assertTrue($columns('default', 'writers_audit'));
+        $this->assertFalse(Manager::schema()->hasColumn('writers_audit', 'previous_hash'), 'Not chained by the update either.');
+        $this->assertFalse($columns('second', 'authors_audit'));
+    }
+
+    /**
+     * An entry dispatched by hand while another connection commits (here by a listener of its audit events) is linked
+     * in a transaction of its own connection, as at any other time, never in the insert buffer of the other commit:
+     * it is kept when that commit fails.
+     */
+    #[TestWith([0, false])]
+    #[TestWith(['auto', false])]
+    #[TestWith([0, true])]
+    #[TestWith(['auto', true])]
+    public function testAnEntryDispatchedByHandWhileAnotherConnectionCommitsIsLinkedApart(int|string $batchSize, bool $commitFails): void
+    {
+        $this->build(Writer::class, options: ['batch_size' => $batchSize]);
+        new SchemaManager($this->provider)->updateAuditSchema();
+        $dispatcher = $this->provider->getAuditor()->getEventDispatcher();
+        $dispatched = false;
+        $authors = 0;
+        // dispatched with the second entry of the commit: the first one is in its buffer, the next ones too
+        $dispatcher->addListener(LifecycleEvent::class, static function (LifecycleEvent $event) use ($dispatcher, &$dispatched, &$authors, $commitFails): void {
+            if (Author::class !== $event->getPayload()['entity'] || 2 !== ++$authors) {
+                return;
+            }
+
+            $dispatched = true;
+            $dispatcher->dispatch(new LifecycleEvent([
+                'entity' => Writer::class,
+                'table' => 'writers_audit',
+                'schema_version' => 2,
+                'type' => 'update',
+                'object_id' => '1',
+                'discriminator' => null,
+                'transaction_id' => (string) new Ulid(),
+                'diffs' => '{"source":{"id":"1"},"changes":{"name":{"old":null,"new":"Jane Doe"}}}',
+                'extra_data' => null,
+                'blame_id' => null,
+                'blame' => null,
+                'created_at' => '2026-12-19 21:00:00.000000',
+            ]));
+            if ($commitFails) {
+                throw new \RuntimeException('Refused.');
+            }
+        });
+
+        try {
+            Manager::connection()->transaction(static function (): void {
+                foreach (['John', 'Jane', 'Jim'] as $name) {
+                    Author::query()->create(['fullname' => $name.' Doe', 'email' => mb_strtolower($name).'@example.com']);
+                }
+            });
+            $this->assertFalse($commitFails);
+        } catch (\RuntimeException $runtimeException) {
+            $this->assertTrue($commitFails);
+            $this->assertSame('Refused.', $runtimeException->getMessage());
+        }
+
+        $this->assertTrue($dispatched);
+        $manager = new IntegrityManager($this->provider);
+        foreach (['authors_audit' => $commitFails ? 0 : 3, 'writers_audit' => 1] as $table => $entries) {
+            $report = $manager->verify($table);
+            $this->assertTrue($report->isValid(), $table);
+            $this->assertSame($entries, $report->entries, $table);
+        }
     }
 
     /**
@@ -160,9 +251,10 @@ final class MultipleStoragesTest extends TestCase
 
     /**
      * @param class-string<Model>       $model
-     * @param list<class-string<Model>> $others more models of the default connection
+     * @param list<class-string<Model>> $others  more models of the default connection
+     * @param array<string, mixed>      $options more options of the provider
      */
-    private function build(string $model, array $others = []): void
+    private function build(string $model, array $others = [], array $options = []): void
     {
         $capsule = new Manager();
         $capsule->addConnection(['driver' => 'sqlite', 'database' => ':memory:', 'prefix' => '']);
@@ -190,6 +282,7 @@ final class MultipleStoragesTest extends TestCase
         $this->provider = new EloquentProvider($this->createProviderConfiguration([
             'integrity' => true,
             'integrity_signing_key' => KeyPair::generate()->secretKey,
+            ...$options,
         ]));
         foreach (['default', 'second'] as $name) {
             $this->provider->registerStorageService(new StorageService($name, Manager::connection($name)));

@@ -217,28 +217,29 @@ final class EloquentProvider extends AbstractProvider implements ResetInterface
     }
 
     /**
-     * New chain heads for a database transaction, null when no audit table is chained.
+     * New chain heads for the database transaction of $connection, null when no audit table is chained.
      *
      * @internal
      */
-    public function createChainHeads(): ?ChainHeads
+    public function createChainHeads(?Connection $connection = null): ?ChainHeads
     {
         \assert($this->configuration instanceof Configuration);   // helps PHPStan
 
-        return $this->configuration->hasIntegrity() ? $this->newChainHeads() : null;
+        return $this->configuration->hasIntegrity() ? $this->newChainHeads(connection: $connection) : null;
     }
 
     /**
      * New chain heads, e.g. to write a checkpoint. Without $remember, the heads found are not remembered for the next
-     * transactions (by a transaction that does not commit once its entries are written).
+     * transactions (by a transaction that does not commit once its entries are written). With $connection, the heads
+     * of another connection are refused.
      *
      * @internal
      */
-    public function newChainHeads(bool $remember = true): ChainHeads
+    public function newChainHeads(bool $remember = true, ?Connection $connection = null): ChainHeads
     {
         \assert($this->configuration instanceof Configuration);   // helps PHPStan
 
-        return new ChainHeads($this->configuration->getChainTableName(), $remember ? $this->knownHeads : null);
+        return new ChainHeads($this->configuration->getChainTableName(), $remember ? $this->knownHeads : null, $connection);
     }
 
     /**
@@ -309,8 +310,9 @@ final class EloquentProvider extends AbstractProvider implements ResetInterface
 
         \assert($this->configuration instanceof Configuration);
         $isChained = $this->configuration->isChainedAuditTable($auditTable);
-        if ($isChained && !$this->chainHeads instanceof ChainHeads) {
-            // written outside of a commit (e.g. by a listener): its chain head is locked and saved around it
+        if ($isChained && $this->isPersistedApart($entity, $payload['transaction_id'] ?? null)) {
+            // written outside of a commit (e.g. by a listener, also while another connection commits): its chain head
+            // is locked and saved around it
             $this->persistLinked($event, $entity);
 
             return;
@@ -545,6 +547,21 @@ final class EloquentProvider extends AbstractProvider implements ResetInterface
     }
 
     /**
+     * Whether an entry of a chained audit table is persisted apart from the commit in progress: there is none, or it
+     * commits another connection and the entry is not one of its transactions (an entry dispatched by hand). An entry
+     * of that transaction stored on another connection is refused when its head is locked.
+     */
+    private function isPersistedApart(string $entity, mixed $transactionId): bool
+    {
+        if (!$this->chainHeads instanceof ChainHeads) {
+            return true;
+        }
+
+        return !$this->chainHeads->accepts($this->getStorageServiceForEntity($entity)->getConnection())
+            && !$this->chainHeads->hasTransaction($transactionId);
+    }
+
+    /**
      * Persists an entry of a chained audit table outside of a commit: its chain head is locked and saved around it,
      * in a database transaction of its own when none is active.
      */
@@ -558,11 +575,14 @@ final class EloquentProvider extends AbstractProvider implements ResetInterface
             // be rolled back
             $chainHeads = $this->newChainHeads(remember: !$inTransaction);
             $previous = $this->useChainHeads($chainHeads);
+            // written now, with its head: never in the buffer of a commit of another connection, written later
+            $previousBuffer = $this->useInsertBuffer(null);
 
             try {
                 $this->persist($event);
                 $chainHeads->save();
             } finally {
+                $this->useInsertBuffer($previousBuffer);
                 $this->useChainHeads($previous);
             }
         };

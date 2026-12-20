@@ -2099,10 +2099,11 @@ final class IntegrityManagerTest extends TestCase
 
     /**
      * An audit table stored on another connection than its model would be written outside of the audited
-     * transaction: its entries are refused, in a transaction of the model connection and in auto-commit mode.
+     * transaction: its entries are refused, in a transaction of the model connection and in auto-commit mode, also
+     * while that other connection has a transaction of its own open (it would commit them apart).
      */
     #[DataProvider('provideEntriesStoredOnAnotherConnectionAreRefusedCases')]
-    public function testEntriesStoredOnAnotherConnectionAreRefused(bool $inTransaction, int|string $batchSize, string $exception): void
+    public function testEntriesStoredOnAnotherConnectionAreRefused(bool $inTransaction, int|string $batchSize, string $exception, bool $otherTransaction = false): void
     {
         $this->rebuild(['batch_size' => $batchSize]);
         $other = new Manager();
@@ -2119,15 +2120,25 @@ final class IntegrityManagerTest extends TestCase
 
         $tag = new Tag();
         $tag->title = 'elsewhere';
-        if ($inTransaction) {
-            $this->connection()->transaction(static fn (): bool => $tag->save());
-        } else {
-            $tag->save();
+        if ($otherTransaction) {
+            $other->getConnection()->beginTransaction();
+        }
+
+        try {
+            if ($inTransaction) {
+                $this->connection()->transaction(static fn (): bool => $tag->save());
+            } else {
+                $tag->save();
+            }
+        } finally {
+            if ($otherTransaction) {
+                $other->getConnection()->rollBack();
+            }
         }
     }
 
     /**
-     * @return iterable<string, array{bool, int|string, class-string<\Throwable>}>
+     * @return iterable<string, array{0: bool, 1: int|string, 2: class-string<\Throwable>, 3?: bool}>
      */
     public static function provideEntriesStoredOnAnotherConnectionAreRefusedCases(): iterable
     {
@@ -2138,6 +2149,10 @@ final class IntegrityManagerTest extends TestCase
         yield 'transaction, one INSERT per entry' => [true, 0, ProviderException::class];
 
         yield 'auto-commit, one INSERT per entry' => [false, 0, ProviderException::class];
+
+        yield 'transaction, another transaction open' => [true, 'auto', \LogicException::class, true];
+
+        yield 'auto-commit, one INSERT per entry, another transaction open' => [false, 0, ProviderException::class, true];
     }
 
     private static function keyPair(): KeyPair
