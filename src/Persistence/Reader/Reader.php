@@ -11,11 +11,13 @@ use DH\Auditor\History\BlameOrigin;
 use DH\Auditor\History\Change;
 use DH\Auditor\History\ChangeExtractor;
 use DH\Auditor\History\ChangeKind;
+use DH\Auditor\Integrity\IntegrityStatus;
 use DH\Auditor\Model\Entry;
 use DH\Auditor\Model\TransactionType;
 use DH\Auditor\Provider\Eloquent\Configuration;
 use DH\Auditor\Provider\Eloquent\EloquentProvider;
 use DH\Auditor\Provider\Eloquent\Persistence\Helper\JsonPlatformHelper;
+use DH\Auditor\Provider\Eloquent\Persistence\Integrity\IntegrityManager;
 use DH\Auditor\Provider\Eloquent\Persistence\Reader\Filter\BlameOriginFilter;
 use DH\Auditor\Provider\Eloquent\Persistence\Reader\Filter\ChangedFieldFilter;
 use DH\Auditor\Provider\Eloquent\Persistence\Reader\Filter\CreatedAtFilter;
@@ -32,11 +34,13 @@ use DH\Auditor\Reader\AuditStatisticsInterface;
 use DH\Auditor\Reader\EntryCount;
 use DH\Auditor\Reader\EntryCriteria;
 use DH\Auditor\Reader\EntryPage;
+use DH\Auditor\Reader\IntegrityStatusReaderInterface;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\QueryException;
 use Symfony\Component\OptionsResolver\Options;
 use Symfony\Component\OptionsResolver\OptionsResolver;
 
-final class Reader implements AuditReaderInterface, AuditStatisticsInterface
+final class Reader implements AuditReaderInterface, AuditStatisticsInterface, IntegrityStatusReaderInterface
 {
     public const int PAGE_SIZE = 50;
 
@@ -91,6 +95,39 @@ final class Reader implements AuditReaderInterface, AuditStatisticsInterface
         sort($entities);
 
         return $entities;
+    }
+
+    /**
+     * The integrity status of the chained audit tables, by readable model (see IntegrityStatusReaderInterface); four
+     * queries per chained table (IntegrityManager::getIntegrityStatus()). A table whose status cannot be read is left
+     * out.
+     *
+     * @return array<string, IntegrityStatus>
+     */
+    public function getIntegrityStatuses(): array
+    {
+        $statuses = new IntegrityManager($this->provider)->getIntegrityStatuses($this->getReadableEntities());
+        ksort($statuses, SORT_STRING);
+
+        return $statuses;
+    }
+
+    /**
+     * The integrity status of the audit table of $entity, null when it is not chained (see
+     * IntegrityStatusReaderInterface); a failed query is an InvalidArgumentException.
+     */
+    public function getIntegrityStatus(string $entity): ?IntegrityStatus
+    {
+        $this->checkAuditable($entity);
+        $this->checkRoles($entity, Security::VIEW_SCOPE);
+
+        try {
+            return new IntegrityManager($this->provider)->getIntegrityStatusOf($entity);
+        } catch (InvalidArgumentException|QueryException $exception) {
+            // the SQL of the failed query, or the entity of another storage whose table has the same name, stays in the
+            // previous exception: the message may reach an agent
+            throw new InvalidArgumentException(\sprintf('The integrity status of "%s" cannot be read.', $entity), 0, $exception);
+        }
     }
 
     /**
