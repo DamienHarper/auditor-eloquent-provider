@@ -6,6 +6,20 @@ description: "Upgrade notes of the auditor Eloquent provider between minor versi
 
 > **What changes between minor versions of the Eloquent provider**
 
+## ⬆️ Upgrading to 1.3
+
+1.3 needs `damienharper/auditor` 5.3. The schema only changes when [integrity](providers/eloquent/integrity.md) is
+turned on (it is off by default): then update the audit tables (`SchemaManager::updateAuditSchema()`, or
+`audit:schema:update` with auditor-laravel), which adds the hash columns to the chained audit tables and creates the
+tables of the chain heads, the checkpoints and the verification records.
+
+### New
+
+- Verifiable integrity: hash chain per audit table, signed checkpoints, `IntegrityManager` (`verify()`, `seal()`,
+  `recordVerification()`…), see [Integrity](providers/eloquent/integrity.md).
+- `Reader` implements the core `IntegrityStatusReaderInterface`: the integrity status of each chained table, as the
+  last verification record left it.
+
 ## ⬆️ Upgrading to 1.2
 
 1.2 needs `damienharper/auditor` 5.2 and no schema change: update the packages, then check the points below.

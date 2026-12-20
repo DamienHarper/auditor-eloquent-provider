@@ -160,7 +160,8 @@ Columns: `id`, `schema_version` (2), `type`, `object_id`, `discriminator`, `tran
 `extra_data` (JSON), `blame_id`, `blame` (JSON: `username`, `user_fqdn`, `user_firewall`, `ip`, plus `impersonator`
 and `via`), `created_at` (microseconds), plus `hash` / `previous_hash` (CHAR(64)) in a chained table.
 `{table_prefix}audit_root` indexes entries under their audit roots; with integrity, `{table_prefix}audit_chain` (head of
-each chained table) and `{table_prefix}audit_checkpoint` (seals, prunes, redactions) are created too.
+each chained table), `{table_prefix}audit_checkpoint` (seals, prunes, redactions) and `{table_prefix}audit_verification`
+(verification records) are created too.
 `SchemaManager::updateAuditSchema()` creates missing tables and **upgrades legacy tables in place** (no migrate
 command): old rows keep `schema_version` 1 and stay readable.
 
@@ -234,10 +235,14 @@ Services for commands or scheduled jobs (auditor-laravel wraps them in `audit:cl
   MySQL any level. MySQL, MariaDB, PostgreSQL and SQLite only. An audit table stored on another connection than its
   model (`storage_mapper`) is refused, and so are two storages with a chained audit table of the same name (schema
   update, integrity commands). A chained table stays chained: `updateAuditSchema()` refuses to turn its
-  `integrity` off (drop its `hash`/`previous_hash` columns and its head to stop chaining it).
+  `integrity` off (to stop chaining it, seal it and keep a copy of its checkpoints and verification records, then drop
+  its `hash`/`previous_hash` columns, its head and its rows of the verification table).
 - `Persistence\Integrity\IntegrityManager`: `getChainedTables()`, `verify($auditTable, fromLastSeal: …)` →
   `IntegrityReport` (`isValid()`, `getViolations()`), `seal()`, `recordRedaction($auditTable, $id)` after a GDPR
-  erasure (the chain is not rewritten). `RetentionPruner` deletes only the start of a chain (`prune` checkpoint).
+  erasure (the chain is not rewritten); `recordVerification($report)` stores a verification record (signed with the
+  signing key), `getLastVerification($auditTable)` reads the one that tells the state (a failure stays until a
+  verification of the whole table passes), `getIntegrityStatus($auditTable, $entity)` the `IntegrityStatus` (state,
+  last seal, entries written since), as the `Reader` does for the entities (`IntegrityStatusReaderInterface`). `RetentionPruner` deletes only the start of a chain (`prune` checkpoint).
 - `CheckpointCreatedEvent` (core) is dispatched after each committed checkpoint: copy it outside the database. A listener that fails becomes a `CheckpointDispatchException` holding the stored checkpoint.
   auditor-laravel adds `audit:verify`, `audit:checkpoint` and `audit:integrity:keygen`.
 

@@ -723,6 +723,14 @@ final class Configuration implements ConfigurationInterface
         return $this->tablePrefix.'audit_checkpoint';
     }
 
+    /**
+     * Name of the table of the verification records (one per storage, see DH\Auditor\Integrity\VerificationRecord).
+     */
+    public function getVerificationTableName(): string
+    {
+        return $this->tablePrefix.'audit_verification';
+    }
+
     public function computeAuditTableName(string $tableName): string
     {
         return $this->tablePrefix.$tableName.$this->tableSuffix;

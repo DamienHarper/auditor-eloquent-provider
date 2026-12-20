@@ -185,9 +185,10 @@ final readonly class SchemaManager
         $existing = array_flip($schema->getColumnListing($auditTableName));
         if (!$configuration->isChainedAuditTable($auditTableName) && [] !== array_intersect_key(self::INTEGRITY_COLUMNS, $existing)) {
             throw new InvalidArgumentException(\sprintf(
-                'The audit table "%s" is chained, but its "integrity" option is off: its new entries would be written without hash, and reported as unchained. Turn the option on again, or stop chaining the table: drop its "hash" and "previous_hash" columns and its row of "%s" (seal it and keep a copy of its checkpoints first).',
+                'The audit table "%s" is chained, but its "integrity" option is off: its new entries would be written without hash, and reported as unchained. Turn the option on again, or stop chaining the table: drop its "hash" and "previous_hash" columns, its row of "%s" and its rows of "%s" (seal it and keep a copy of its checkpoints and verification records first).',
                 $auditTableName,
                 $configuration->getChainTableName(),
+                $configuration->getVerificationTableName(),
             ));
         }
 
@@ -259,7 +260,8 @@ final readonly class SchemaManager
 
     /**
      * Creates the integrity tables of a storage when they are missing: the chain table (the hash of the last entry of
-     * each chained audit table) and the checkpoint table (see DH\Auditor\Integrity\Checkpoint::toRow()).
+     * each chained audit table), the checkpoint table (see DH\Auditor\Integrity\Checkpoint::toRow()) and the
+     * verification table (see DH\Auditor\Integrity\VerificationRecord::toRow()).
      */
     public function createIntegrityTables(StorageService $storageService): void
     {
@@ -307,6 +309,29 @@ final readonly class SchemaManager
                 $table->dateTime('created_at');
 
                 $table->index(['audit_table', 'id'], 'audit_table_'.md5($checkpointTable).'_idx');
+            });
+        }
+
+        $verificationTable = $configuration->getVerificationTableName();
+        if (!$schema->hasTable($verificationTable)) {
+            $schema->create($verificationTable, static function (Blueprint $table) use ($verificationTable): void {
+                $table->bigIncrements('id');
+                $table->string('audit_table', 191);
+                $table->dateTime('verified_at');
+                $table->boolean('valid');
+                // read back from the data, which the signature covers: the column only narrows the reads
+                $table->boolean('from_last_seal')->default(false);
+                $table->unsignedInteger('violation_count');
+                $table->unsignedBigInteger('last_entry_id')->nullable();
+                $table->char('last_hash', 64);
+                // kept as written: the signature covers it
+                $table->text('data');
+                $table->char('key_id', 16)->nullable();
+                $table->string('algorithm', 32)->nullable();
+                // TEXT, as for the checkpoints: a post-quantum signature takes kilobytes
+                $table->text('signature')->nullable();
+
+                $table->index(['audit_table', 'verified_at', 'id'], 'audit_table_'.md5($verificationTable).'_idx');
             });
         }
     }
