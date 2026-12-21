@@ -7,6 +7,7 @@
 [![License](https://poser.pugx.org/damienharper/auditor-eloquent-provider/license)](https://packagist.org/packages/damienharper/auditor-eloquent-provider)
 [![Total Downloads](https://poser.pugx.org/damienharper/auditor-eloquent-provider/downloads)](https://packagist.org/packages/damienharper/auditor-eloquent-provider)
 [![Monthly Downloads](https://poser.pugx.org/damienharper/auditor-eloquent-provider/d/monthly)](https://packagist.org/packages/damienharper/auditor-eloquent-provider)
+[![Sponsor](https://img.shields.io/badge/sponsor-DamienHarper-ea4aaa?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/DamienHarper)
 
 `auditor-eloquent-provider` brings the auditing features of [`auditor`](https://github.com/DamienHarper/auditor) to applications using [Eloquent ORM](https://laravel.com/docs/eloquent), in Laravel or standalone through Illuminate Database.
 
@@ -47,6 +48,12 @@ The documentation is also available as [llms.txt](https://damienharper.github.io
 
 Changelog is available in the [releases](https://github.com/DamienHarper/auditor-eloquent-provider/releases).
 
+
+## Sponsoring
+
+auditor is free and MIT licensed. If you or your company rely on it, [sponsoring its development](https://github.com/sponsors/DamienHarper)
+keeps it maintained and up to date with each Symfony, Laravel, Doctrine and PHP release. Organizations can sponsor
+from their GitHub account and are billed by GitHub. See the [sponsors of auditor](https://damienharper.github.io/auditor-docs/sponsors).
 
 ## Contributing
 `auditor-eloquent-provider` is an open source project. Contributions made by the community are welcome.
