@@ -184,7 +184,7 @@ $reader->getAuditsByTransactionId($ulid);                               // every
 ```
 
 - `createQuery()` options: `object_id`, `type`, `blame_id` (`user_id`), `transaction_id`, `changed_field`,
-  `blame_origin` (`http`, `console`, `messenger`, `system`), `root` (`[RootClass, id, paths?]`), `page`, `page_size`.
+  `blame_origin` (`http`, `console`, `messenger`, `agent`, `system`), `root` (`[RootClass, id, paths?]`), `page`, `page_size`.
 - Filters (`...\Reader\Filter\`): `SimpleFilter`, `DateRangeFilter` (inclusive bounds, compared to the microsecond
   and without conversion: give them in the auditor timezone), `RangeFilter`, `NullFilter`, `JsonFilter`, `ChangedFieldFilter`, `BlameOriginFilter`,
   `ImpersonatorFilter`, `RootFilter`. `ChangedFieldFilter`, `BlameOriginFilter` and `ImpersonatorFilter` need native
