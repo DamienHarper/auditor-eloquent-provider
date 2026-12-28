@@ -6,6 +6,13 @@ description: "Upgrade notes of the auditor Eloquent provider between minor versi
 
 > **What changes between minor versions of the Eloquent provider**
 
+## ⬆️ Upgrading to 1.4
+
+1.4 needs `damienharper/auditor` 5.4 and no schema change.
+
+- `blame_origin` and `BlameOriginFilter` take `BlameOrigin::Agent`: the changes made by the tools of AI agents, written
+  in a `BlameContext::agent()` context.
+
 ## ⬆️ Upgrading to 1.3
 
 1.3 needs `damienharper/auditor` 5.3. The schema only changes when [integrity](providers/eloquent/integrity.md) is
