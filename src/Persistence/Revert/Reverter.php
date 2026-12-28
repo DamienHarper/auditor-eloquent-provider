@@ -1,0 +1,547 @@
+<?php
+
+declare(strict_types=1);
+
+namespace DH\Auditor\Provider\Eloquent\Persistence\Revert;
+
+use DH\Auditor\Blame\BlameContext;
+use DH\Auditor\Exception\InvalidArgumentException;
+use DH\Auditor\Exception\RevertException;
+use DH\Auditor\Model\Entry;
+use DH\Auditor\Model\TransactionType;
+use DH\Auditor\Provider\Eloquent\Configuration;
+use DH\Auditor\Provider\Eloquent\EloquentProvider;
+use DH\Auditor\Provider\Eloquent\Persistence\Reader\Filter\JsonFilter;
+use DH\Auditor\Provider\Eloquent\Persistence\Reader\Filter\TransactionIdFilter;
+use DH\Auditor\Provider\Eloquent\Tests\Persistence\Revert\ReverterTest;
+use DH\Auditor\Revert\ConflictStrategy;
+use DH\Auditor\Revert\Obstacle;
+use DH\Auditor\Revert\ObstacleKind;
+use DH\Auditor\Revert\OperationKind;
+use DH\Auditor\Revert\Reference;
+use DH\Auditor\Revert\ReverterInterface;
+use DH\Auditor\Revert\RevertOperation;
+use DH\Auditor\Revert\RevertPlan;
+use DH\Auditor\Revert\RevertPlanner;
+use Illuminate\Database\Connection;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Query\Builder;
+
+/**
+ * Reverts whole actions: the models a transaction created are deleted, the ones it deleted are created again with
+ * their key, the columns and the many-to-many links it changed are put back.
+ *
+ * The changes go through Eloquent, on models of their own, so that they are audited and that the observers of the
+ * application run: refresh the models already loaded after a revert.
+ *
+ * @see ReverterTest
+ */
+final readonly class Reverter implements ReverterInterface
+{
+    public function __construct(private EloquentProvider $provider) {}
+
+    public function plan(array|string $transactionIds, ConflictStrategy $strategy = ConflictStrategy::Refuse): RevertPlan
+    {
+        $transactionIds = self::ids($transactionIds);
+        $entries = $this->getEntries($transactionIds);
+
+        return $this->prepare($this->store($entries, $this->connection($entries), false), $entries, $transactionIds, $strategy);
+    }
+
+    public function revert(array|string $transactionIds, ConflictStrategy $strategy = ConflictStrategy::Refuse): RevertPlan
+    {
+        $transactionIds = self::ids($transactionIds);
+        $entries = $this->getEntries($transactionIds);
+        $connection = $this->connection($entries);
+        $stack = $this->provider->getAuditor()->getConfiguration()->getBlameContextStack();
+        $object = self::source($entries[0]) ?? new Reference((string) $entries[0]->entity, $entries[0]->objectId);
+
+        try {
+            // the entries are written at the commit, in the blame context of the first change
+            return $stack->run(BlameContext::revert($transactionIds, $stack->current()), fn (): RevertPlan => $connection->transaction(function () use ($connection, $entries, $transactionIds, $strategy, &$object): RevertPlan {
+                $store = $this->store($entries, $connection, true);
+                $plan = $this->prepare($store, $entries, $transactionIds, $strategy);
+                if ([] !== $plan->obstacles) {
+                    throw new RevertException($plan);
+                }
+
+                $removed = \count($this->provider->getCurrentTransaction($connection)?->getRemoved() ?? []);
+                foreach ($plan->operations as $operation) {
+                    $object = $operation->object;
+                    if (false === $this->write($store, $operation)) {
+                        throw self::rejected($transactionIds, $object, 'a listener of the application refused the change');
+                    }
+                }
+
+                $this->checkRemoved($connection, $plan, $removed);
+
+                return $plan;
+            }));
+        } catch (\PDOException $pdoException) {
+            // an unique value taken since, a row of a table without model…
+            if (!str_starts_with((string) $pdoException->getCode(), '23')) {
+                throw $pdoException;
+            }
+
+            throw self::rejected($transactionIds, $object, 'the database refused the change: '.($pdoException->getPrevious() ?? $pdoException)->getMessage(), $pdoException);
+        }
+    }
+
+    public function findAgentRun(string $run): array
+    {
+        $transactionIds = [];
+        foreach ($this->auditTables() as $class) {
+            $query = RevertStore::query($this->provider, $class)->addFilter(new JsonFilter('blame', 'via.data.run', $run, '=', true));
+            foreach ($query->execute() as $entry) {
+                if ('agent' === ($entry->via['type'] ?? null) && null !== $entry->transactionId) {
+                    $transactionIds[$entry->transactionId] ??= $entry->getSortKey();
+                }
+            }
+        }
+
+        asort($transactionIds, SORT_STRING);
+
+        return array_map(strval(...), array_keys($transactionIds));
+    }
+
+    /**
+     * All the entries of the transactions, whatever the roles and the read scope of the current user: an interface that
+     * lets a user revert an action checks that they can read all of it.
+     *
+     * @param list<string> $transactionIds
+     *
+     * @return list<Entry>
+     */
+    public function getEntries(array $transactionIds): array
+    {
+        $entries = [];
+        foreach ($this->auditTables() as $class) {
+            foreach ($transactionIds as $transactionId) {
+                $query = RevertStore::query($this->provider, $class)->addFilter(new TransactionIdFilter($transactionId));
+                array_push($entries, ...$query->execute());
+            }
+        }
+
+        return $entries;
+    }
+
+    /**
+     * A model of each audit table.
+     *
+     * @return list<string>
+     */
+    private function auditTables(): array
+    {
+        $configuration = $this->provider->getConfiguration();
+        \assert($configuration instanceof Configuration);
+        $classes = [];
+        foreach (array_keys($configuration->getEntities()) as $class) {
+            $class = (string) $class;
+            if ($this->provider->hasAuditTable($class)) {
+                $query = RevertStore::query($this->provider, $class);
+                $classes[spl_object_id($query->getConnection()).'.'.$query->getTable()] ??= $class;
+            }
+        }
+
+        return array_values($classes);
+    }
+
+    /**
+     * @param list<string>|string $transactionIds
+     *
+     * @return non-empty-list<string>
+     */
+    private static function ids(array|string $transactionIds): array
+    {
+        $transactionIds = array_values(array_unique((array) $transactionIds));
+        if ([] === $transactionIds || \in_array('', $transactionIds, true)) {
+            throw new InvalidArgumentException('Give the id of the transaction to revert.');
+        }
+
+        return $transactionIds;
+    }
+
+    private static function source(Entry $entry): ?Reference
+    {
+        $class = $entry->getDiffSource()['class'] ?? null;
+
+        return \is_string($class) ? new Reference($class, $entry->objectId) : null;
+    }
+
+    /**
+     * The connection of the models of the entries.
+     *
+     * @param list<Entry> $entries
+     *
+     * @phpstan-assert non-empty-list<Entry> $entries
+     */
+    private function connection(array $entries): Connection
+    {
+        if ([] === $entries) {
+            throw new InvalidArgumentException('There is no audit entry for this transaction.');
+        }
+
+        $connections = [];
+        foreach ($entries as $entry) {
+            $class = self::source($entry)?->class;
+            if (null !== $class && is_subclass_of($class, Model::class)) {
+                $connection = new $class()->getConnection();
+                $connections[spl_object_id($connection)] = $connection;
+            }
+        }
+
+        if (1 !== \count($connections)) {
+            throw new InvalidArgumentException([] === $connections
+                ? 'The audit entries of this transaction name no model, or have the format of an older version: they cannot be reverted.'
+                : 'The models of these transactions belong to several connections: revert them one transaction at a time.');
+        }
+
+        return reset($connections);
+    }
+
+    /**
+     * @param list<Entry> $entries
+     */
+    private function store(array $entries, Connection $connection, bool $lock): RevertStore
+    {
+        $objects = [];
+        foreach ($entries as $entry) {
+            $objects[(string) self::source($entry)] = true;
+        }
+
+        return new RevertStore($this->provider, $connection, $objects, $lock);
+    }
+
+    /**
+     * The plan, its operations in the order they are written, with the obstacles that the database tells.
+     *
+     * @param list<Entry>            $entries
+     * @param non-empty-list<string> $transactionIds
+     */
+    private function prepare(RevertStore $store, array $entries, array $transactionIds, ConflictStrategy $strategy): RevertPlan
+    {
+        $plan = new RevertPlanner($store)->plan($entries, $transactionIds, $strategy);
+
+        /** @var array<string, list<RevertOperation>> $operations */
+        $operations = array_fill_keys(array_column(OperationKind::cases(), 'value'), []);
+        foreach ($plan->operations as $operation) {
+            $operations[$operation->kind->value][] = $operation;
+        }
+
+        array_push($operations['unlink'], ...$this->unlinkDeleted($store, $entries, $operations['delete']));
+
+        // a model is created after the ones it refers to, and deleted before them
+        $plan = new RevertPlan($plan->transactionIds, [
+            ...$operations['unlink'],
+            ...self::sort($operations['create'], static fn (RevertOperation $operation): array => $operation->values),
+            ...$operations['restore'],
+            ...$operations['update'],
+            ...$operations['link'],
+            ...array_reverse(self::sort($operations['delete'], static fn (RevertOperation $operation): array => $operation->previous)),
+        ], $plan->obstacles, $plan->notices);
+
+        $obstacles = $notices = [];
+        foreach ($plan->operations as $operation) {
+            match ($operation->kind) {
+                OperationKind::Create => $this->checkCreated($store, $operation, $obstacles, $notices),
+                OperationKind::Link => $this->checkLinked($store, $operation, $notices),
+                default => null,
+            };
+        }
+
+        $this->checkReferrers($store, $plan, $obstacles);
+
+        return $plan->with($obstacles, $notices);
+    }
+
+    /**
+     * The links that the action made with the models to delete: Eloquent does not remove them with the model.
+     *
+     * @param list<Entry>           $entries
+     * @param list<RevertOperation> $deletions
+     *
+     * @return list<RevertOperation>
+     */
+    private function unlinkDeleted(RevertStore $store, array $entries, array $deletions): array
+    {
+        $deleted = [];
+        foreach ($deletions as $deletion) {
+            $model = $store->find($deletion->object);
+            // a soft deleted model keeps its links
+            if ($model instanceof Model && null === $store->deletedAtColumn($model)) {
+                $deleted[(string) $deletion->object] = $deletion;
+            }
+        }
+
+        $operations = [];
+        foreach ($entries as $entry) {
+            $deletion = $deleted[(string) self::source($entry)] ?? null;
+            $target = Reference::fromSummary($entry->getDiffTarget());
+            $field = $entry->getDiffSource()['field'] ?? null;
+            if (null !== $deletion && TransactionType::Associate->value === $entry->type && $target instanceof Reference && \is_string($field)
+                && true === $store->isLinked($deletion->object, $field, $target)
+            ) {
+                $operations[$deletion->object.'.'.$field.'.'.$target] = new RevertOperation(OperationKind::Unlink, $deletion->object, $deletion->label, field: $field, target: $target);
+            }
+        }
+
+        return array_values($operations);
+    }
+
+    /**
+     * The operations, each after the ones on the objects that its values refer to.
+     *
+     * @param list<RevertOperation>                           $operations
+     * @param \Closure(RevertOperation): array<string, mixed> $values
+     *
+     * @return list<RevertOperation>
+     */
+    private static function sort(array $operations, \Closure $values): array
+    {
+        $byObject = [];
+        foreach ($operations as $operation) {
+            $byObject[(string) $operation->object] = $operation;
+        }
+
+        $sorted = [];
+        $visit = static function (RevertOperation $operation) use (&$visit, &$byObject, &$sorted, $values): void {
+            unset($byObject[(string) $operation->object]);
+            foreach ($values($operation) as $value) {
+                $target = $value instanceof Reference ? $byObject[(string) $value] ?? null : null;
+                if ($target instanceof RevertOperation) {
+                    $visit($target);
+                }
+            }
+
+            $sorted[] = $operation;
+        };
+
+        while ([] !== $byObject) {
+            $visit(reset($byObject));
+        }
+
+        return $sorted;
+    }
+
+    /**
+     * Looks for the values that a model created again needs and nobody knows.
+     *
+     * @param list<Obstacle> $obstacles
+     * @param list<Obstacle> $notices
+     */
+    private function checkCreated(RevertStore $store, RevertOperation $operation, array &$obstacles, array &$notices): void
+    {
+        $object = $operation->object;
+        $model = $store->prototype($object->class);
+        \assert($model instanceof Model);
+        $timestamps = $model->usesTimestamps() ? [$model->getCreatedAtColumn(), $model->getUpdatedAtColumn()] : [];
+        foreach ($store->columns($object->class) as $name => $column) {
+            if ($name === $model->getKeyName() || \array_key_exists($name, $operation->values)) {
+                continue;
+            }
+
+            if ($name === ($timestamps[0] ?? null)) {
+                $notices[] = new Obstacle(ObstacleKind::MissingValue, $object, \sprintf('%s (%s): its value is not in the audit entries, it becomes the date of the revert.', $object, $name), $name);
+            } elseif (!$column['nullable'] && !$column['hasDefault'] && !\in_array($name, $timestamps, true) && !isset($model->getAttributes()[$name])) {
+                $obstacles[] = new Obstacle(ObstacleKind::MissingValue, $object, \sprintf('%s (%s): it needs a value, which is not in the audit entries.', $object, $name), $name);
+            } elseif ($store->isIgnored($model, $name)) {
+                $notices[] = new Obstacle(ObstacleKind::MissingValue, $object, \sprintf('%s (%s): its value is not audited, it is not put back.', $object, $name), $name);
+            }
+        }
+    }
+
+    /**
+     * @param list<Obstacle> $notices
+     */
+    private function checkLinked(RevertStore $store, RevertOperation $operation, array &$notices): void
+    {
+        $model = $store->prototype($operation->object->class);
+        $relation = $model instanceof Model ? $store->relation($model, (string) $operation->field) : null;
+        $columns = array_diff($relation?->getPivotColumns() ?? [], [$relation?->createdAt(), $relation?->updatedAt()]);
+        if ([] !== $columns) {
+            $notices[] = new Obstacle(ObstacleKind::MissingValue, $operation->object, \sprintf('%s (%s): the other columns of its link to %s are not audited, they are not put back: %s.', $operation->object, $operation->field, $operation->target, implode(', ', $columns)), $operation->field);
+        }
+    }
+
+    /**
+     * Looks for the rows that refer to the models to delete, by the foreign keys of the database, and that the plan
+     * leaves there.
+     *
+     * @param list<Obstacle> $obstacles
+     */
+    private function checkReferrers(RevertStore $store, RevertPlan $plan, array &$obstacles): void
+    {
+        /** @var array<string, list<array{Reference, Model}>> $deleted by table */
+        $deleted = [];
+        foreach ($plan->operations as $operation) {
+            $model = OperationKind::Delete === $operation->kind ? $store->find($operation->object) : null;
+            if ($model instanceof Model && null === $store->deletedAtColumn($model)) {
+                $deleted[$model->getTable()][] = [$operation->object, $model];
+            }
+        }
+
+        if ([] === $deleted) {
+            return;
+        }
+
+        $connection = reset($deleted)[0][1]->getConnection();
+        $schema = $connection->getSchemaBuilder();
+        // from Laravel 12 on, the tables of the other schemas are listed too
+        $tables = method_exists($schema, 'getCurrentSchemaListing') ? $schema->getTables($schema->getCurrentSchemaListing()) : $schema->getTables();
+        foreach ($tables as $table) {
+            $table = $store->withoutPrefix($table['name']);
+            foreach ($store->foreignKeys($table) as $column => [$foreignTable, $foreignColumn]) {
+                foreach ($deleted[$foreignTable] ?? [] as [$object, $model]) {
+                    $query = $connection->table($table)->where($column, $model->getAttributes()[$foreignColumn] ?? null);
+                    self::withoutPlanned($query, $store, $plan, $table, $column);
+                    if ($query->exists()) {
+                        $obstacles[] = new Obstacle(ObstacleKind::Referenced, $object, \sprintf('%s: a row of the table "%s" (%s) refers to it, it cannot be deleted.', $object, $table, $column));
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Leaves out the rows of a table that the plan deletes, or makes refer to something else.
+     */
+    private static function withoutPlanned(Builder $query, RevertStore $store, RevertPlan $plan, string $table, string $column): void
+    {
+        $keys = [];
+        foreach ($plan->operations as $operation) {
+            $model = $store->find($operation->object);
+            if (!$model instanceof Model) {
+                continue;
+            }
+
+            if (OperationKind::Unlink === $operation->kind) {
+                $relation = $store->relation($model, (string) $operation->field);
+                if ($relation?->getTable() === $table) {
+                    $query->whereNot(static fn (Builder $query): Builder => $query
+                        ->where($relation->getForeignPivotKeyName(), $model->getAttribute($relation->getParentKeyName()))
+                        ->where($relation->getRelatedPivotKeyName(), $operation->target?->id));
+                }
+            } elseif ($model->getTable() === $table && (OperationKind::Delete === $operation->kind ? null === $store->deletedAtColumn($model) : \array_key_exists($column, $operation->values))) {
+                $keys[$model->getKeyName()][] = $model->getKey();
+            }
+        }
+
+        foreach ($keys as $keyName => $values) {
+            foreach (array_chunk($values, 500) as $chunk) {
+                $query->whereNotIn($keyName, $chunk);
+            }
+        }
+    }
+
+    /**
+     * Writes an operation. Returns false when a listener of the application refused it.
+     */
+    private function write(RevertStore $store, RevertOperation $operation): bool
+    {
+        if (OperationKind::Create === $operation->kind) {
+            return $this->create($store, $operation);
+        }
+
+        $model = $store->find($operation->object);
+        \assert($model instanceof Model);
+
+        switch ($operation->kind) {
+            case OperationKind::Update:
+                $this->fill($store, $model, $operation->values);
+
+                return $model->save();
+
+            case OperationKind::Restore:
+                $this->fill($store, $model, $operation->values);
+
+                return method_exists($model, 'restore') && false !== $model->restore();
+
+            case OperationKind::Delete:
+                return true === $model->delete();
+
+            case OperationKind::Link:
+                $store->relation($model, (string) $operation->field)?->attach($operation->target?->id);
+
+                return true;
+
+            case OperationKind::Unlink:
+                $store->relation($model, (string) $operation->field)?->detach([$operation->target?->id]);
+
+                return true;
+        }
+    }
+
+    /**
+     * Creates a model again with its key, which Eloquent takes for an assigned one the time of the INSERT.
+     */
+    private function create(RevertStore $store, RevertOperation $operation): bool
+    {
+        $prototype = $store->prototype($operation->object->class);
+        \assert($prototype instanceof Model);
+        $model = $prototype->newInstance();
+        $id = $operation->object->id;
+        $this->fill($store, $model, [$model->getKeyName() => 'int' === $model->getKeyType() ? (int) $id : $id] + $operation->values);
+
+        $incrementing = $model->getIncrementing();
+        $model->setIncrementing(false);
+
+        try {
+            $isSaved = $model->save();
+        } finally {
+            $model->setIncrementing($incrementing);
+        }
+
+        $store->set($operation->object, $model);
+
+        return $isSaved;
+    }
+
+    /**
+     * Writes the raw values of the columns, without the mutators nor the casts of the model.
+     *
+     * @param array<string, mixed> $values
+     */
+    private function fill(RevertStore $store, Model $model, array $values): void
+    {
+        foreach ($values as $name => $value) {
+            $values[$name] = $store->rawValue($model, $name, $value);
+        }
+
+        $model->setRawAttributes([...$model->getAttributes(), ...$values]);
+    }
+
+    /**
+     * A model event of the application may delete other models with the ones of the plan: the action did not create
+     * them.
+     */
+    private function checkRemoved(Connection $connection, RevertPlan $plan, int $before): void
+    {
+        $planned = [];
+        foreach ($plan->operations as $operation) {
+            if (OperationKind::Delete === $operation->kind) {
+                $planned[(string) $operation->object] = true;
+            }
+        }
+
+        $obstacles = [];
+        foreach (\array_slice($this->provider->getCurrentTransaction($connection)?->getRemoved() ?? [], $before) as $dto) {
+            $id = $dto->getId();
+            $object = new Reference($dto->source::class, \is_scalar($id) || $id instanceof \Stringable ? (string) $id : '');
+            if (!isset($planned[(string) $object])) {
+                $obstacles[] = new Obstacle(ObstacleKind::Referenced, $object, \sprintf('%s: it would be deleted too, but the action did not create it.', $object));
+            }
+        }
+
+        if ([] !== $obstacles) {
+            throw new RevertException($plan->with($obstacles));
+        }
+    }
+
+    /**
+     * @param non-empty-list<string> $transactionIds
+     */
+    private static function rejected(array $transactionIds, Reference $object, string $reason, ?\Throwable $previous = null): RevertException
+    {
+        return new RevertException(new RevertPlan($transactionIds, [], [new Obstacle(ObstacleKind::Rejected, $object, \sprintf('%s: %s.', $object, mb_rtrim($reason, '.')))]), $previous);
+    }
+}

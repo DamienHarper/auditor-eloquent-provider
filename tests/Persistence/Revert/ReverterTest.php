@@ -1,0 +1,483 @@
+<?php
+
+declare(strict_types=1);
+
+namespace DH\Auditor\Provider\Eloquent\Tests\Persistence\Revert;
+
+use DH\Auditor\Blame\BlameContext;
+use DH\Auditor\Exception\InvalidArgumentException;
+use DH\Auditor\Exception\RevertException;
+use DH\Auditor\Model\Entry;
+use DH\Auditor\Provider\Eloquent\Persistence\Reader\Reader;
+use DH\Auditor\Provider\Eloquent\Persistence\Revert\Reverter;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Revert\Customer;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Revert\Invoice;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Revert\Label;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Revert\Level;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Revert\TextEncrypter;
+use DH\Auditor\Provider\Eloquent\Tests\Traits\Schema\SchemaSetupTrait;
+use DH\Auditor\Revert\ConflictStrategy;
+use DH\Auditor\Revert\ObstacleKind;
+use DH\Auditor\Revert\RevertOperation;
+use DH\Auditor\Revert\RevertPlan;
+use DH\Auditor\User\User;
+use Illuminate\Database\Capsule\Manager;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Schema\Blueprint;
+use PHPUnit\Framework\Attributes\Small;
+use PHPUnit\Framework\Attributes\TestWith;
+use PHPUnit\Framework\TestCase;
+
+/**
+ * @internal
+ */
+#[Small]
+final class ReverterTest extends TestCase
+{
+    use SchemaSetupTrait;
+
+    public function testAnUpdateOfEveryColumnIsUndoneAndAudited(): void
+    {
+        $customer = $this->customer();
+        $before = $this->row($customer);
+        $transaction = $this->transaction(static fn () => $customer->update([
+            'name' => 'Bob', 'level' => Level::Silver, 'balance' => '3.10', 'active' => false, 'born_on' => null,
+            'settings' => ['color' => 'blue', 'new' => ['a' => 1]], 'code' => null, 'seen_at' => null,
+        ]));
+        $this->provider->getAuditor()->getConfiguration()->setUserProvider(static fn (): User => new User('7', 'julie'));
+
+        $plan = $this->reverter()->plan($transaction);
+        $this->assertSame([['update', 'Customer', ['name', 'level', 'balance', 'active', 'born_on', 'settings', 'code', 'seen_at']]], $this->summary($plan));
+        $this->assertSame('Bob', $customer->fresh()->name, 'A plan writes nothing.');
+
+        $this->reverter()->revert($transaction);
+
+        $this->assertSame($before, array_replace($this->row($customer), ['updated_at' => $before['updated_at']]));
+        $this->assertSame(['color' => 'red', 'sizes' => [1, 2]], $customer->fresh()->settings);
+        $entry = $this->lastEntry(Customer::class);
+        $this->assertSame('update', $entry->type);
+        $this->assertSame('julie', $entry->username);
+        $this->assertSame(['revert', $transaction, ['transactions' => [$transaction]]], [$entry->via['type'] ?? null, $entry->via['label'] ?? null, $entry->via['data'] ?? null]);
+        $this->assertSame('Bob', $entry->getDiffs()['name']['old']);
+        $this->assertTrue($this->provider->getAuditor()->getConfiguration()->getBlameContextStack()->isEmpty());
+
+        $this->assertTrue($this->reverter()->revert($transaction)->isEmpty());
+
+        // a revert is an action like another
+        $this->reverter()->revert((string) $entry->transactionId);
+        $this->assertSame('Bob', $customer->fresh()->name);
+    }
+
+    public function testAConflictWritesNothing(): void
+    {
+        $customer = $this->customer();
+        $transaction = $this->transaction(static fn () => $customer->update(['name' => 'Bob', 'balance' => '1.00', 'updated_at' => '2020-01-01 00:00:00']));
+        $this->transaction(static fn () => $customer->update(['name' => 'Carl', 'updated_at' => '2021-01-01 00:00:00']));
+
+        try {
+            $this->reverter()->revert($transaction);
+            $this->fail('The customer was renamed since.');
+        } catch (RevertException $exception) {
+            $this->assertSame([['conflict', 'name']], $this->obstacles($exception->plan));
+        }
+
+        $this->assertSame('1.00', $customer->fresh()->balance);
+
+        $this->reverter()->revert($transaction, ConflictStrategy::Skip);
+        $this->assertSame(['Carl', '12.50'], [$customer->fresh()->name, $customer->fresh()->balance]);
+
+        $this->reverter()->revert($transaction, ConflictStrategy::Overwrite);
+        $this->assertSame('Ann', $customer->fresh()->name);
+    }
+
+    /**
+     * A customer deleted with their invoices, one of which corrects another.
+     */
+    #[TestWith([true])]
+    #[TestWith([false])]
+    public function testModelsDeletedTogetherComeBackWithTheirKeys(bool $snapshot): void
+    {
+        $customer = $this->customer();
+        $first = Invoice::create(['customer_id' => $customer->id, 'number' => 'F1']);
+        $second = Invoice::create(['customer_id' => $customer->id, 'number' => 'F2', 'corrects_id' => $first->id]);
+        $label = Label::create(['name' => 'late']);
+        $first->labels()->attach($label->id, ['position' => 3]);
+        $before = $this->row($customer);
+        $transaction = $this->transaction(static function () use ($customer, $first, $second, $label): void {
+            $first->labels()->detach($label->id);
+            $second->delete();
+            $first->delete();
+            $customer->delete();
+        });
+        $this->assertNull(Customer::find($customer->id));
+
+        $plan = $this->reverter()->plan($transaction);
+        $this->assertSame([['masked_value', 'secret']], $this->obstacles($plan));
+
+        $plan = $this->reverter()->revert($transaction, ConflictStrategy::Skip);
+
+        $this->assertSame(['Customer', 'Invoice', 'Invoice', 'Invoice'], array_column($this->summary($plan), 1));
+        $this->assertSame(['create', 'create', 'create', 'link'], array_column($this->summary($plan), 0));
+        $after = $this->row($customer);
+        $this->assertSame(array_replace($before, ['secret' => null, 'note' => null]), $snapshot ? $after : array_replace($after, ['created_at' => $before['created_at'], 'updated_at' => $before['updated_at']]));
+        $this->assertSame([$first->id, null], [Invoice::find($second->id)->corrects_id, Invoice::find($first->id)->corrects_id]);
+        $this->assertSame([$label->id], Invoice::find($first->id)->labels()->pluck('labels.id')->all());
+        $this->assertSame($snapshot ? ['secret', 'note', 'labels'] : ['secret', 'note', 'created_at', 'labels'], array_column($plan->notices, 'field'));
+
+        $entry = $this->lastEntry(Customer::class);
+        $this->assertSame(['insert', (string) $customer->id], [$entry->type, $entry->objectId]);
+        $this->assertArrayNotHasKey('id', $entry->getDiffs(), 'A generated key is not a change.');
+
+        // and once more: what was created again is deleted
+        $this->reverter()->revert((string) $entry->transactionId);
+        $this->assertNull(Customer::find($customer->id));
+        $this->assertSame(0, Manager::table('invoice_label')->count());
+    }
+
+    public function testACreationIsUndone(): void
+    {
+        $customer = null;
+        $transaction = $this->transaction(function () use (&$customer): void {
+            $customer = $this->customer();
+            $first = Invoice::create(['customer_id' => $customer->id, 'number' => 'F1']);
+            $first->labels()->attach(Label::create(['name' => 'late']));
+            Invoice::create(['customer_id' => $customer->id, 'number' => 'F2', 'corrects_id' => $first->id]);
+        });
+
+        $plan = $this->reverter()->revert($transaction);
+
+        $this->assertSame([['unlink', 'Invoice'], ['delete', 'Invoice'], ['delete', 'Invoice'], ['delete', 'Customer']], array_values(array_filter(array_map(static fn (array $operation): array => \array_slice($operation, 0, 2), $this->summary($plan)), static fn (array $operation): bool => 'Label' !== $operation[1])));
+        $this->assertSame([0, 0, 0, 0], [Customer::count(), Invoice::count(), Manager::table('invoice_label')->count(), Label::count()]);
+        $this->assertSame(1, Label::withTrashed()->count(), 'A model that can be soft deleted is.');
+        $this->assertSame('dissociate', $this->lastEntry(Invoice::class, ['type' => 'dissociate'])->type);
+    }
+
+    public function testAModelThatARowRefersToIsNotDeleted(): void
+    {
+        $customer = null;
+        $transaction = $this->transaction(function () use (&$customer): void {
+            $customer = $this->customer();
+        });
+        $invoice = Invoice::create(['customer_id' => $customer->id, 'number' => 'F1']);
+
+        $plan = $this->reverter()->plan($transaction, ConflictStrategy::Skip);
+        $this->assertSame([ObstacleKind::Referenced], array_column($plan->obstacles, 'kind'));
+        $this->assertStringContainsString('the table "invoices" (customer_id)', $plan->obstacles[0]->message);
+
+        $invoice->update(['customer_id' => null]);
+        $this->reverter()->revert($transaction);
+        $this->assertNull($customer->fresh());
+    }
+
+    public function testAModelThatTheApplicationDeletesTooIsKept(): void
+    {
+        $customer = null;
+        $transaction = $this->transaction(function () use (&$customer): void {
+            $customer = $this->customer();
+        });
+        $other = $this->customer('Zoe');
+        Customer::deleted(static function (Customer $deleted) use ($other): void {
+            $deleted->is($other) || $other->fresh()?->delete();
+        });
+
+        try {
+            $this->reverter()->revert($transaction);
+            $this->fail('Another customer would be deleted.');
+        } catch (RevertException $exception) {
+            $this->assertSame([ObstacleKind::Referenced], array_column($exception->plan->obstacles, 'kind'));
+            $this->assertSame((string) $other->id, $exception->plan->obstacles[0]->object->id);
+        }
+
+        $this->assertSame(2, Customer::count());
+    }
+
+    public function testAMissingReferenceIsAnObstacle(): void
+    {
+        $customer = $this->customer();
+        $invoice = Invoice::create(['customer_id' => $customer->id, 'number' => 'F1']);
+        $transaction = $this->transaction(static fn () => $invoice->update(['customer_id' => null, 'number' => 'F2']));
+        $customer->delete();
+
+        $this->assertSame([['reference_missing', 'customer_id']], $this->obstacles($this->reverter()->plan($transaction)));
+
+        $this->reverter()->revert($transaction, ConflictStrategy::Skip);
+        $this->assertSame(['F1', null], [$invoice->fresh()->number, $invoice->fresh()->customer_id]);
+    }
+
+    public function testAReferenceToARowWithoutModel(): void
+    {
+        $currency = Manager::table('currencies')->insertGetId(['name' => 'EUR']);
+        $invoice = Invoice::create(['number' => 'F1', 'currency_id' => $currency]);
+        $transaction = $this->transaction(static fn () => $invoice->update(['currency_id' => null]));
+
+        $this->reverter()->revert($transaction);
+        $this->assertSame($currency, $invoice->fresh()->currency_id);
+
+        $invoice->fresh()->update(['currency_id' => null]);
+        Manager::table('currencies')->delete();
+        $this->assertSame([['reference_missing', 'currency_id']], $this->obstacles($this->reverter()->plan($transaction)));
+    }
+
+    public function testLinksAreUndone(): void
+    {
+        $invoice = Invoice::create(['number' => 'F1']);
+        [$late, $paid] = [Label::create(['name' => 'late']), Label::create(['name' => 'paid'])];
+        $invoice->labels()->attach($late->id);
+        $transaction = $this->transaction(static fn () => $invoice->labels()->sync([$paid->id]));
+
+        $plan = $this->reverter()->revert($transaction);
+
+        $this->assertSame(['unlink', 'link'], array_column($this->summary($plan), 0));
+        $this->assertSame([$late->id], $invoice->labels()->pluck('labels.id')->all());
+        $this->assertSame('revert', $this->lastEntry(Invoice::class)->via['type'] ?? null);
+    }
+
+    /**
+     * The name of a relation comes from an audit entry.
+     */
+    #[TestWith(['delete'])]
+    #[TestWith(['forceDelete'])]
+    #[TestWith(['namedLabels'])]
+    #[TestWith(['unknown'])]
+    public function testOnlyARelationIsCalled(string $method): void
+    {
+        $invoice = Invoice::create(['number' => 'F1']);
+        $label = Label::create(['name' => 'late']);
+        $transaction = $this->transaction(static fn () => $invoice->labels()->attach($label->id));
+        $entry = $this->lastEntry(Invoice::class);
+        $diffs = json_encode(array_replace_recursive($entry->getDiffs(true), ['source' => ['field' => $method]]), JSON_THROW_ON_ERROR);
+        Manager::table('invoices_audit')->where('id', $entry->id)->update(['diffs' => $diffs]);
+
+        $this->assertSame([['unknown_field', $method]], $this->obstacles($this->reverter()->plan($transaction)));
+        $this->assertNotNull($invoice->fresh());
+    }
+
+    public function testASoftDeletedModelIsRestored(): void
+    {
+        $label = Label::create(['name' => 'late']);
+        $transaction = $this->transaction(static function () use ($label): void {
+            $label->update(['name' => 'old']);
+            $label->delete();
+        });
+
+        $plan = $this->reverter()->revert($transaction);
+
+        $this->assertSame([['restore', 'Label', ['name']]], $this->summary($plan));
+        $this->assertSame(['late', null], [$label->fresh()->name, $label->fresh()->deleted_at]);
+    }
+
+    public function testAValueTakenSinceIsRefusedByTheDatabase(): void
+    {
+        $invoice = Invoice::create(['number' => 'F1']);
+        $transaction = $this->transaction(static fn () => $invoice->update(['number' => 'F2']));
+        Invoice::create(['number' => 'F1']);
+
+        try {
+            $this->reverter()->revert($transaction);
+            $this->fail('The number is taken.');
+        } catch (RevertException $exception) {
+            $this->assertSame([ObstacleKind::Rejected], array_column($exception->plan->obstacles, 'kind'));
+            $this->assertSame((string) $invoice->id, $exception->plan->obstacles[0]->object->id);
+            $this->assertStringNotContainsString('update ', $exception->getMessage(), 'Neither the query nor its values.');
+        }
+
+        $this->assertSame('F2', $invoice->fresh()->number);
+        $this->assertSame(0, Manager::connection()->transactionLevel());
+    }
+
+    #[TestWith(['updating'])]
+    #[TestWith(['deleting'])]
+    #[TestWith(['creating'])]
+    public function testAListenerMayRefuseAChange(string $event): void
+    {
+        $invoice = Invoice::create(['number' => 'F0']);
+        $created = $this->lastEntry(Invoice::class)->transactionId;
+        $transaction = match ($event) {
+            'updating' => $this->transaction(static fn () => $invoice->update(['number' => 'F1'])),
+            'deleting' => $created,
+            'creating' => $this->transaction(static fn () => $invoice->delete()),
+        };
+        Invoice::{$event}(static fn (): bool => false);
+        $rows = Manager::table('invoices')->get()->toJson();
+
+        try {
+            $this->reverter()->revert((string) $transaction);
+            $this->fail('A listener refused the change.');
+        } catch (RevertException $exception) {
+            $this->assertSame([ObstacleKind::Rejected], array_column($exception->plan->obstacles, 'kind'));
+        }
+
+        $this->assertSame($rows, Manager::table('invoices')->get()->toJson());
+    }
+
+    public function testAColumnThatNeedsAValue(): void
+    {
+        $this->provider->getConfiguration()->setEntities([Customer::class => ['enabled' => true], Label::class => ['enabled' => true], Invoice::class => ['enabled' => true, 'ignored_columns' => ['number']]]);
+        $invoice = Invoice::create(['number' => 'F1']);
+        $transaction = $this->transaction(static fn () => $invoice->delete());
+
+        $this->assertSame([['missing_value', 'number']], $this->obstacles($this->reverter()->plan($transaction, ConflictStrategy::Skip)));
+    }
+
+    public function testARevertInsideATransactionFollowsIt(): void
+    {
+        $invoice = Invoice::create(['number' => 'F1']);
+        $transaction = $this->transaction(static fn () => $invoice->update(['number' => 'F2']));
+        $last = $this->lastEntry(Invoice::class)->id;
+
+        Manager::connection()->beginTransaction();
+        $this->reverter()->revert($transaction);
+        Manager::connection()->rollBack();
+        $this->assertSame('F2', $invoice->fresh()->number);
+        $this->assertSame($last, $this->lastEntry(Invoice::class)->id);
+
+        Manager::connection()->beginTransaction();
+        $this->reverter()->revert($transaction);
+        Manager::connection()->commit();
+        $this->assertSame('F1', $invoice->fresh()->number);
+        $this->assertSame('revert', $this->lastEntry(Invoice::class)->via['type'] ?? null);
+    }
+
+    public function testTheRunOfAnAgentIsRevertedAsAWhole(): void
+    {
+        $invoice = Invoice::create(['number' => 'F1']);
+        $stack = $this->provider->getAuditor()->getConfiguration()->getBlameContextStack();
+        $first = $stack->run(BlameContext::agent('support', 'rename', run: 'run_1'), fn (): string => $this->transaction(static fn () => $invoice->update(['number' => 'F2'])));
+        $second = $stack->run(BlameContext::agent('support', 'rename', run: 'run_1'), fn (): string => $this->transaction(static fn () => $invoice->update(['number' => 'F3'])));
+        $stack->run(new BlameContext('import', data: ['run' => 'run_2']), fn (): string => $this->transaction(static fn () => Invoice::create(['number' => 'F9'])));
+
+        $this->assertSame([$first, $second], $this->reverter()->findAgentRun('run_1'));
+        $this->assertSame([], $this->reverter()->findAgentRun('run_2'));
+
+        $this->reverter()->revert([$first, $second]);
+        $this->assertSame('F1', $invoice->fresh()->number);
+    }
+
+    public function testInvalidTransactions(): void
+    {
+        foreach (['Give the id' => [], 'There is no audit entry' => '01ARZ3NDEKTSV4RRFFQ69G5FAV'] as $message => $transactions) {
+            try {
+                $this->reverter()->plan($transactions);
+                $this->fail($message);
+            } catch (InvalidArgumentException $exception) {
+                $this->assertStringContainsString($message, $exception->getMessage());
+            }
+        }
+    }
+
+    private function createAndInitEloquentProvider(): void
+    {
+        $this->provider = $this->createEloquentProvider($this->createProviderConfiguration(['full_snapshot_on_remove' => true === ($this->providedData()[0] ?? false)]));
+    }
+
+    private function configureEntities(): void
+    {
+        $this->provider->getConfiguration()->setEntities(array_fill_keys([Customer::class, Invoice::class, Label::class], ['enabled' => true]));
+    }
+
+    private function setupEntitySchemas(): void
+    {
+        Model::encryptUsing(new TextEncrypter());
+        $schema = Manager::schema();
+        $schema->enableForeignKeyConstraints();
+        $schema->create('currencies', static function (Blueprint $table): void {
+            $table->id();
+            $table->string('name');
+        });
+        $schema->create('customers', static function (Blueprint $table): void {
+            $table->id();
+            $table->string('name');
+            $table->string('level', 10);
+            $table->decimal('balance', 10, 2);
+            $table->boolean('active');
+            $table->date('born_on')->nullable();
+            $table->json('settings')->nullable();
+            $table->text('code')->nullable();
+            $table->dateTime('seen_at', 3)->nullable();
+            $table->string('secret')->nullable();
+            $table->string('note')->nullable();
+            $table->timestamps();
+        });
+        $schema->create('invoices', static function (Blueprint $table): void {
+            $table->id();
+            $table->string('number')->unique();
+            $table->foreignId('customer_id')->nullable()->constrained('customers');
+            $table->foreignId('corrects_id')->nullable()->constrained('invoices');
+            $table->foreignId('currency_id')->nullable()->constrained('currencies');
+        });
+        $schema->create('labels', static function (Blueprint $table): void {
+            $table->ulid('id')->primary();
+            $table->string('name');
+            $table->softDeletes();
+        });
+        $schema->create('invoice_label', static function (Blueprint $table): void {
+            $table->foreignId('invoice_id')->constrained('invoices');
+            $table->foreignUlid('label_id')->constrained('labels');
+            $table->integer('position')->nullable();
+        });
+    }
+
+    private function customer(string $name = 'Ann'): Customer
+    {
+        return Customer::create([
+            'name' => $name, 'level' => Level::Gold, 'balance' => '12.5', 'active' => true, 'born_on' => '1990-02-03',
+            'settings' => ['color' => 'red', 'sizes' => [1, 2]], 'code' => 'c0de', 'seen_at' => '2026-01-02 03:04:05.12',
+            'secret' => 'secret', 'note' => 'note', 'updated_at' => '2020-01-01 00:00:00',
+        ]);
+    }
+
+    private function transaction(\Closure $callback): string
+    {
+        Manager::connection()->transaction(static fn () => $callback());
+        $entries = array_filter(array_map(fn (string $class): ?Entry => $this->lastEntry($class), [Customer::class, Invoice::class, Label::class]));
+        usort($entries, static fn (Entry $a, Entry $b): int => strcmp((string) $b->transactionId, (string) $a->transactionId));
+
+        return (string) $entries[0]->transactionId;
+    }
+
+    /**
+     * @param array<string, mixed> $options
+     */
+    private function lastEntry(string $class, array $options = []): ?Entry
+    {
+        $entries = new Reader($this->provider)->createQuery($class, $options + ['page_size' => 1])->resetOrderBy()->addOrderBy('id', 'DESC')->execute();
+
+        return $entries[0] ?? null;
+    }
+
+    private function reverter(): Reverter
+    {
+        return new Reverter($this->provider);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function row(Customer $customer): array
+    {
+        $row = (array) Manager::table('customers')->find($customer->id);
+        $row['settings'] = null === $row['settings'] ? null : json_decode((string) $row['settings'], true);
+
+        return $row;
+    }
+
+    /**
+     * @return list<array{string, string, list<string>}>
+     */
+    private function summary(RevertPlan $plan): array
+    {
+        return array_map(static fn (RevertOperation $operation): array => [
+            $operation->kind->value,
+            mb_substr((string) mb_strrchr($operation->object->class, '\\'), 1),
+            array_keys($operation->values),
+        ], $plan->operations);
+    }
+
+    /**
+     * @return list<array{string, ?string}>
+     */
+    private function obstacles(RevertPlan $plan): array
+    {
+        return array_map(static fn ($obstacle): array => [$obstacle->kind->value, $obstacle->field], $plan->obstacles);
+    }
+}

@@ -1,0 +1,81 @@
+---
+description: "Revert a whole action with the Eloquent provider: the Reverter service, models deleted together, soft deletion, pivots, foreign keys, and the limits."
+---
+
+# Reverting an action
+
+> **Put back everything that one transaction changed**
+
+`Reverter` reverts a transaction from its audit entries: the models it created are deleted, the ones it deleted are
+created again with their key, the columns and the many-to-many links it changed are put back, all of it or nothing. The
+plan, the conflicts and the obstacles are described in
+[Reverting an action](https://damienharper.github.io/auditor-docs/auditor/concepts/revert); this page covers what is
+specific to Eloquent. In a Laravel application, auditor-laravel gives the `audit:revert` command.
+
+## ⚡ Usage
+
+```php
+use DH\Auditor\Exception\RevertException;
+use DH\Auditor\Provider\Eloquent\Persistence\Revert\Reverter;
+use DH\Auditor\Revert\ConflictStrategy;
+
+$reverter = new Reverter($provider);        // the EloquentProvider
+
+$plan = $reverter->plan($transactionId);    // reads only: operations, obstacles, notices
+
+try {
+    $reverter->revert($transactionId, ConflictStrategy::Refuse);
+} catch (RevertException $exception) {
+    foreach ($exception->plan->obstacles as $obstacle) {
+        $logger->warning($obstacle->message);
+    }
+}
+
+$post->refresh();                           // a model loaded before is out of date
+```
+
+`findAgentRun($run)` returns the transactions written by a run of an AI agent, to give to `plan()` or `revert()`.
+`getEntries($transactionIds)` returns all their entries: compare them with what the current user can read before
+offering them the revert, which ignores the roles and the read scope.
+
+> [!IMPORTANT]
+> The unit is the database transaction. Outside of `DB::transaction()`, each `save()` is a transaction of its own, with
+> its own id: wrap what belongs together in a transaction to revert it together, or give all the ids.
+
+## ⚙️ How it works
+
+- The changes go through Eloquent, in one database transaction, on models read again with their rows locked
+  (`SELECT … FOR UPDATE`): the observers and the model events of the application run. A listener that returns `false`
+  prevents the whole revert.
+- The raw values of the columns are written, without the mutators, the casts nor `$fillable`.
+- `updated_at` is left to Eloquent. It is written as it was only on a model created again.
+- The order of the creations and of the deletions follows the **foreign keys of the database**, which also tell the
+  references to a row that does not exist any more, and the rows that refer to a model to delete. Without foreign keys,
+  none of this is checked.
+- A generated key is written as it was. The auto-increment or the sequence does not move.
+
+## 🗑️ Deleted models
+
+With [`full_snapshot_on_remove`](configuration.md), the `remove` entry holds every audited column of the model: this is
+what the reverter reads. Without it, the values are rebuilt from the entries of the model since its creation, or since
+its snapshot; a model older than its audit entries cannot be created again, and `created_at`, which Eloquent writes after
+the `creating` event, becomes the date of the revert.
+
+A soft deleted model is restored, and reverting the creation of a model that uses `SoftDeletes` soft deletes it.
+
+## 🔗 Links
+
+The links made or removed through a relation with a [custom pivot class](index.md) are put back through the same relation
+(`attach()`, `detach()`). The other columns of the pivot table are not audited: they are not put back, and the plan tells
+it. A pivot model saved by the application itself does not tell its relation: its link cannot be reverted, nor can the one
+of a relation whose related key is not the key of the related model.
+
+## 🚧 Limits
+
+- Rows deleted **by the database** (`cascadeOnDelete()`), by the query builder or by `deleteQuietly()` are not audited:
+  they do not come back.
+- [Masked](attributes.md) columns are not put back. Ignored columns come back empty; a mandatory one without default
+  prevents the model from being created again, even when a listener of `creating` would fill it.
+- The transactions reverted together must belong to one connection.
+- Entries written before the schema v2 are refused.
+- On SQL Server, a model with an `IDENTITY` column cannot be created again with its key.
