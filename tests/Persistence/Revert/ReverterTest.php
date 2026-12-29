@@ -11,6 +11,7 @@ use DH\Auditor\Masking\MaskStrategy;
 use DH\Auditor\Model\Entry;
 use DH\Auditor\Provider\Eloquent\Persistence\Reader\Reader;
 use DH\Auditor\Provider\Eloquent\Persistence\Revert\Reverter;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Resolver\CategoryLabelResolver;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Revert\Customer;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Revert\Invoice;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Revert\InvoiceLabel;
@@ -469,6 +470,32 @@ final class ReverterTest extends TestCase
         };
 
         $this->assertSame([['unsupported', null]], $this->obstacles($this->reverter()->plan($transaction, ConflictStrategy::Skip)));
+    }
+
+    /**
+     * Its entry may mix the document and its label.
+     */
+    public function testALabelledDocumentIsNotReadable(): void
+    {
+        $this->provider->getConfiguration()->setEntities([Customer::class => ['enabled' => true, 'diff_label_resolvers' => ['settings' => CategoryLabelResolver::class]]]);
+        $customer = $this->customer();
+        $transaction = $this->transaction(static fn () => $customer->update(['settings' => ['color' => 'blue']]));
+
+        $this->assertSame([['unreadable_value', 'settings']], $this->obstacles($this->reverter()->plan($transaction)));
+    }
+
+    /**
+     * What a form gives, without a cast.
+     */
+    public function testANumberWrittenItsOwnWay(): void
+    {
+        $line = Line::create(['price' => 1, 'rate' => 1.5]);
+        $transaction = $this->transaction(static fn () => $line->update(['price' => '05', 'rate' => '.5']));
+
+        $this->reverter()->revert($transaction);
+
+        $line = Line::findOrFail($line->id);
+        $this->assertSame([1, 1.5], [(int) $line->price, (float) $line->rate]);
     }
 
     /**

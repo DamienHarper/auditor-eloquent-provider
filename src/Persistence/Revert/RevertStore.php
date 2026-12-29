@@ -42,7 +42,9 @@ final class RevertStore implements RevertStoreInterface
     /** Dates stored as an instant: the same one is written with any offset. */
     private const array ZONED_TYPES = ['timestamptz', 'datetimeoffset'];
 
-    private const array NUMERIC_TYPES = ['numeric', 'decimal', 'number', 'money', 'smallmoney', 'float', 'float4', 'float8', 'double', 'real'];
+    private const array INTEGER_TYPES = ['tinyint', 'smallint', 'mediumint', 'int', 'integer', 'bigint', 'int2', 'int4', 'int8'];
+
+    private const array NUMERIC_TYPES = ['numeric', 'decimal', 'number', 'money', 'smallmoney', 'float', 'float4', 'float8', 'double', 'real', ...self::INTEGER_TYPES];
 
     /** Rows read at once, below the parameters that every database takes. */
     private const int CHUNK_SIZE = 500;
@@ -129,7 +131,8 @@ final class RevertStore implements RevertStoreInterface
             $column['isGenerated'], $model->usesTimestamps() && $field === $model->getUpdatedAtColumn() => FieldKind::Automatic,
             // not audited any more: its former entries are not read
             $isUnreadable => FieldKind::Unreadable,
-            self::isJsonCast($model, $field), \in_array($column['type'], ['json', 'jsonb'], true) => FieldKind::Json,
+            // the entry of a labelled document may hold its label or not
+            self::isJsonCast($model, $field), \in_array($column['type'], ['json', 'jsonb'], true) => isset($config['diff_label_resolvers'][$field]) ? FieldKind::Unreadable : FieldKind::Json,
             isset($this->foreignKeys($model->getTable())[$field]) => FieldKind::Association,
             default => FieldKind::Value,
         }, $column['nullable'], \in_array($column['type'], self::NUMERIC_TYPES, true), $column['scale']);

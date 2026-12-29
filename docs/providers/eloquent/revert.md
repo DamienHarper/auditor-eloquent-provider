@@ -94,6 +94,8 @@ They add to the [limits that do not depend on the provider](https://damienharper
   one can come back with a reference to a model that does not exist any more.
 - A time with a time zone (`timeTz()`) is compared as a text: given without its seconds or its offset, it is taken for a
   value changed since.
+- A JSON column with a [`#[DiffLabel]`](attributes.md) resolver is not put back (`UnreadableValue`): its entries may mix
+  the document and its label.
 - The mutators and the casts do not run, nor does `$fillable`: the raw values of the columns are written.
 - The other columns of a pivot table are not put back; a pivot saved by the application itself, or a relation with a
   custom related key, cannot be reverted.
