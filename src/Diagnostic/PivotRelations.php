@@ -33,15 +33,14 @@ final class PivotRelations
         $model = new $class();
         foreach (new \ReflectionClass($class)->getMethods(\ReflectionMethod::IS_PUBLIC) as $method) {
             $type = $method->getReturnType();
-            if ($method->isStatic() || 0 < $method->getNumberOfRequiredParameters() || Model::class === $method->getDeclaringClass()->getName()
-                || !$type instanceof \ReflectionNamedType || !is_a($type->getName(), BelongsToMany::class, true)) {
+            if (!$type instanceof \ReflectionNamedType || !is_a($type->getName(), BelongsToMany::class, true)) {
                 continue;
             }
 
             try {
                 $relation = Relation::noConstraints(static fn (): mixed => $method->invoke($model));
             } catch (\Throwable) {
-                // the relation needs a saved model, for example
+                // the relation needs an argument, or a saved model
                 continue;
             }
 

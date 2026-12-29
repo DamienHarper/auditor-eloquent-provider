@@ -96,7 +96,9 @@ final class LostTransactionTest extends TestCase
         $connection = Manager::connection();
         $before = $this->audited();
         $saved = false;
-        $this->provider->getAuditor()->getEventDispatcher()->addListener(LifecycleEvent::class, function () use (&$saved): void {
+        $levels = [];
+        $this->provider->getAuditor()->getEventDispatcher()->addListener(LifecycleEvent::class, function () use (&$saved, &$levels, $connection): void {
+            $levels[] = $connection->transactionLevel();
             if (!$saved) {
                 $saved = true;
                 $this->author('listener')->save();
@@ -106,6 +108,7 @@ final class LostTransactionTest extends TestCase
         $connection->transaction(fn (): bool => $this->author('first')->save());
 
         $this->assertSame(['first', 'listener'], \array_slice($this->audited(), \count($before)));
+        $this->assertSame([1, 1], $levels);
     }
 
     /**
