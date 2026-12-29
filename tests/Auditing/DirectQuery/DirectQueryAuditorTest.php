@@ -171,6 +171,8 @@ final class DirectQueryAuditorTest extends TestCase
 
         yield 'insert into a table that is not audited' => [static fn () => Manager::table('post_tag')->insert(array_map(static fn (int $i): array => ['post_id' => 1, 'tag_id' => $i], range(1, 1_000)))];
 
+        yield 'insert that reads an audited table' => [static fn () => Manager::connection() instanceof MySqlConnection ? null : Manager::connection()->insert('WITH t AS (SELECT id FROM tags) INSERT INTO post_tag (post_id, tag_id) SELECT 1, id FROM t')];
+
         yield 'saveOrIgnore()' => [static fn () => method_exists(Model::class, 'saveOrIgnore') && !Manager::connection() instanceof MySqlConnection ? new Tag()->forceFill(['title' => 'x'])->saveOrIgnore() : null];
 
         yield 'select' => [static fn () => Manager::table('tags')->get()];

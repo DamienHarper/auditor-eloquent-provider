@@ -523,6 +523,7 @@ final class DirectQueryAuditor
             !\in_array($driver, ['mysql', 'mariadb', 'pgsql', 'sqlite'], true) => \sprintf('the "%s" driver is not supported', $driver),
             $isUnprepared => 'it is run by unprepared()',
             null !== $statement->unsupported => $statement->unsupported,
+            null !== $statement->refused => $statement->refused,
             !\is_string($model->getKeyName()) || '' === $model->getKeyName() => 'the model has no single primary key',
             \in_array(mb_strtolower($model->getKeyName()), $statement->assignedColumns, true) => 'it changes the primary key of the rows',
             !$isInsert && 'sqlite' === $driver && $statement->returning && $this->needsTransaction($connection) => 'SQLite cannot commit its transaction before the rows of its RETURNING clause are read: run it in a transaction',

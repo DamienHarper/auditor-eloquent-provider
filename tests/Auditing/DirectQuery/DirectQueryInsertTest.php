@@ -22,6 +22,7 @@ use Illuminate\Database\Capsule\Manager;
 use Illuminate\Database\Connection;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Events\StatementPrepared;
+use Illuminate\Database\MySqlConnection;
 use Illuminate\Database\QueryException;
 use Illuminate\Database\Schema\Blueprint;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -82,6 +83,11 @@ final class DirectQueryInsertTest extends TestCase
         yield 'named parameters' => [static fn () => Manager::connection()->insert('INSERT INTO tags (id, title) VALUES (:id, :title);', ['id' => 30, 'title' => 'x']), ['x']];
 
         yield 'raw SQL run by statement()' => [static fn () => Manager::connection()->statement("INSERT INTO tags (title) VALUES ('x')"), ['x']];
+
+        yield 'keys generated on demand' => [static function (): void {
+            // NULL is no key for PostgreSQL, 0 is one for SQLite and PostgreSQL
+            Manager::connection()->insert(Manager::connection() instanceof MySqlConnection ? 'INSERT INTO tags (id, title) VALUES (?, ?), (?, ?), (NULL, ?), (DEFAULT, ?)' : 'INSERT INTO tags (title) VALUES (?), (?), (?), (?)', Manager::connection() instanceof MySqlConnection ? [0, 'a', null, 'b', 'c', 'd'] : ['a', 'b', 'c', 'd']);
+        }, ['a', 'b', 'c', 'd']];
 
         yield 'insertGetId()' => [static fn () => Tag::query()->insertGetId(['title' => 'x']), ['x']];
 
@@ -230,7 +236,7 @@ final class DirectQueryInsertTest extends TestCase
 
         // only the rows inserted are listened to: the reader sets its own mode
         Manager::connection()->getEventDispatcher()->forget(StatementPrepared::class);
-        $this->assertSame($expected, $rows);
+        $this->assertSame($expected, array_map(static fn (mixed $row): mixed => \is_object($row) ? ['object' => get_object_vars($row)] : $row, $rows));
         $this->assertSame([3 => 'x', 4 => 'y'], $this->titlesOf($this->entries(Tag::class)));
     }
 
@@ -239,7 +245,7 @@ final class DirectQueryInsertTest extends TestCase
      */
     public static function provideTheApplicationGetsTheRowsOfItsReturningClauseCases(): iterable
     {
-        yield 'a column' => ['id', \PDO::FETCH_OBJ, [(object) ['id' => 3], (object) ['id' => 4]]];
+        yield 'a column' => ['id', \PDO::FETCH_OBJ, [['object' => ['id' => 3]], ['object' => ['id' => 4]]]];
 
         yield 'every column' => ['*', \PDO::FETCH_ASSOC, [['id' => 3, 'title' => 'x'], ['id' => 4, 'title' => 'y']]];
 
@@ -248,6 +254,8 @@ final class DirectQueryInsertTest extends TestCase
         yield 'an alias' => ['title AS name, ID', \PDO::FETCH_BOTH, [['name' => 'x', 0 => 'x', self::isMySQL() ? 'ID' : 'id' => 3, 1 => 3], ['name' => 'y', 0 => 'y', self::isMySQL() ? 'ID' : 'id' => 4, 1 => 4]]];
 
         yield 'the same column twice' => ['title, id, title AS id', \PDO::FETCH_NUM, [['x', 3, 'x'], ['y', 4, 'y']]];
+
+        yield 'constants' => ['true, title', \PDO::FETCH_COLUMN, ['x', 'y'], 1];
 
         yield 'an expression without alias' => ['id, upper(title)', \PDO::FETCH_NUM, [[3, 'X'], [4, 'Y']]];
 
@@ -343,6 +351,51 @@ final class DirectQueryInsertTest extends TestCase
         $this->expectExceptionMessage('does not set the primary key');
 
         Label::query()->insert(['title' => 'x']);
+    }
+
+    public function testKeysGivenToSomeOfTheRows(): void
+    {
+        $this->skipUnless('keys');
+
+        $this->expectException(QueryException::class);
+        $this->expectExceptionMessage('it sets the key of some of its rows only');
+
+        Tag::query()->insert([['id' => null, 'title' => 'x'], ['id' => 50, 'title' => 'y']]);
+    }
+
+    public function testAKeyOfZero(): void
+    {
+        $this->skipUnless('keys');
+        Manager::connection()->statement("SET SESSION sql_mode = CONCAT(@@sql_mode, ',NO_AUTO_VALUE_ON_ZERO')");
+
+        Tag::query()->insert(['id' => 0, 'title' => 'x']);
+
+        $this->assertSame([0 => 'x'], $this->titlesOf($this->entries(Tag::class)));
+    }
+
+    /**
+     * PDO::lastInsertId() of a statement run alone, and of the same one audited.
+     */
+    #[TestWith(["INSERT INTO tags VALUES (NULL, 'x'), (NULL, 'y')"])]
+    #[TestWith(["INSERT INTO tags (title) VALUES ('x'), ('y')"])]
+    #[TestWith(["INSERT INTO tags (id, title) VALUES (NULL, 'x'), (NULL, 'y')"])]
+    #[TestWith(["INSERT INTO tags (id, title) VALUES (40, 'x'), (35, 'y')"])]
+    #[TestWith(["INSERT INTO tags VALUES (40, 'x'), (41, 'y'), (42, 'z')"])]
+    #[TestWith(["INSERT IGNORE INTO tags (id, title) VALUES (1, 'x')"])]
+    public function testTheLastInsertIdIsTheOneOfTheStatement(string $sql): void
+    {
+        $this->skipUnless('mysql');
+        $pdo = Manager::connection()->getPdo();
+        $this->useOptions(['direct_queries_max_rows' => 2, 'direct_queries_unsupported' => 'log']);
+
+        $pdo->exec('CREATE TEMPORARY TABLE reference LIKE tags');
+        $pdo->exec("INSERT INTO reference (title) VALUES ('Tag 1'), ('Tag 2')");
+        $pdo->exec(str_replace('tags', 'reference', $sql));
+        $expected = $pdo->lastInsertId();
+
+        Manager::connection()->insert($sql);
+
+        $this->assertSame($expected, $pdo->lastInsertId());
     }
 
     public function testARowThatCannotBeReadByItsKey(): void

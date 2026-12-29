@@ -215,7 +215,8 @@ Refused by what the rows tell. Laravel wraps any exception thrown while a statem
   transaction can no longer be committed;
 - an `INSERT … SELECT` on MySQL with `innodb_autoinc_lock_mode = 2` (the default of MySQL 8), where the keys it generates
   may be mixed with those of another statement. Insert the rows by `insert()`, or set the mode to `1`;
-- an `INSERT` on MySQL whose rows are not all found by key (a trigger changed them);
+- an `INSERT` on MySQL that sets the key of some of its rows and lets the others be generated (`NULL`, `DEFAULT`, `0`), or
+  whose rows are not all found by key (a trigger changed them);
 - a statement on a table where the key of the model does not identify the rows: no such column, or several rows with
   the same value (a composite key that the model does not tell);
 - a statement run by `DB::select()` (to read its `RETURNING` clause) outside of a transaction, on a connection with a

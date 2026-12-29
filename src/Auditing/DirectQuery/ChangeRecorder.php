@@ -123,14 +123,14 @@ final readonly class ChangeRecorder
                 return [false, null, 0];
             }
 
-            [$rows, $returned] = $returning->read($result, $maxRows, 'pgsql' === $write->connection->getDriverName());
+            [$rows, $returned, $last] = $returning->read($result, $maxRows, 'pgsql' === $write->connection->getDriverName());
             $statement->giveBack($returned);
             $count = $returned->count;
             if ($write->connection instanceof MySqlConnection && !$write->statement->returning) {
-                $statement->setLastInsertId($this->lastInsertId($write, $statement, $rows));
+                $statement->setLastInsertId($this->lastInsertId($write, $rows[0] ?? [], $last));
             }
         } else {
-            $reason = $this->unreadable($write);
+            $reason = $this->unreadable($write, $statement);
             if (null !== $reason) {
                 $refuse($reason);
             }
@@ -176,13 +176,20 @@ final readonly class ChangeRecorder
     }
 
     /**
-     * Why the rows of an INSERT could not be read by their keys (MySQL), as the server is set; null when they can.
+     * Why the rows of an INSERT could not be read by their keys (MySQL), as the server is set or by the values bound to
+     * it; null when they can.
      */
-    private function unreadable(DirectWrite $write): ?string
+    private function unreadable(DirectWrite $write, WatchedStatement $statement): ?string
     {
+        $keys = $this->keysSet($write, $statement);
+        $set = array_filter($keys, $this->isKeySet(...));
+        if ($write->models[0]->getIncrementing() && [] !== $set && \count($set) < \count($keys)) {
+            return 'it sets the key of some of its rows only, and MySQL has no RETURNING clause';
+        }
+
         // the number of rows of an INSERT … VALUES is known when it starts: InnoDB reserves their keys at once. Those of
         // an INSERT … SELECT are reserved as it goes, unless it locks the table.
-        if (null !== $write->statement->insertedRows || 2 !== $this->variable($write, 'innodb_autoinc_lock_mode')) {
+        if (null !== $write->statement->insertedRows || 2 !== $this->variable($write, '@@innodb_autoinc_lock_mode')) {
             return null;
         }
 
@@ -202,17 +209,18 @@ final readonly class ChangeRecorder
         }
 
         $keys = $this->keysSet($write, $statement);
-        if ([] === $keys) {
-            $first = (int) $statement->getLastInsertId();
-            $step = 1 === $count ? 1 : $this->variable($write, 'auto_increment_increment');
-            $keys = 0 === $first ? [] : array_map(static fn (int $i): int => $first + $i * $step, range(0, $count - 1));
+        $first = (int) $statement->getLastInsertId();
+        // 0 is a key like any other in the SQL mode NO_AUTO_VALUE_ON_ZERO: no key is generated
+        if ([] === array_filter($keys, $this->isKeySet(...)) && 0 !== $first) {
+            $step = 1 === $count ? 1 : $this->variable($write, '@@auto_increment_increment');
+            $keys = array_map(static fn (int $i): int => $first + $i * $step, range(0, $count - 1));
         }
 
         return $this->selectByKey($write, $keys);
     }
 
     /**
-     * The keys an INSERT … VALUES sets, empty when they are generated.
+     * The keys an INSERT … VALUES sets, empty when it does not name the key.
      *
      * @return list<mixed>
      */
@@ -224,29 +232,45 @@ final readonly class ChangeRecorder
             $keys[] = \is_array($value) ? $value[0] : $values[$value] ?? $values[':'.$value] ?? null;
         }
 
-        // a key set to NULL is generated
-        return array_any($keys, static fn (mixed $key): bool => null !== $key) ? $keys : [];
+        return $keys;
+    }
+
+    /**
+     * Whether a key given to an auto-incremented column is not generated: NULL and 0 are (MySQL).
+     */
+    private function isKeySet(mixed $key): bool
+    {
+        return null !== $key && (!is_numeric($key) || 0 !== (int) $key);
     }
 
     /**
      * What PDO::lastInsertId() would give after an INSERT whose rows are read with a RETURNING clause, which MariaDB
      * then does not tell: the first key generated, or the last key set.
      *
-     * @param list<array<string, mixed>> $rows
+     * @param array<string, mixed> $first
+     * @param array<string, mixed> $last
      */
-    private function lastInsertId(DirectWrite $write, WatchedStatement $statement, array $rows): string
+    private function lastInsertId(DirectWrite $write, array $first, array $last): string
     {
         $key = $write->models[0]->getKeyName();
-        $columns = $write->statement->insertedColumns;
-        $isSet = null === $columns || (\in_array(mb_strtolower($key), $columns, true) && (null === $write->statement->insertedRows || [] !== $this->keysSet($write, $statement)));
-        $id = $rows[$isSet ? (int) array_key_last($rows) : 0][$key] ?? null;
+        if (!$write->models[0]->getIncrementing() || !is_numeric($first[$key] ?? null) || !is_numeric($last[$key] ?? null)) {
+            return '0';
+        }
 
-        return $write->models[0]->getIncrementing() && is_numeric($id) ? (string) $id : '0';
+        $columns = $write->statement->insertedColumns;
+        if (null !== $columns && !\in_array(mb_strtolower($key), $columns, true)) {
+            return (string) $first[$key];
+        }
+
+        // LAST_INSERT_ID() keeps the one of a former statement when no key is generated
+        $generated = $this->variable($write, 'LAST_INSERT_ID()');
+
+        return (string) ($generated === (int) $first[$key] ? $generated : $last[$key]);
     }
 
     private function variable(DirectWrite $write, string $name): int
     {
-        $rows = $write->connection->selectFromWriteConnection('SELECT @@'.$name.' AS value');
+        $rows = $write->connection->selectFromWriteConnection('SELECT '.$name.' AS value');
         $row = (array) ($rows[0] ?? []);
 
         return is_numeric($row['value'] ?? null) ? (int) $row['value'] : 0;

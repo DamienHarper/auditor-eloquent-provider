@@ -153,14 +153,6 @@ final class SqlStatementTest extends TestCase
         yield 'several deletes' => ['DELETE FROM post WHERE id = ?; DELETE FROM author', 'it holds several statements', ['post', 'author']];
 
         yield 'tables of a list' => ['DELETE p, a FROM post p, author a WHERE a.id = p.author_id', 'it deletes from several tables', ['p', 'a', 'author', 'post']];
-
-        yield 'update only' => ['UPDATE ONLY post SET title = ? WHERE id = ?', 'it names ONLY (PostgreSQL): the rows of the inheriting tables would be read with its condition', ['post']];
-
-        yield 'delete only' => ['DELETE FROM ONLY "Post" WHERE id = ?', 'it names ONLY (PostgreSQL): the rows of the inheriting tables would be read with its condition', ['post']];
-
-        yield 'update or replace' => ['UPDATE OR REPLACE post SET title = ?', 'UPDATE OR REPLACE (SQLite) deletes the rows its changes conflict with', ['post']];
-
-        yield 'update or fail' => ['update or fail post SET title = ?', 'UPDATE OR FAIL (SQLite) keeps the changes made before an error', ['post']];
     }
 
     public function testCommentsQuotedNamesAndReturning(): void
@@ -191,6 +183,25 @@ final class SqlStatementTest extends TestCase
         $this->assertInstanceOf(SqlStatement::class, $statement);
         $this->assertSame(['id', 'max'], $statement->whereParameters);
         $this->assertSame('ORDER BY id LIMIT :max', $statement->tail);
+    }
+
+    /**
+     * These statements are read all the same: their table, their columns and the number of rows they change are known.
+     */
+    #[TestWith(['UPDATE ONLY post SET title = ? WHERE id = ?', 'it names ONLY (PostgreSQL): the rows of the inheriting tables would be read with its condition', ['title']])]
+    #[TestWith(['DELETE FROM ONLY "Post" WHERE id = ?', 'it names ONLY (PostgreSQL): the rows of the inheriting tables would be read with its condition', []])]
+    #[TestWith(['UPDATE OR REPLACE post SET title = (SELECT title FROM archive)', 'UPDATE OR REPLACE (SQLite) deletes the rows its changes conflict with', ['title']])]
+    #[TestWith(['update or fail post SET title = ?', 'UPDATE OR FAIL (SQLite) keeps the changes made before an error', ['title']])]
+    #[TestWith(['UPDATE OR ROLLBACK post SET title = ?', null, ['title']])]
+    public function testAStatementReadThatCannotBeAudited(string $sql, ?string $refused, array $columns): void
+    {
+        $statement = SqlStatement::parse($sql, false);
+
+        $this->assertInstanceOf(SqlStatement::class, $statement);
+        $this->assertNull($statement->unsupported);
+        $this->assertSame($refused, $statement->refused);
+        $this->assertSame(['post'], $statement->tables);
+        $this->assertSame($columns, $statement->assignedColumns);
     }
 
     public function testIsDistinctFromIsNoUpdateFrom(): void
@@ -246,6 +257,10 @@ final class SqlStatementTest extends TestCase
         yield 'default values' => ['INSERT INTO post DEFAULT VALUES', 'post', [], 1];
 
         yield 'values in a query' => ['INSERT INTO post (title) VALUES (?) UNION SELECT title FROM archive', 'post', ['title'], null];
+
+        yield 'identity' => ['INSERT INTO post (id) OVERRIDING SYSTEM VALUE VALUES (1), (2)', 'post', ['id'], 2];
+
+        yield 'partition' => ['INSERT INTO post PARTITION (p0, p1) (id) VALUES (1)', 'post', ['id'], 1];
 
         yield 'no column' => ['INSERT INTO post () VALUES ()', 'post', [], 1];
 
@@ -305,7 +320,7 @@ final class SqlStatementTest extends TestCase
         $this->assertInstanceOf(SqlStatement::class, $statement);
         $this->assertSame(SqlStatement::INSERT, $statement->kind);
         $this->assertSame('it starts with a CTE (WITH …)', $statement->unsupported);
-        $this->assertContains('post', $statement->tables);
+        $this->assertSame(['post'], $statement->tables);
         $this->assertNull(SqlStatement::parse("WITH a AS (SELECT 1) SELECT INSERT('abc', 1, 1, 'x'), REPLACE(title, 'a', 'b') FROM post", true), 'Functions.');
     }
 
@@ -319,7 +334,26 @@ final class SqlStatementTest extends TestCase
         $this->assertTrue(SqlStatement::mayWrite($sql));
         $this->assertSame(SqlStatement::MERGE, $statement->kind);
         $this->assertNotNull($statement->unsupported);
-        $this->assertContains('post', $statement->tables);
+        $this->assertSame(['post'], $statement->tables, 'The others are read.');
+    }
+
+    /**
+     * @param list<string> $tables
+     */
+    #[TestWith(['WITH a AS (SELECT * FROM archive) INSERT INTO blog.post SELECT * FROM a JOIN b ON true ON CONFLICT (id) DO UPDATE SET id = 1', SqlStatement::INSERT, ['blog.post']])]
+    #[TestWith(['WITH a AS (INSERT INTO log (id) VALUES (1) RETURNING id) INSERT INTO post SELECT * FROM a', SqlStatement::INSERT, ['log', 'post']])]
+    #[TestWith(['WITH a AS (INSERT INTO log (id) VALUES (1) RETURNING id) SELECT * FROM a', SqlStatement::INSERT, ['log']])]
+    #[TestWith(['WITH a AS (SELECT 1) REPLACE INTO post SELECT * FROM a', SqlStatement::INSERT, ['post']])]
+    #[TestWith(['WITH a AS (INSERT INTO log (id) VALUES (1) RETURNING id) DELETE FROM post WHERE id IN (SELECT id FROM a)', SqlStatement::INSERT, ['a', 'log', 'post']])]
+    public function testTheTablesWrittenAfterACte(string $sql, string $kind, array $tables): void
+    {
+        $statement = SqlStatement::parse($sql, false);
+
+        $this->assertInstanceOf(SqlStatement::class, $statement);
+        $this->assertSame($kind, $statement->kind);
+        $actual = $statement->tables;
+        sort($actual);
+        $this->assertSame($tables, $actual);
     }
 
     public function testTheClausesOfAnInsert(): void
@@ -348,7 +382,7 @@ final class SqlStatementTest extends TestCase
     }
 
     /**
-     * @param null|list<array{string}|int|string> $values
+     * @param null|list<array{?string}|int|string> $values
      */
     #[DataProvider('provideInsertedValuesCases')]
     public function testInsertedValues(string $sql, ?array $values): void
@@ -357,7 +391,7 @@ final class SqlStatementTest extends TestCase
     }
 
     /**
-     * @return iterable<string, array{string, null|list<array{string}|int|string>}>
+     * @return iterable<string, array{string, null|list<array{?string}|int|string>}>
      */
     public static function provideInsertedValuesCases(): iterable
     {
@@ -377,7 +411,7 @@ final class SqlStatementTest extends TestCase
 
         yield 'function' => ['INSERT INTO post (id) VALUES (?), (uuid_to_bin(?))', null];
 
-        yield 'null' => ['INSERT INTO post (id) VALUES (NULL)', null];
+        yield 'generated' => ['INSERT INTO post (id) VALUES (NULL), (default), (?)', [[null], [null], 1]];
 
         yield 'select' => ['INSERT INTO post (id) SELECT id FROM archive', null];
 

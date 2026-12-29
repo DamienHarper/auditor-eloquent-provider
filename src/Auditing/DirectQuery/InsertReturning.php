@@ -64,24 +64,29 @@ final readonly class InsertReturning
      * @param int  $limit         rows to keep for the auditor, at most (the application gets all of its own)
      * @param bool $hasKnownNames whether the names read in the statement are those the database gives (PostgreSQL)
      *
-     * @return array{list<array<string, mixed>>, ReturnedRows}
+     * @return array{list<array<string, mixed>>, ReturnedRows, array<string, mixed>} the rows, what the application gets,
+     *                                                                               and the last row, kept or not
      */
     public function read(\PDOStatement $statement, int $limit, bool $hasKnownNames): array
     {
         $names = [];
         $offset = $statement->columnCount() - \count($this->names);
-        foreach ($this->names as $i => $name) {
-            // on PostgreSQL, PDO runs queries to describe a column
-            $meta = $hasKnownNames && null !== $name ? null : $statement->getColumnMeta($offset + $i);
-            $names[] = \is_array($meta) ? $meta['name'] : (string) $name;
-        }
-
         $count = 0;
         $rows = [];
+        $last = [];
         $returned = [];
         $columns = null;
         while (\is_array($record = $statement->fetch(\PDO::FETCH_NAMED))) {
-            $columns ??= $this->columnsOf($record);
+            if (null === $columns) {
+                $columns = $this->columnsOf($record);
+                foreach ($this->names as $i => $name) {
+                    // on PostgreSQL, PDO runs queries to describe a column: only done for the names that the statement does
+                    // not tell (TRUE is not a name)
+                    $meta = $hasKnownNames && null !== $name && \array_key_exists($name, $record) ? null : $statement->getColumnMeta($offset + $i);
+                    $names[] = \is_array($meta) ? $meta['name'] : (string) $name;
+                }
+            }
+
             $row = [];
             foreach ($columns as $column) {
                 $row[$column] = $this->first($record[$column]);
@@ -91,6 +96,7 @@ final readonly class InsertReturning
                 $returned[] = [...$this->returnsEveryRow ? array_values($row) : [], ...$this->itemsOf($record, $names, $columns)];
             }
 
+            $last = $row;
             if (++$count <= $limit) {
                 $rows[] = array_map($this->contents(...), $row);
             }
@@ -101,11 +107,11 @@ final readonly class InsertReturning
 
         $columnCount = match (true) {
             !$this->isReturning => 0,
-            !$this->returnsEveryRow => \count($names),
-            default => $offset - ([] === $names ? 0 : 1) + \count($names),
+            !$this->returnsEveryRow => \count($this->names),
+            default => $offset - ([] === $this->names ? 0 : 1) + \count($this->names),
         };
 
-        return [$rows, new ReturnedRows($count, $columnCount, null === $columns ? [] : [...$this->returnsEveryRow ? $columns : [], ...$names], $returned)];
+        return [$rows, new ReturnedRows($count, $columnCount, null === $columns ? [] : [...$this->returnsEveryRow ? $columns : [], ...$names], $returned), $last];
     }
 
     /**
