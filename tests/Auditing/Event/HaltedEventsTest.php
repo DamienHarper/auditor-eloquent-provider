@@ -6,11 +6,14 @@ namespace DH\Auditor\Provider\Eloquent\Tests\Auditing\Event;
 
 use DH\Auditor\Provider\Eloquent\Configuration;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Author;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\DatedPost;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Post;
 use DH\Auditor\Provider\Eloquent\Tests\Traits\Schema\BlogSchemaSetupTrait;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Database\Capsule\Manager;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Carbon;
 use PHPUnit\Framework\Attributes\Small;
 use PHPUnit\Framework\TestCase;
 
@@ -69,6 +72,57 @@ final class HaltedEventsTest extends TestCase
             ['remove', ['email' => ['new' => null, 'old' => 'chuck.norris@gmail.com'], 'fullname' => ['new' => null, 'old' => 'Chuck Norris']]],
             $this->entries('authors_audit', 2),
         );
+    }
+
+    public function testTheUpdateDateSetByLaravelIsLeftOut(): void
+    {
+        $this->datedPosts(['ignored_columns' => ['body']]);
+        $this->answer(['updating'], DatedPost::class);
+
+        $post = DatedPost::query()->findOrFail(1);
+        $title = $post->title;
+        $before = \count($this->entries('posts_audit', 1));
+        $post->update(['body' => 'ignored']);
+        $post->update(['title' => 'Changed']);
+        Carbon::setTestNow('2030-01-01 00:00:00');
+
+        try {
+            $post->touch();
+        } finally {
+            Carbon::setTestNow();
+        }
+
+        $entries = \array_slice($this->entries('posts_audit', 1), $before);
+        $this->assertCount(2, $entries);
+        $this->assertSame(['title' => ['new' => 'Changed', 'old' => $title]], $entries[0][1]);
+        $this->assertSame(['updated_at'], array_keys((array) $entries[1][1]));
+    }
+
+    /**
+     * The dates it replaces are lost by the time the auditor hears of the removal.
+     */
+    public function testTheSnapshotOfASoftDeleteWhoseEventWasHaltedLeavesTheNewDatesOut(): void
+    {
+        $this->datedPosts([], ['full_snapshot_on_remove' => true]);
+        $this->answer(['deleting'], DatedPost::class);
+
+        DatedPost::query()->findOrFail(1)->delete();
+
+        $entries = $this->entries('posts_audit', 1);
+        $changes = (array) $entries[\count($entries) - 1][1];
+        $this->assertArrayHasKey('title', $changes);
+        $this->assertArrayNotHasKey('deleted_at', $changes);
+        $this->assertArrayNotHasKey('updated_at', $changes);
+    }
+
+    /**
+     * @param array<string, mixed> $options       options of the model
+     * @param array<string, mixed> $configuration options of the provider
+     */
+    private function datedPosts(array $options, array $configuration = []): void
+    {
+        Manager::schema()->table('posts', static fn (Blueprint $table) => $table->dateTime('updated_at')->nullable());
+        $this->provider = $this->createEloquentProvider(new Configuration([...$configuration, 'entities' => [DatedPost::class => $options]]));
     }
 
     /**

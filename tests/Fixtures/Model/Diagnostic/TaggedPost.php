@@ -31,6 +31,11 @@ class TaggedPost extends Model
         return $this->belongsToMany(Tag::class, 'post_tag', 'post_id');
     }
 
+    public function almostTags(): BelongsToMany
+    {
+        return $this->belongsToMany(Tag::class, 'post_tag', 'post_id')->using(NotAPivot::class);
+    }
+
     public function silentLabels(): MorphToMany
     {
         return $this->morphToMany(Tag::class, 'taggable');

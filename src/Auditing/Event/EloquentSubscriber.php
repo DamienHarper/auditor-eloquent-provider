@@ -61,6 +61,9 @@ final class EloquentSubscriber implements ResetInterface
 
     private ?RootResolver $rootResolver = null;
 
+    /** @var array<string, true> connections whose outermost transaction is being committed: its changes were processed */
+    private array $committing = [];
+
     /** Dispatcher the subscriber listens to, null until it is registered. */
     private ?Dispatcher $dispatcher = null;
 
@@ -95,6 +98,7 @@ final class EloquentSubscriber implements ResetInterface
     {
         $this->transactions = [];
         $this->savepoints = [];
+        $this->committing = [];
         $this->pendingInserts = new \WeakMap();
         $this->pendingUpdates = new \WeakMap();
         $this->pendingDeletes = new \WeakMap();
@@ -284,6 +288,10 @@ final class EloquentSubscriber implements ResetInterface
         if (!isset($this->pendingDeletes[$model])) {
             // "deleting" was halted by a listener of the application: what it captures is read now
             $this->onDeleting($event, $payload);
+            if (isset($this->pendingSnapshots[$model], $this->pendingSoftDeletes[$model])) {
+                // a soft delete has replaced the stored dates: the snapshot leaves them out rather than give the new ones
+                $this->pendingSnapshots[$model] = array_diff_key($this->pendingSnapshots[$model], array_flip([$model->getDeletedAtColumn(), (string) $model->getUpdatedAtColumn()]));
+            }
         }
 
         $id = $this->pendingDeletes[$model] ?? $model->getKey();
@@ -390,6 +398,8 @@ final class EloquentSubscriber implements ResetInterface
                 unset($this->transactions[$connectionName]);
                 $this->process($transaction, $connection);
             }
+
+            $this->committing[$connectionName] = true;
         } catch (\Throwable $throwable) {
             // Connection::transaction() does not roll back when the commit fails: it only lowers its level
             try {
@@ -414,6 +424,7 @@ final class EloquentSubscriber implements ResetInterface
     public function onTransactionCommitted(TransactionCommitted $event): void
     {
         $this->forgetSavepointsAbove($event->connectionName, $event->connection->transactionLevel());
+        unset($this->committing[$event->connectionName]);
         if (0 === $event->connection->transactionLevel()) {
             $this->maybeFlush($event->connection);
 
@@ -434,6 +445,7 @@ final class EloquentSubscriber implements ResetInterface
         $level = $event->connection->transactionLevel();
         $savepoints = $this->savepoints[$connectionName] ?? [];
         $this->forgetSavepointsAbove($connectionName, $level);
+        unset($this->committing[$connectionName]);
 
         if (0 === $level) {
             unset($this->transactions[$connectionName]);
@@ -463,11 +475,18 @@ final class EloquentSubscriber implements ResetInterface
      * The changes "updated" announces, for a model whose "updating" was not heard: Laravel stops at the first listener
      * that answers it, and those of the application (an observer that returns true) run before this one.
      *
+     * Laravel has set the update date since: it is left out, as in the other updates, unless it is the only change
+     * (touch()).
+     *
      * @return array{dirty: array<string, mixed>, originals: array<string, mixed>}
      */
     private function writtenChanges(Model $model): array
     {
         $dirty = $model->getChanges();
+        if ($model->usesTimestamps() && 1 < \count($dirty)) {
+            unset($dirty[(string) $model->getUpdatedAtColumn()]);
+        }
+
         $originals = [];
         foreach (array_keys($dirty) as $field) {
             // synchronized once the event is dispatched
@@ -501,11 +520,13 @@ final class EloquentSubscriber implements ResetInterface
      * with the next ones, they would be audited although they never happened.
      *
      * When the connection does not use the dispatcher the subscriber listens to, its commits are unknown too: the
-     * changes may be committed, so they are kept.
+     * changes may be committed, so they are kept. So are the ones made by a listener of TransactionCommitting that ran
+     * after the subscriber: Laravel runs the after-commit callbacks, which may save models, before it fires
+     * TransactionCommitted.
      */
     private function forgetLostTransaction(Connection $connection): void
     {
-        if ($this->isListeningTo($connection->getEventDispatcher())) {
+        if ($this->isListeningTo($connection->getEventDispatcher()) && !isset($this->committing[$connection->getName()])) {
             unset($this->transactions[$connection->getName()], $this->savepoints[$connection->getName()]);
         }
     }

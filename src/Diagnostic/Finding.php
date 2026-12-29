@@ -10,13 +10,21 @@ namespace DH\Auditor\Provider\Eloquent\Diagnostic;
 final readonly class Finding
 {
     /**
-     * @param ?string $advice what to do about it
-     * @param ?string $entity the only model the finding is about, null when it is about more than one
+     * @param ?string      $advice what to do about it
+     * @param list<string> $models the models the finding is about, none when it is about the whole setup
      */
     public function __construct(
         public Severity $severity,
         public string $message,
         public ?string $advice = null,
-        public ?string $entity = null,
+        public array $models = [],
     ) {}
+
+    /**
+     * Whether the finding matters to a model: it is about it, or about the whole setup.
+     */
+    public function concerns(string $model): bool
+    {
+        return [] === $this->models || \in_array($model, $this->models, true);
+    }
 }

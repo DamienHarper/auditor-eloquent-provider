@@ -44,6 +44,9 @@ only the configured ones are checked.
 An **error** means that changes are not audited or cannot be written, a **warning** that some are likely left out by
 mistake, a **note** (`Severity::Info`) recalls a choice of the configuration.
 
+`$finding->models` names the models a finding is about, none when it is about the whole setup; `$finding->concerns(Post::class)`
+tells whether it matters to one of them.
+
 ### One model
 
 ```php

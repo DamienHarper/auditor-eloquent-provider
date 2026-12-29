@@ -137,6 +137,10 @@ Other limits:
 
 - **An observer that returns `false`** from `created`, `updated` or `deleted` stops the event: Laravel runs the listeners
   of the application before the one of the auditor, which hears nothing. Return nothing from these methods.
+- **An observer that answers `updating` or `deleting`** (it returns `true`, for example) hides that event, so the change is
+  read once it is written. The update date is then left out of the entry, even when your code sets it itself along with
+  other columns, and the snapshot of a soft delete (`full_snapshot_on_remove`) holds neither the deletion date nor the
+  update date.
 - **The connections must share the event dispatcher of the models.** On a connection without it
   (`DB::connection()->unsetEventDispatcher()`), the changes made in a transaction are not audited when it is committed:
   they are written with the next change of that connection, if there is one.

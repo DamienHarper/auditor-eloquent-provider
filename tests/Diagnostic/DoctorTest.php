@@ -138,7 +138,7 @@ final class DoctorTest extends TestCase
         $problems = $this->problems();
 
         $this->assertContains('Error: Several storage services are registered without a storage mapper: the entries cannot be stored.', $problems);
-        $this->assertStringStartsWith('Error: The audit tables cannot be checked: ', $problems[1]);
+        $this->assertStringStartsWith('Error: The audit tables of '.Author::class.', ', $problems[1]);
     }
 
     public function testModelsWithoutEventDispatcher(): void
@@ -169,6 +169,7 @@ final class DoctorTest extends TestCase
         $hasDispatcher ? $connection->setEventDispatcher(new Dispatcher()) : $connection->unsetEventDispatcher();
 
         $this->assertSame(['Error: The auditor does not hear the transactions of the connection "default": the changes made in a transaction are not audited when it is committed.'], $this->problems());
+        $this->assertSame([array_keys($this->provider->getConfiguration()->getEntities())], $this->concernedModels());
 
         // what the finding says
         $count = Manager::table('authors_audit')->count();
@@ -244,6 +245,7 @@ final class DoctorTest extends TestCase
         $this->entities([Comment::class => []]);
 
         $this->assertSame(['Info: 1 model is not audited: '.Author::class.'.'], $this->problems([Author::class]));
+        $this->assertSame([[Author::class]], $this->concernedModels([Author::class]));
     }
 
     public function testManyModelsAreNotAllNamed(): void
@@ -291,12 +293,17 @@ final class DoctorTest extends TestCase
     {
         $this->entities([TaggedPost::class => ['audited_columns' => ['title']]]);
 
-        $this->assertSame(['Warning: The changes of these many-to-many relations of "'.TaggedPost::class.'" are not audited: silentLabels, silentTags.'], $this->problems());
+        $this->assertSame(['Warning: The changes of these many-to-many relations of "'.TaggedPost::class.'" are not audited: almostTags, silentLabels, silentTags.'], $this->problems());
 
         // an ignored relation is a choice
-        $this->entities([TaggedPost::class => ['ignored_columns' => ['silentTags', 'silentLabels']]]);
+        $this->entities([TaggedPost::class => ['ignored_columns' => ['almostTags', 'silentTags', 'silentLabels']]]);
 
         $this->assertSame([], $this->problems());
+
+        // it is still one once auditing is disabled
+        $auditor = $this->provider->getAuditor();
+        $auditor->getConfiguration()->disable();
+        $this->assertSame(['Error: Auditing is disabled: nothing is audited.'], $this->problems());
     }
 
     public function testMissingAuditTables(): void
@@ -307,14 +314,36 @@ final class DoctorTest extends TestCase
         $this->assertContains('Error: 2 audit table(s) are missing, the changes that write to them fail: tags_audit, audit_root.', $this->problems());
     }
 
-    public function testAFindingAboutTheTablesOfOneModelNamesIt(): void
+    public function testAFindingNamesTheModelsItIsAbout(): void
     {
         Manager::schema()->drop('tags_audit');
-        $this->entities([Tag::class => [], Author::class => []]);
-        $this->assertSame([Tag::class], $this->errorEntities());
-
         Manager::schema()->drop('authors_audit');
-        $this->assertSame([null], $this->errorEntities());
+        $this->entities([Tag::class => [], Author::class => [], TaggedPost::class => ['audit_table' => 'posts_audit']]);
+
+        $checks = new Doctor($this->provider->getAuditor())->examine();
+        $findings = array_values(array_filter(array_merge(...array_map(static fn (Check $check): array => $check->findings, $checks)), static fn (Finding $finding): bool => Severity::Error === $finding->severity));
+        $this->assertCount(1, $findings);
+        $this->assertSame([Tag::class, Author::class], $findings[0]->models);
+        $this->assertTrue($findings[0]->concerns(Tag::class));
+        $this->assertFalse($findings[0]->concerns(TaggedPost::class));
+        $this->assertTrue(new Finding(Severity::Error, 'everything')->concerns(TaggedPost::class));
+    }
+
+    /**
+     * What is known of the other tables is told all the same.
+     */
+    public function testAnAuditTableThatCannotBeChecked(): void
+    {
+        Manager::schema()->drop('tags_audit');
+        $this->provider->registerStorageService(new StorageService('other', $this->otherConnection()));
+        $services = $this->provider->getStorageServices();
+        $this->provider->setStorageMapper(static fn (string $entity): mixed => Author::class === $entity ? throw new \RuntimeException('No answer.') : reset($services));
+        $this->entities([Author::class => [], Tag::class => []]);
+
+        $this->assertSame([
+            'Error: The audit tables of '.Author::class.' cannot be checked: No answer.',
+            'Error: 1 audit table(s) are missing, the changes that write to them fail: tags_audit.',
+        ], $this->problems());
     }
 
     public function testMissingIntegrityTables(): void
@@ -411,7 +440,7 @@ final class DoctorTest extends TestCase
             'author_id' => null,
             'deleted_at' => null,
         ], $report->fields);
-        $this->assertSame(['silentLabels' => false, 'silentTags' => false, 'tags' => true], $report->relations);
+        $this->assertSame(['almostTags' => false, 'silentLabels' => false, 'silentTags' => false, 'tags' => true], $report->relations);
 
         $this->assertSame(NotAuditedReason::EntityDisabled, $doctor->report(Tag::class)->reason);
 
@@ -457,6 +486,18 @@ final class DoctorTest extends TestCase
     }
 
     /**
+     * @param list<class-string<Model>> $models
+     *
+     * @return list<list<string>> the models each finding is about
+     */
+    private function concernedModels(array $models = []): array
+    {
+        $checks = new Doctor($this->provider->getAuditor(), $models)->examine();
+
+        return array_map(static fn (Finding $finding): array => $finding->models, array_merge(...array_map(static fn (Check $check): array => $check->findings, $checks)));
+    }
+
+    /**
      * @param list<Check> $checks
      *
      * @return list<string>
@@ -467,23 +508,6 @@ final class DoctorTest extends TestCase
             static fn (Finding $finding): string => $finding->severity->name.': '.$finding->message,
             array_merge(...array_map(static fn (Check $check): array => $check->findings, $checks)),
         );
-    }
-
-    /**
-     * @return list<?string>
-     */
-    private function errorEntities(): array
-    {
-        $entities = [];
-        foreach (new Doctor($this->provider->getAuditor())->examine() as $check) {
-            foreach ($check->findings as $finding) {
-                if (Severity::Error === $finding->severity) {
-                    $entities[] = $finding->entity;
-                }
-            }
-        }
-
-        return $entities;
     }
 
     private function otherConnection(string $prefix = ''): SQLiteConnection

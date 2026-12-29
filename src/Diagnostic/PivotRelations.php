@@ -7,6 +7,7 @@ namespace DH\Auditor\Provider\Eloquent\Diagnostic;
 use DH\Auditor\Provider\Eloquent\Tests\Diagnostic\DoctorTest;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
+use Illuminate\Database\Eloquent\Relations\Pivot;
 use Illuminate\Database\Eloquent\Relations\Relation;
 
 /**
@@ -45,7 +46,9 @@ final class PivotRelations
             }
 
             if ($relation instanceof BelongsToMany) {
-                $relations[$method->getName()] = null !== new \ReflectionProperty(BelongsToMany::class, 'using')->getValue($relation);
+                $using = new \ReflectionProperty(BelongsToMany::class, 'using')->getValue($relation);
+                // Laravel accepts any class with the AsPivot trait, the auditor only hears the ones that extend Pivot
+                $relations[$method->getName()] = \is_string($using) && is_a($using, Pivot::class, true);
             }
         }
 

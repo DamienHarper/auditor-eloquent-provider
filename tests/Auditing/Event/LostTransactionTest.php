@@ -9,6 +9,7 @@ use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Author;
 use DH\Auditor\Provider\Eloquent\Tests\Traits\Schema\BlogSchemaSetupTrait;
 use Illuminate\Database\Capsule\Manager;
 use Illuminate\Database\Connection;
+use Illuminate\Database\DatabaseTransactionsManager;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Events\TransactionCommitting;
 use Illuminate\Events\Dispatcher;
@@ -109,6 +110,71 @@ final class LostTransactionTest extends TestCase
 
         $this->assertSame(['first', 'listener'], \array_slice($this->audited(), \count($before)));
         $this->assertSame([1, 1], $levels);
+    }
+
+    /**
+     * Laravel runs the after-commit callbacks before it announces the commit: the change of the late listener is still
+     * waiting when they save models.
+     */
+    #[TestWith([false], 'the callback saves a model')]
+    #[TestWith([true], 'the callback opens a transaction')]
+    public function testAnAfterCommitCallbackDoesNotLoseTheChangeOfAListenerOfTheCommit(bool $transactional): void
+    {
+        $connection = Manager::connection();
+        $connection->setTransactionManager(new DatabaseTransactionsManager());
+        $before = $this->audited();
+        $saved = false;
+        $dispatcher = Model::getEventDispatcher();
+        $this->assertInstanceOf(Dispatcher::class, $dispatcher);
+        $dispatcher->listen(TransactionCommitting::class, function () use (&$saved): void {
+            if (!$saved) {
+                $saved = true;
+                $this->author('listener')->save();
+            }
+        });
+
+        $connection->transaction(function () use ($connection, $transactional): void {
+            $this->author('first')->save();
+            $connection->afterCommit(function () use ($connection, $transactional): void {
+                $transactional
+                    ? $connection->transaction(fn (): bool => $this->author('callback')->save())
+                    : $this->author('callback')->save();
+            });
+        });
+
+        $this->assertSame(['first', 'listener', 'callback'], \array_slice($this->audited(), \count($before)));
+    }
+
+    public function testATransactionLostAfterAFailedCommitIsForgotten(): void
+    {
+        $connection = Manager::connection();
+        $before = $this->audited();
+        $dispatcher = Model::getEventDispatcher();
+        $this->assertInstanceOf(Dispatcher::class, $dispatcher);
+        $fails = true;
+        $dispatcher->listen(TransactionCommitting::class, static function () use (&$fails): void {
+            if ($fails) {
+                $fails = false;
+
+                throw new \RuntimeException('Refused.');
+            }
+        });
+
+        $connection->beginTransaction();
+
+        try {
+            $connection->commit();
+            $this->fail('The commit is refused.');
+        } catch (\RuntimeException) {
+            $connection->rollBack();
+        }
+
+        $connection->beginTransaction();
+        $this->author('lost')->save();
+        $this->lose($connection);
+        $this->author('kept')->save();
+
+        $this->assertSame(['kept'], \array_slice($this->audited(), \count($before)));
     }
 
     /**
