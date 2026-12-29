@@ -50,6 +50,7 @@
     "bench": "vendor/bin/phpbench run --report=aggregate",
     "bench:baseline": "vendor/bin/phpbench run --report=aggregate --tag=before --store",
     "bench:compare": "vendor/bin/phpbench run --report=aggregate --ref=before --progress=plain",
+    "bench:direct-queries": "vendor/bin/phpbench run benchmarks/DirectQueryBench.php --report=aggregate",
     "docs:reference": "php tests/Docs/generate.php",
     "cs-fix": "tools/php-cs-fixer/vendor/bin/php-cs-fixer fix --using-cache=no --verbose --ansi --allow-unsupported-php-version=yes",
     "cs-check": "tools/php-cs-fixer/vendor/bin/php-cs-fixer fix --using-cache=no --verbose --ansi --dry-run --allow-unsupported-php-version=yes",

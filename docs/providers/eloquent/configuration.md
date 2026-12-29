@@ -57,7 +57,9 @@ $configuration = new Configuration([
 | `root_resolver` | `null\|callable` | `null` | Callable returning extra audit roots of a model (see [`#[AuditRoot]`](attributes.md#-auditroot)) |
 | `batch_size` | `int\|string` | `'auto'` | Rows buffered in a transaction before they are written with multi-row `INSERT` statements (0 or more), 0 for one `INSERT` per entry, `'auto'` for 500 unless something can read the `id` of an entry (see [Batch INSERT](#-batch-insert)) |
 | `compression` | `bool` | `false` | Stores the `diffs` and `extra_data` columns compressed, MariaDB only (see [Compression](#-compression)) |
-| `direct_queries` | `string` | `'ignore'` | What is done with the `UPDATE` and `DELETE` statements that change the tables of the audited models without model event: `'ignore'` or `'warn'` (a warning is logged) (see [Direct Queries](direct-queries.md)) |
+| `direct_queries` | `string` | `'ignore'` | What is done with the `UPDATE` and `DELETE` statements that change the tables of the audited models without model event: `'ignore'`, `'warn'` (a warning is logged) or `'audit'` (their changes are audited) (see [Direct Queries](direct-queries.md)) |
+| `direct_queries_max_rows` | `int` | `1000` | Rows a direct `UPDATE` or `DELETE` statement may change with `direct_queries: 'audit'` (1 or more) (see [Direct Queries](direct-queries.md#-statements-that-cannot-be-audited)) |
+| `direct_queries_unsupported` | `string` | `'throw'` | What is done with a direct statement that cannot be audited, with `direct_queries: 'audit'`: `'throw'` (refused) or `'log'` (run without audit, a warning is logged when it changed rows) (see [Direct Queries](direct-queries.md#-statements-that-cannot-be-audited)) |
 | `integrity` | `bool` | `false` | Chains the audit entries of every model, unless its own `integrity` option says otherwise, so that a modified, deleted or inserted entry is detected (see [Integrity](integrity.md)) |
 | `integrity_signing_key` | `null\|string` | `null` | Base64 encoded Ed25519 secret key signing the integrity checkpoints (see [Integrity](integrity.md#-signed-checkpoints)) |
 | `integrity_verify_keys` | `string[]` | `[]` | Base64 encoded Ed25519 public keys accepted when verifying the checkpoints, besides the one of the signing key (see [Integrity](integrity.md#-signed-checkpoints)) |
@@ -246,7 +248,7 @@ $configuration = new Configuration([
 | `max_age`         | `string\|null` | `null` | Retention: entries older than this ISO 8601 duration are deleted (see [Retention](schema.md#-retention-snapshots-and-export)) |
 | `max_entries`     | `int\|null` | `null` | Retention: only the N most recent entries are kept |
 | `integrity`       | `bool\|null` | `null` | Chains the entries of this model, whatever the provider option (`null`: `#[Auditable(integrity:)]`, then the provider option; see [Integrity](integrity.md)) |
-| `direct_queries`  | `string\|null` | `null` | What is done with the [direct queries](direct-queries.md) on the table of this model, whatever the provider option: `'ignore'` or `'warn'` (`null`: the provider option) |
+| `direct_queries`  | `string\|null` | `null` | What is done with the [direct queries](direct-queries.md) on the table of this model, whatever the provider option: `'ignore'`, `'warn'` or `'audit'` (`null`: `#[Auditable(directQueries:)]`, then the provider option) |
 
 ## 👁️ Viewer Configuration
 

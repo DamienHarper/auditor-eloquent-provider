@@ -32,9 +32,10 @@ trait BenchSetupTrait
     private ?EloquentProvider $provider = null;
 
     /**
-     * @param bool $audited false sets up the connection and the models alone, without auditor
+     * @param bool                 $audited false sets up the connection and the models alone, without auditor
+     * @param array<string, mixed> $options options of the provider, added to those of the BENCH_* variables
      */
-    private function buildProvider(bool $audited = true): void
+    private function buildProvider(bool $audited = true, array $options = []): void
     {
         $capsule = new Manager();
         $capsule->addConnection($this->connectionConfig());
@@ -58,9 +59,9 @@ trait BenchSetupTrait
         // BENCH_BATCH_SIZE=0 writes the audit entries one by one, BENCH_BATCH_SIZE=500 by multi-row INSERT statements;
         // without it, the default of the provider ('auto')
         $batchSize = getenv('BENCH_BATCH_SIZE');
-        $options = ['table_prefix' => '', 'table_suffix' => '_audit'];
+        $options += ['table_prefix' => '', 'table_suffix' => '_audit'];
         if (\is_string($batchSize) && '' !== $batchSize) {
-            if ('auto' === strtolower($batchSize)) {
+            if ('auto' === mb_strtolower($batchSize)) {
                 // before 1.2.0 (a base run against an older tag), no 'auto': the default of that version
                 if (\defined(Configuration::class.'::BATCH_SIZE_AUTO')) {
                     $options['batch_size'] = 'auto';

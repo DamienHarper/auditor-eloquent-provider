@@ -68,7 +68,7 @@ Time is noisy, the number of statements is not. `tests/Persistence/StatementCoun
 
 ### Benchmarks
 
-`benchmarks/AuditBench.php` (PHPBench) measures the auditing of model events: creates in a transaction and outside of any transaction (`benchInsertAutoCommit`, the cost per change), updates, removals and pivot attachments, each next to a `…WithoutAuditor` twin that runs the same writes without auditor (the difference is the cost of auditing).
+`benchmarks/DirectQueryBench.php` (`composer bench:direct-queries`) measures the `direct_queries` option, apart. `benchmarks/AuditBench.php` (PHPBench) measures the auditing of model events: creates in a transaction and outside of any transaction (`benchInsertAutoCommit`, the cost per change), updates, removals and pivot attachments, each next to a `…WithoutAuditor` twin that runs the same writes without auditor (the difference is the cost of auditing).
 
 ```bash
 composer bench                                    # run (in-memory SQLite)

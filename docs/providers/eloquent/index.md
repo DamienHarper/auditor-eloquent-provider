@@ -122,7 +122,8 @@ flowchart TB
 ## ⚠️ Limitations
 
 The provider hears the **events of the models**. A change that fires none is not audited. The
-[`direct_queries`](direct-queries.md) option can report the `UPDATE` and `DELETE` statements among them:
+[`direct_queries`](direct-queries.md) option can report the `UPDATE` and `DELETE` statements
+among them, or audit the rows they change:
 
 | Not audited | Instead |
 |---|---|
@@ -164,7 +165,7 @@ the changes.
 - [Services](services.md) - AuditingService and StorageService
 - [Schema Management](schema.md) - Audit table management
 - [Multi-Database](multi-database.md) - Store audits in a separate database
-- [Direct Queries](direct-queries.md) - Report the changes made without model event
+- [Direct Queries](direct-queries.md) - Report or audit the changes made without model event
 - [Troubleshooting](../../troubleshooting.md) - Find out why a change is not audited
 
 ## 🚀 Basic Usage

@@ -15,11 +15,14 @@ use Illuminate\Database\Eloquent\Model;
 final readonly class DirectWrite
 {
     /**
-     * @param string      $sql        the statement, as run
-     * @param Connection  $connection the connection running it
-     * @param string      $table      the audited table it writes to (lowercase, without quotes, with the prefix of
-     *                                the connection)
-     * @param list<Model> $models     an instance of each audited model stored in the table
+     * @param string                $sql         the statement, as run
+     * @param Connection            $connection  the connection running it
+     * @param string                $table       the audited table it writes to (lowercase, without quotes, with the
+     *                                           prefix of the connection)
+     * @param non-empty-list<Model> $models      an instance of each audited model stored in the table; the rows are
+     *                                           those of the first one
+     * @param bool                  $isAudit     whether its changes are to be audited, or only reported
+     * @param null|string           $unsupported why its changes cannot be audited, null when they can
      */
     public function __construct(
         public SqlStatement $statement,
@@ -27,13 +30,17 @@ final readonly class DirectWrite
         public Connection $connection,
         public string $table,
         public array $models,
+        public bool $isAudit = false,
+        public ?string $unsupported = null,
     ) {}
 
     /**
-     * Classes of the audited models stored in the table, comma-separated.
+     * Classes of the audited models stored in the table.
+     *
+     * @return list<class-string<Model>>
      */
-    public function entities(): string
+    public function entities(): array
     {
-        return implode(', ', array_map(static fn (Model $model): string => $model::class, $this->models));
+        return array_map(static fn (Model $model): string => $model::class, $this->models);
     }
 }

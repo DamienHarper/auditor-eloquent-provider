@@ -59,4 +59,21 @@ final class TransactionTest extends TestCase
 
         $this->assertNull($transaction->getRemovalSnapshot($model));
     }
+
+    public function testAFailureHoldsUntilItIsRolledBackOrReset(): void
+    {
+        $first = new \RuntimeException('first');
+        $transaction = new Transaction('default');
+        $savepoint = $transaction->savepoint();
+        $transaction->fail($first);
+        $transaction->fail(new \RuntimeException('second'));
+        $this->assertSame($first, $transaction->getFailure());
+
+        $transaction->rollbackTo($savepoint);
+        $this->assertNull($transaction->getFailure());
+
+        $transaction->fail($first);
+        $transaction->reset();
+        $this->assertNull($transaction->getFailure());
+    }
 }

@@ -578,7 +578,7 @@ final class DirectQueryAuditorTest extends TestCase
     #[TestWith([true])]
     public function testAnUnknownValueOfAModelIsRefused(mixed $value): void
     {
-        $this->expectExceptionObject(new InvalidArgumentException('Model "'.Tag::class.'": "direct_queries" must be one of "ignore", "warn", or null.'));
+        $this->expectExceptionObject(new InvalidArgumentException('Model "'.Tag::class.'": "direct_queries" must be one of "ignore", "warn", "audit", or null.'));
 
         $this->createEloquentProvider(new Configuration(['entities' => [Tag::class => ['direct_queries' => $value]]]));
     }
