@@ -8,7 +8,7 @@ description: "Upgrade notes of the auditor Eloquent provider between minor versi
 
 ## ⬆️ Upgrading to 1.4
 
-No schema change.
+1.4 needs `damienharper/auditor` 5.4 and no schema change.
 
 ### Behaviour changes
 
@@ -24,6 +24,8 @@ No schema change.
 
 ### New
 
+- `blame_origin` and `BlameOriginFilter` take `BlameOrigin::Agent`: the changes made by the tools of AI agents, written
+  in a `BlameContext::agent()` context.
 - `Diagnostic\Doctor` tells why changes are not audited, model by model, and
   `EloquentProvider::getNotAuditedReason()` why a model or a field is not (see [Troubleshooting](troubleshooting.md)).
 - The [limitations](providers/eloquent/index.md#-limitations) of the provider are all listed.
