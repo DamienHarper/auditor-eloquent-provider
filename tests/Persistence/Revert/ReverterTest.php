@@ -14,7 +14,9 @@ use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Revert\Customer;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Revert\Invoice;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Revert\Label;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Revert\Level;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Revert\Line;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Revert\TextEncrypter;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\StatementLog;
 use DH\Auditor\Provider\Eloquent\Tests\Traits\Schema\SchemaSetupTrait;
 use DH\Auditor\Revert\ConflictStrategy;
 use DH\Auditor\Revert\Obstacle;
@@ -272,6 +274,176 @@ final class ReverterTest extends TestCase
         $this->assertSame(['late', null], [$label->fresh()->name, $label->fresh()->deleted_at]);
     }
 
+    /**
+     * The database writes the total itself: it refuses the one of the snapshot.
+     */
+    #[TestWith([true])]
+    #[TestWith([false])]
+    public function testAGeneratedColumnIsLeftToTheDatabase(bool $snapshot): void
+    {
+        $this->assertSame($snapshot, $this->provider->getConfiguration()->isFullSnapshotOnRemoveEnabled());
+        $line = Line::create(['price' => 5, 'quantity' => 3])->fresh();
+        $transaction = $this->transaction(static fn () => $line->delete());
+
+        $plan = $this->reverter()->revert($transaction);
+
+        $this->assertArrayNotHasKey('total', $plan->operations[0]->values);
+        $this->assertSame(15, (int) Line::findOrFail($line->id)->total);
+    }
+
+    /**
+     * The keys that the action did not change are written back as they are.
+     */
+    public function testTheEmptyObjectsOfADocumentStayObjects(): void
+    {
+        $line = Line::create(['options' => ['theme' => 'light', 'filters' => new \stdClass(), 'list' => []], 'extra' => ['a' => 1]]);
+        Manager::table('lines')->where('id', $line->id)->update(['extra' => '{"a": 1, "filters": {}, "deep": [{"empty": {}, "list": []}]}']);
+        $line = $line->fresh();
+        $transaction = $this->transaction(static function () use ($line): void {
+            $line->options = ['theme' => 'dark', 'filters' => new \stdClass(), 'list' => []];
+            $line->save();
+            Manager::table('lines')->where('id', $line->id)->update(['extra' => '{"a": 1, "filters": {}, "deep": [{"empty": {}, "list": []}]}']);
+        });
+        $extra = $this->transaction(static fn () => $line->update(['extra' => ['b' => 1] + $line->extra]));
+        Manager::table('lines')->where('id', $line->id)->update(['extra' => '{"a": 1, "b": 1, "filters": {}, "deep": [{"empty": {}, "list": []}]}']);
+
+        $this->reverter()->revert([$transaction, $extra]);
+
+        $row = array_map(static fn (mixed $value): string => str_replace(' ', '', (string) $value), (array) Manager::table('lines')->find($line->id));
+        foreach (['"theme":"light"', '"filters":{}', '"list":[]'] as $part) {
+            $this->assertStringContainsString($part, $row['options']);
+        }
+
+        $this->assertStringNotContainsString('"b"', $row['extra']);
+        foreach (['"filters":{}', '"empty":{}', '"list":[]'] as $part) {
+            $this->assertStringContainsString($part, $row['extra']);
+        }
+    }
+
+    public function testTwoTextsThatLookLikeTheSameNumberDiffer(): void
+    {
+        $line = Line::create(['version' => '1.1']);
+        $transaction = $this->transaction(static fn () => $line->update(['version' => '1.10']));
+
+        $this->reverter()->revert($transaction);
+
+        $this->assertSame('1.1', $line->fresh()->version);
+    }
+
+    /**
+     * The entry holds the date as it was written, the database gives it back with the offset of its session.
+     */
+    #[TestWith(['2026-07-01 10:00:00+0200', '2026-07-01 08:00:00+00:00'])]
+    #[TestWith(['2026-07-01 10:00:00', '2026-07-01 14:00:00+00:00'])]
+    public function testADateWithATimeZoneKeepsItsInstant(string $date, string $utc): void
+    {
+        $connection = Manager::connection();
+        if ('pgsql' !== $connection->getDriverName()) {
+            $this->markTestSkipped('Only PostgreSQL stores an instant.');
+        }
+
+        $connection->statement("SET TIME ZONE 'America/New_York'");
+        $line = Line::create();
+        $line->setRawAttributes(['paid_at' => $date, 'version' => 'A'] + $line->getAttributes())->save();
+        $transaction = $this->transaction(static fn () => $line->delete());
+
+        $this->reverter()->revert($transaction);
+        $connection->statement("SET TIME ZONE 'UTC'");
+        $this->assertSame(new \DateTimeImmutable($utc)->getTimestamp(), new \DateTimeImmutable((string) Line::findOrFail($line->id)->getRawOriginal('paid_at'))->getTimestamp());
+
+        $connection->statement("SET TIME ZONE 'America/New_York'");
+        $line = Line::create(['paid_at' => $date]);
+        $this->assertTrue($this->reverter()->plan((string) $this->lastEntry(Line::class)->transactionId)->isExecutable(), 'The row still holds this date.');
+    }
+
+    /**
+     * What the action created goes first: its unique value is needed by the model created again.
+     */
+    public function testAModelReplacedByAnotherOneWithTheSameUniqueValue(): void
+    {
+        $customer = $this->customer();
+        $first = Invoice::create(['number' => 'F1', 'customer_id' => $customer->id]);
+        $other = Invoice::create(['number' => 'F9']);
+        $second = null;
+        $transaction = $this->transaction(static function () use ($first, $other, &$second): void {
+            $first->delete();
+            $second = Invoice::create(['number' => 'F1']);
+            $other->update(['number' => 'F10']);
+        });
+
+        $plan = $this->reverter()->revert($transaction);
+
+        $this->assertSame(['delete', 'update', 'create'], array_column($this->summary($plan), 0));
+        $this->assertSame([$first->id, null], [Invoice::where('number', 'F1')->sole()->id, $second->fresh()]);
+    }
+
+    /**
+     * A deletion waits for the rows that refer to it, an update for the model it refers to.
+     */
+    public function testTheOrderOfTheOperationsFollowsTheReferences(): void
+    {
+        $ann = $this->customer();
+        $invoice = Invoice::create(['number' => 'F1', 'customer_id' => $ann->id]);
+        $transaction = $this->transaction(function () use ($ann, $invoice): void {
+            $bob = $this->customer('Bob');
+            $group = Invoice::create(['number' => 'G', 'customer_id' => $bob->id]);
+            $invoice->update(['customer_id' => $bob->id, 'corrects_id' => $group->id]);
+            $ann->delete();
+        });
+
+        $plan = $this->reverter()->revert($transaction, ConflictStrategy::Skip);
+
+        $this->assertSame(['create', 'update', 'delete', 'delete'], array_column($this->summary($plan), 0));
+        $this->assertSame(['Customer', 'Invoice', 'Invoice', 'Customer'], array_column($this->summary($plan), 1));
+        $this->assertSame([$ann->id, null], [(int) $invoice->fresh()->customer_id, $invoice->fresh()->corrects_id]);
+        $this->assertSame(1, Customer::count());
+    }
+
+    public function testThePlanWrittenIsTheOneThatWasConfirmed(): void
+    {
+        $customer = $this->customer();
+        $transaction = $this->transaction(static fn () => $customer->update(['name' => 'Bob']));
+        $confirmed = $this->reverter()->plan($transaction, ConflictStrategy::Overwrite)->fingerprint();
+        $customer->update(['name' => 'Carl']);
+
+        try {
+            $this->reverter()->revert($transaction, ConflictStrategy::Overwrite, $confirmed);
+            $this->fail('The customer was renamed since the confirmation.');
+        } catch (RevertException $exception) {
+            $this->assertSame([], $exception->plan->obstacles);
+            $this->assertSame('Carl', $exception->plan->operations[0]->previous['name']);
+        }
+
+        $this->assertSame('Carl', $customer->fresh()->name);
+        $this->reverter()->revert($transaction, ConflictStrategy::Overwrite, $this->reverter()->plan($transaction, ConflictStrategy::Overwrite)->fingerprint());
+        $this->assertSame('Ann', $customer->fresh()->name);
+    }
+
+    /**
+     * On MySQL, a plain SELECT before a lock would hide what another transaction commits while the lock is waited for.
+     */
+    public function testEveryModelIsLockedBeforeAnythingIsRead(): void
+    {
+        $customer = $this->customer();
+        $invoice = Invoice::create(['number' => 'F1']);
+        $transaction = $this->transaction(static function () use ($customer, $invoice): void {
+            $customer->update(['name' => 'Bob']);
+            $invoice->update(['number' => 'F2']);
+        });
+        $pdo = Manager::connection()->getPdo();
+        $log = StatementLog::attach($pdo);
+
+        try {
+            $this->reverter()->revert($transaction);
+        } finally {
+            StatementLog::detach($pdo);
+        }
+
+        $first = $log->firstExecution('SELECT customers');
+        $this->assertNotNull($first);
+        $this->assertSame($first + 1, $log->firstExecution('SELECT invoices'));
+    }
+
     public function testAValueTakenSinceIsRefusedByTheDatabase(): void
     {
         $invoice = Invoice::create(['number' => 'F1']);
@@ -378,7 +550,7 @@ final class ReverterTest extends TestCase
 
     private function configureEntities(): void
     {
-        $this->provider->getConfiguration()->setEntities(array_fill_keys([Customer::class, Invoice::class, Label::class], ['enabled' => true]));
+        $this->provider->getConfiguration()->setEntities(array_fill_keys([Customer::class, Invoice::class, Label::class, Line::class], ['enabled' => true]));
     }
 
     private function setupEntitySchemas(): void
@@ -416,6 +588,16 @@ final class ReverterTest extends TestCase
             $table->string('name');
             $table->softDeletes();
         });
+        $schema->create('lines', static function (Blueprint $table): void {
+            $table->id();
+            $table->integer('price')->default(0);
+            $table->integer('quantity')->default(1);
+            $table->integer('total')->nullable()->storedAs('price * quantity');
+            $table->json('options')->nullable();
+            $table->json('extra')->nullable();
+            $table->string('version')->nullable();
+            $table->timestampTz('paid_at')->nullable();
+        });
         $schema->create('invoice_label', static function (Blueprint $table): void {
             $table->foreignId('invoice_id')->constrained('invoices');
             $table->foreignUlid('label_id')->constrained('labels');
@@ -435,7 +617,7 @@ final class ReverterTest extends TestCase
     private function transaction(\Closure $callback): string
     {
         Manager::connection()->transaction(static fn () => $callback());
-        $entries = array_filter(array_map(fn (string $class): ?Entry => $this->lastEntry($class), [Customer::class, Invoice::class, Label::class]));
+        $entries = array_filter(array_map(fn (string $class): ?Entry => $this->lastEntry($class), array_filter([Customer::class, Invoice::class, Label::class, Line::class], $this->provider->hasAuditTable(...))));
         usort($entries, static fn (Entry $a, Entry $b): int => strcmp((string) $b->transactionId, (string) $a->transactionId));
 
         return (string) $entries[0]->transactionId;

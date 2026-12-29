@@ -48,7 +48,7 @@ final readonly class Reverter implements ReverterInterface
         return $this->prepare($this->store($entries, $this->connection($entries), false), $entries, $transactionIds, $strategy);
     }
 
-    public function revert(array|string $transactionIds, ConflictStrategy $strategy = ConflictStrategy::Refuse): RevertPlan
+    public function revert(array|string $transactionIds, ConflictStrategy $strategy = ConflictStrategy::Refuse, ?string $fingerprint = null): RevertPlan
     {
         $transactionIds = self::ids($transactionIds);
         $entries = $this->getEntries($transactionIds);
@@ -58,10 +58,11 @@ final readonly class Reverter implements ReverterInterface
 
         try {
             // the entries are written at the commit, in the blame context of the first change
-            return $stack->run(BlameContext::revert($transactionIds, $stack->current()), fn (): RevertPlan => $connection->transaction(function () use ($connection, $entries, $transactionIds, $strategy, &$object): RevertPlan {
+            return $stack->run(BlameContext::revert($transactionIds, $stack->current()), fn (): RevertPlan => $connection->transaction(function () use ($connection, $entries, $transactionIds, $strategy, $fingerprint, &$object): RevertPlan {
                 $store = $this->store($entries, $connection, true);
+                self::lock($store, $entries);
                 $plan = $this->prepare($store, $entries, $transactionIds, $strategy);
-                if ([] !== $plan->obstacles) {
+                if ([] !== $plan->obstacles || (null !== $fingerprint && !hash_equals($plan->fingerprint(), $fingerprint))) {
                     throw new RevertException($plan);
                 }
 
@@ -213,6 +214,27 @@ final readonly class Reverter implements ReverterInterface
     }
 
     /**
+     * Reads the models of the entries with their rows locked, always in the same order, before anything else is read:
+     * with the isolation level of MySQL (REPEATABLE READ), the first plain SELECT of a transaction sets what the next
+     * ones see, and would hide what another transaction commits while a lock is waited for.
+     *
+     * @param list<Entry> $entries
+     */
+    private static function lock(RevertStore $store, array $entries): void
+    {
+        $objects = [];
+        foreach ($entries as $entry) {
+            $object = self::source($entry);
+            if ($object instanceof Reference) {
+                $objects[(string) $object] = $object;
+            }
+        }
+
+        ksort($objects, SORT_STRING);
+        array_walk($objects, $store->find(...));
+    }
+
+    /**
      * The plan, its operations in the order they are written, with the obstacles that the database tells.
      *
      * @param list<Entry>            $entries
@@ -225,19 +247,26 @@ final readonly class Reverter implements ReverterInterface
         /** @var array<string, list<RevertOperation>> $operations */
         $operations = array_fill_keys(array_column(OperationKind::cases(), 'value'), []);
         foreach ($plan->operations as $operation) {
-            $operations[$operation->kind->value][] = $operation;
+            $operations[$operation->kind->value][] = OperationKind::Create === $operation->kind ? self::withoutGenerated($store, $operation) : $operation;
         }
 
         array_push($operations['unlink'], ...$this->unlinkDeleted($store, $entries, $operations['delete']));
 
         // a model is created after the ones it refers to, and deleted before them
+        $deletions = array_reverse(self::sort($operations['delete'], static fn (RevertOperation $operation): array => $operation->previous));
+        [$firstDeletions, $deletions] = self::partition($deletions, self::previousReferences([...$operations['restore'], ...$operations['update']]));
+        $created = array_fill_keys(array_map(static fn (RevertOperation $operation): string => (string) $operation->object, $operations['create']), true);
+        $isIndependent = static fn (RevertOperation $operation): bool => array_all($operation->values, static fn (mixed $value): bool => !$value instanceof Reference || !isset($created[(string) $value]));
         $plan = new RevertPlan($plan->transactionIds, [
             ...$operations['unlink'],
+            // what can go first leaves its unique values to the models created again
+            ...$firstDeletions,
+            ...array_filter($operations['update'], $isIndependent),
             ...self::sort($operations['create'], static fn (RevertOperation $operation): array => $operation->values),
             ...$operations['restore'],
-            ...$operations['update'],
+            ...array_filter($operations['update'], static fn (RevertOperation $operation): bool => !$isIndependent($operation)),
             ...$operations['link'],
-            ...array_reverse(self::sort($operations['delete'], static fn (RevertOperation $operation): array => $operation->previous)),
+            ...$deletions,
         ], $plan->obstacles, $plan->notices);
 
         $obstacles = [];
@@ -322,6 +351,63 @@ final readonly class Reverter implements ReverterInterface
         }
 
         return $sorted;
+    }
+
+    /**
+     * The deletions of models that no other operation has to leave first, then the other ones.
+     *
+     * @param list<RevertOperation> $deletions  a model comes before the ones it refers to
+     * @param array<string, true>   $referenced objects that the rows refer to until they are updated
+     *
+     * @return array{list<RevertOperation>, list<RevertOperation>}
+     */
+    private static function partition(array $deletions, array $referenced): array
+    {
+        $first = [];
+        $last = [];
+        foreach ($deletions as $deletion) {
+            if (isset($referenced[(string) $deletion->object])) {
+                $last[] = $deletion;
+                $referenced += self::previousReferences([$deletion]);
+            } else {
+                $first[] = $deletion;
+            }
+        }
+
+        return [$first, $last];
+    }
+
+    /**
+     * @param list<RevertOperation> $operations
+     *
+     * @return array<string, true>
+     */
+    private static function previousReferences(array $operations): array
+    {
+        $references = [];
+        foreach ($operations as $operation) {
+            foreach ($operation->previous as $value) {
+                if ($value instanceof Reference) {
+                    $references[(string) $value] = true;
+                }
+            }
+        }
+
+        return $references;
+    }
+
+    /**
+     * The values of the generated columns, which a snapshot holds, are written by the database.
+     */
+    private static function withoutGenerated(RevertStore $store, RevertOperation $operation): RevertOperation
+    {
+        $columns = $store->columns($operation->object->class);
+
+        return new RevertOperation($operation->kind, $operation->object, $operation->label, array_filter(
+            $operation->values,
+            static fn (string $name): bool => !($columns[$name]['isGenerated'] ?? false),
+            ARRAY_FILTER_USE_KEY,
+        ));
     }
 
     /**

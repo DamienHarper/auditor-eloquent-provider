@@ -24,7 +24,7 @@ $reverter = new Reverter($provider);        // the EloquentProvider
 $plan = $reverter->plan($transactionId);    // reads only: operations, obstacles, notices
 
 try {
-    $reverter->revert($transactionId, ConflictStrategy::Refuse);
+    $reverter->revert($transactionId, ConflictStrategy::Refuse, $plan->fingerprint()); // this plan, or nothing
 } catch (RevertException $exception) {
     foreach ($exception->plan->obstacles as $obstacle) {
         $logger->warning($obstacle->message);
@@ -45,14 +45,16 @@ offering them the revert, which ignores the roles and the read scope.
 ## ⚙️ How it works
 
 - The changes go through Eloquent, in one database transaction, on models read again with their rows locked
-  (`SELECT … FOR UPDATE`): the observers and the model events of the application run. A listener that returns `false`
+  (`SELECT … FOR UPDATE`) before anything else is read: the observers and the model events of the application run. A listener that returns `false`
   prevents the whole revert.
 - The raw values of the columns are written, without the mutators, the casts nor `$fillable`.
 - `updated_at` is left to Eloquent. It is written as it was only on a model created again.
 - The order of the creations and of the deletions follows the **foreign keys of the database**, which also tell the
   references to a row that does not exist any more, and the rows that refer to a model to delete. Without foreign keys,
   none of this is checked.
-- A generated key is written as it was. The auto-increment or the sequence does not move.
+- A generated key is written as it was. The auto-increment or the sequence does not move. A generated column
+  (`storedAs()`, `virtualAs()`) is left to the database.
+- What can be deleted first is: a model that the action replaced by another one with the same unique value comes back.
 
 ## 🗑️ Deleted models
 
@@ -77,5 +79,9 @@ of a relation whose related key is not the key of the related model.
 - [Masked](attributes.md) columns are not put back. Ignored columns come back empty; a mandatory one without default
   prevents the model from being created again, even when a listener of `creating` would fill it.
 - The transactions reverted together must belong to one connection.
+- An action that exchanged unique values between two models, or that deleted a model and gave its unique value to one that
+  another row then refers to, is refused by the database: no order of the queries allows it.
+- Call `revert()` outside of a transaction that already read something, on MySQL and MariaDB: with their default
+  isolation level (`REPEATABLE READ`), it would not see what was committed since that first read.
 - Entries written before the schema v2 are refused.
 - On SQL Server, a model with an `IDENTITY` column cannot be created again with its key.

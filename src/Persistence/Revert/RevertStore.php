@@ -25,13 +25,18 @@ use Illuminate\Database\Eloquent\Relations\BelongsToMany;
  *
  * @internal
  *
- * @phpstan-type Column array{type: string, nullable: bool, hasDefault: bool}
+ * @phpstan-type Column array{type: string, nullable: bool, hasDefault: bool, isGenerated: bool}
  */
 final class RevertStore implements RevertStoreInterface
 {
     use AuditTrait;
 
     private const array DATE_TYPES = ['date', 'datetime', 'timestamp', 'timestamptz', 'smalldatetime', 'datetime2', 'datetimeoffset'];
+
+    /** Dates stored as an instant: the same one is written with any offset. */
+    private const array ZONED_TYPES = ['timestamptz', 'datetimeoffset'];
+
+    private const array NUMERIC_TYPES = ['numeric', 'decimal', 'number', 'money', 'smallmoney', 'float', 'float4', 'float8', 'double', 'real'];
 
     /** @var array<string, null|Model> */
     private array $models = [];
@@ -44,6 +49,8 @@ final class RevertStore implements RevertStoreInterface
 
     /** @var array<string, array<string, array{string, string}>> [table, column] by table and column */
     private array $foreignKeys = [];
+
+    private ?\DateTimeZone $sessionTimeZone = null;
 
     /**
      * @param array<string, true> $objects the objects of the entries ("Class#id"), as keys
@@ -91,11 +98,11 @@ final class RevertStore implements RevertStoreInterface
 
         return new Field(match (true) {
             isset($configuration->getMasks($class)[$field]) => FieldKind::Masked,
-            $model->usesTimestamps() && $field === $model->getUpdatedAtColumn() => FieldKind::Automatic,
+            $column['isGenerated'], $model->usesTimestamps() && $field === $model->getUpdatedAtColumn() => FieldKind::Automatic,
             self::isJsonCast($model, $field), \in_array($column['type'], ['json', 'jsonb'], true) => FieldKind::Json,
             isset($this->foreignKeys($model->getTable())[$field]) => FieldKind::Association,
             default => FieldKind::Value,
-        }, $column['nullable']);
+        }, $column['nullable'], \in_array($column['type'], self::NUMERIC_TYPES, true));
     }
 
     public function readValue(string $class, string $field, mixed $value): mixed
@@ -130,9 +137,13 @@ final class RevertStore implements RevertStoreInterface
         }
 
         // the driver writes the microseconds and the offset its own way
+        if (\in_array($type, self::ZONED_TYPES, true)) {
+            return self::withoutZeros($date->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d H:i:s.u')).'+00:00';
+        }
+
         return 'date' === $type && 'sqlite' !== $this->connection->getDriverName()
             ? $date->format('Y-m-d')
-            : (string) preg_replace('/\.?0+$/D', '', $date->format('Y-m-d H:i:s.u'), 1);
+            : self::withoutZeros($date->format('Y-m-d H:i:s.u'));
     }
 
     public function instant(string $class, string $field, mixed $value): ?\DateTimeInterface
@@ -216,6 +227,13 @@ final class RevertStore implements RevertStoreInterface
         return $this->prototypes[$class];
     }
 
+    public function softDeleteField(string $class): ?string
+    {
+        $model = $this->prototype($class);
+
+        return $model instanceof Model ? $this->deletedAtColumn($model) : null;
+    }
+
     public function deletedAtColumn(Model $model): ?string
     {
         $column = method_exists($model, 'getDeletedAtColumn') ? $model->getDeletedAtColumn() : null;
@@ -239,6 +257,7 @@ final class RevertStore implements RevertStoreInterface
             'name' => $column['name'],
             'type' => mb_strtolower($column['type_name']),
             'nullable' => $column['nullable'],
+            'isGenerated' => null !== ($column['generation'] ?? null),
             'hasDefault' => null !== $column['default'] || $column['auto_increment'] || null !== ($column['generation'] ?? null),
         ], $this->connection->getSchemaBuilder()->getColumns($table)), null, 'name');
     }
@@ -295,10 +314,11 @@ final class RevertStore implements RevertStoreInterface
             return $value;
         }
 
-        $cast = $model->getCasts()[$column] ?? null;
+        $current = $model->getAttributes()[$column] ?? null;
+        $current = \is_string($current) ? json_decode($current) : null;
+        $value = [] === $value && 'object' === ($model->getCasts()[$column] ?? null) ? new \stdClass() : self::withEmptyObjects($value, $current);
 
-        // an empty document may be an object
-        return [] === $value && 'object' === $cast ? '{}' : json_encode($value, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION);
+        return json_encode($value, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION);
     }
 
     /**
@@ -326,6 +346,51 @@ final class RevertStore implements RevertStoreInterface
 
         // a pivot that points to another column than the key of the related model does not tell which one it is
         return $relation instanceof BelongsToMany && $relation->getRelatedKeyName() === $relation->getRelated()->getKeyName() ? $relation : null;
+    }
+
+    /**
+     * A JSON document read as arrays, where the empty objects of the current one are objects again: an array does not
+     * tell {} from [].
+     */
+    private static function withEmptyObjects(mixed $value, mixed $current): mixed
+    {
+        if (!\is_array($value)) {
+            return $value;
+        }
+
+        if ([] === $value) {
+            return $current instanceof \stdClass && [] === (array) $current ? new \stdClass() : [];
+        }
+
+        $current = \is_object($current) || \is_array($current) ? (array) $current : [];
+        foreach ($value as $key => $item) {
+            $value[$key] = self::withEmptyObjects($item, $current[$key] ?? null);
+        }
+
+        return $value;
+    }
+
+    private static function withoutZeros(string $date): string
+    {
+        return (string) preg_replace('/\.?0+$/D', '', $date, 1);
+    }
+
+    /**
+     * The time zone in which the database reads a date written without offset.
+     */
+    private function sessionTimeZone(): \DateTimeZone
+    {
+        if (!$this->sessionTimeZone instanceof \DateTimeZone) {
+            $name = 'pgsql' === $this->connection->getDriverName() ? $this->connection->scalar('SHOW timezone') : null;
+
+            try {
+                $this->sessionTimeZone = new \DateTimeZone(\is_string($name) ? $name : 'UTC');
+            } catch (\Exception) {
+                $this->sessionTimeZone = new \DateTimeZone('UTC');
+            }
+        }
+
+        return $this->sessionTimeZone;
     }
 
     /**
@@ -377,12 +442,13 @@ final class RevertStore implements RevertStoreInterface
 
     private function date(string $class, string $field, string $value): ?\DateTimeImmutable
     {
-        if (!\in_array($this->columns($class)[$field]['type'] ?? null, self::DATE_TYPES, true)) {
+        $type = $this->columns($class)[$field]['type'] ?? null;
+        if (!\in_array($type, self::DATE_TYPES, true)) {
             return null;
         }
 
         try {
-            return new \DateTimeImmutable($value);
+            return new \DateTimeImmutable($value, \in_array($type, self::ZONED_TYPES, true) ? $this->sessionTimeZone() : null);
         } catch (\Exception) {
             return null;
         }
