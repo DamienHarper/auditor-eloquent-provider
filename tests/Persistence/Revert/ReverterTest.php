@@ -353,7 +353,7 @@ final class ReverterTest extends TestCase
         $this->assertSame(new \DateTimeImmutable($utc)->getTimestamp(), new \DateTimeImmutable((string) Line::findOrFail($line->id)->getRawOriginal('paid_at'))->getTimestamp());
 
         $connection->statement("SET TIME ZONE 'America/New_York'");
-        $line = Line::create(['paid_at' => $date]);
+        Line::create(['paid_at' => $date]);
         $this->assertTrue($this->reverter()->plan((string) $this->lastEntry(Line::class)->transactionId)->isExecutable(), 'The row still holds this date.');
     }
 
@@ -495,6 +495,91 @@ final class ReverterTest extends TestCase
         }
 
         $this->assertSame($rows, Manager::table('invoices')->get()->toJson());
+    }
+
+    public function testTheReasonThatAListenerThrowsIsTold(): void
+    {
+        $invoice = Invoice::create(['number' => 'F0']);
+        $transaction = $this->transaction(static fn () => $invoice->update(['number' => 'F1']));
+        $error = new \DomainException('The invoice was sent.');
+        Invoice::updating(static function () use (&$error): never {
+            throw $error;
+        });
+
+        try {
+            $this->reverter()->revert($transaction);
+            $this->fail('A listener refused the change.');
+        } catch (RevertException $exception) {
+            $this->assertSame([ObstacleKind::Rejected], array_column($exception->plan->obstacles, 'kind'));
+            $this->assertStringContainsString('The invoice was sent.', $exception->plan->obstacles[0]->message);
+            $this->assertSame($error, $exception->getPrevious());
+        }
+
+        $this->assertSame('F1', $invoice->fresh()->number);
+
+        // an error of the database is not a choice of the application
+        $error = new \PDOException('The connection was lost.');
+        $this->expectExceptionObject($error);
+        $this->reverter()->revert($transaction);
+    }
+
+    /**
+     * @param array<string, mixed> $options
+     */
+    #[TestWith([['ignored_columns' => ['price']]])]
+    #[TestWith([['audited_columns' => ['quantity']]])]
+    #[TestWith([[], true])]
+    public function testAColumnThatIsNotAuditedAnyMore(array $options, bool $resolver = false): void
+    {
+        $line = Line::create(['price' => 1, 'quantity' => 1]);
+        $transaction = $this->transaction(static fn () => $line->update(['price' => 2, 'quantity' => 2]));
+        $configuration = $this->provider->getConfiguration();
+        $configuration->setEntities([Line::class => ['enabled' => true] + $options]);
+        if ($resolver) {
+            $configuration->setIgnoredColumnsResolver(static fn (): array => ['price']);
+        }
+
+        $this->assertSame([['unreadable_value', 'price']], $this->obstacles($this->reverter()->plan($transaction)));
+        $this->reverter()->revert($transaction, ConflictStrategy::Skip);
+        $this->assertSame([2, 1], [(int) $line->fresh()->price, (int) $line->fresh()->quantity]);
+    }
+
+    public function testADocumentReplacedByNull(): void
+    {
+        $line = Line::create(['extra' => ['a' => 1, 'b' => ['c' => null]]]);
+        $transaction = $this->transaction(static fn () => $line->update(['extra' => null]));
+        $this->reverter()->revert($transaction);
+        $this->assertSame(['a' => 1, 'b' => ['c' => null]], $line->fresh()->extra);
+
+        // null when it was deleted: its entries do not tell it from an empty document
+        $line->fresh()->update(['extra' => null]);
+        $plan = $this->reverter()->revert($this->transaction(static fn () => $line->delete()));
+        $this->assertSame([[ObstacleKind::UnknownState, 'extra']], array_map(static fn (Obstacle $notice): array => [$notice->kind, $notice->field], $plan->notices));
+        $this->assertNull(Line::find($line->id)?->extra);
+    }
+
+    public function testAModelReplacedByAnotherWithTheSameKey(): void
+    {
+        $invoice = Invoice::create(['number' => 'F1']);
+        $transaction = $this->transaction(static function () use ($invoice): void {
+            $invoice->delete();
+            new Invoice()->forceFill(['id' => $invoice->id, 'number' => 'F2'])->save();
+        });
+
+        $this->reverter()->revert($transaction);
+        $this->assertSame('F1', Invoice::find($invoice->id)?->number);
+    }
+
+    public function testARevertMadeForAnAgentBelongsToItsRun(): void
+    {
+        $invoice = Invoice::create(['number' => 'F1']);
+        $transaction = $this->transaction(static fn () => $invoice->update(['number' => 'F2']));
+        $this->provider->getAuditor()->getConfiguration()->getBlameContextStack()->run(BlameContext::agent('support', 'undo', run: 'run_1'), fn (): RevertPlan => $this->reverter()->revert($transaction));
+
+        $entry = $this->lastEntry(Invoice::class);
+        $this->assertSame('revert', $entry->via['type'] ?? null);
+        $this->assertSame([$entry->transactionId], $this->reverter()->findAgentRun('run_1'));
+        $this->assertSame($entry->id, $this->lastEntry(Invoice::class, ['blame_origin' => 'agent'])?->id);
     }
 
     public function testAColumnThatNeedsAValue(): void

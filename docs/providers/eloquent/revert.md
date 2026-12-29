@@ -45,8 +45,9 @@ offering them the revert, which ignores the roles and the read scope.
 ## ⚙️ How it works
 
 - The changes go through Eloquent, in one database transaction, on models read again with their rows locked
-  (`SELECT … FOR UPDATE`) before anything else is read: the observers and the model events of the application run. A listener that returns `false`
-  prevents the whole revert.
+  (`SELECT … FOR UPDATE`) before anything else is read: the observers and the model events of the application run. A
+  listener that returns `false` or throws an exception prevents the whole revert: it is a `Rejected` obstacle, with the
+  message of the exception as its reason. A `PDOException` and the errors of PHP are thrown as they are.
 - The raw values of the columns are written, without the mutators, the casts nor `$fillable`.
 - `updated_at` is left to Eloquent. It is written as it was only on a model created again.
 - The order of the creations and of the deletions follows the **foreign keys of the database**, which also tell the

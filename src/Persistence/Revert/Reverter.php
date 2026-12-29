@@ -7,6 +7,7 @@ namespace DH\Auditor\Provider\Eloquent\Persistence\Revert;
 use DH\Auditor\Blame\BlameContext;
 use DH\Auditor\Exception\InvalidArgumentException;
 use DH\Auditor\Exception\RevertException;
+use DH\Auditor\History\BlameOrigin;
 use DH\Auditor\Model\Entry;
 use DH\Auditor\Model\TransactionType;
 use DH\Auditor\Provider\Eloquent\Configuration;
@@ -71,7 +72,16 @@ final readonly class Reverter implements ReverterInterface
                 $removed = \count($this->provider->getCurrentTransaction($connection)?->getRemoved() ?? []);
                 foreach ($plan->operations as $operation) {
                     $object = $operation->object;
-                    if (false === $this->write($store, $operation)) {
+
+                    try {
+                        $isWritten = $this->write($store, $operation);
+                    } catch (\PDOException $pdoException) {
+                        throw $pdoException;
+                    } catch (\Exception $exception) {
+                        throw self::rejected($transactionIds, $object, 'a listener of the application refused the change: '.$exception->getMessage(), $exception);
+                    }
+
+                    if (!$isWritten) {
                         throw self::rejected($transactionIds, $object, 'a listener of the application refused the change');
                     }
                 }
@@ -96,7 +106,7 @@ final readonly class Reverter implements ReverterInterface
         foreach ($this->auditTables() as $class) {
             $query = RevertStore::query($this->provider, $class)->addFilter(new JsonFilter('blame', 'via.data.run', $run, '=', true));
             foreach ($query->execute() as $entry) {
-                if ('agent' === ($entry->via['type'] ?? null) && null !== $entry->transactionId) {
+                if (BlameOrigin::Agent === BlameOrigin::fromEntry($entry) && null !== $entry->transactionId) {
                     $transactionIds[$entry->transactionId] ??= $entry->getSortKey();
                 }
             }

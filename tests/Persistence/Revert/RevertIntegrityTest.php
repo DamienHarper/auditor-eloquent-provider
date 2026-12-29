@@ -88,6 +88,24 @@ final class RevertIntegrityTest extends TestCase
         $this->assertSame('F2', $invoice->fresh()->number);
     }
 
+    /**
+     * Without its hash, an entry looks like the ones written before the chain.
+     */
+    public function testAnEntryThatLostItsHashIsAltered(): void
+    {
+        $invoice = Invoice::create(['number' => 'F1']);
+        $invoice->update(['number' => 'F2']);
+        $transaction = $this->lastTransaction(Invoice::class);
+        $id = $this->alterLastEntry(Invoice::class, '"F1"', '"F9"');
+        $lost = ['hash' => null, 'previous_hash' => null];
+        Manager::table('invoices_audit')->where('id', $id)->update($lost);
+        $this->assertSame([ObstacleKind::Altered], array_column(new Reverter($this->provider)->plan($transaction)->obstacles, 'kind'));
+
+        // written before the chain
+        Manager::table('invoices_audit')->where('id', '<=', $id)->update($lost);
+        $this->assertSame([], new Reverter($this->provider)->plan($transaction)->obstacles);
+    }
+
     public function testAnAlteredEntryOfTheHistoryOfADeletedModelIsToldToo(): void
     {
         $invoice = Invoice::create(['number' => 'F1']);

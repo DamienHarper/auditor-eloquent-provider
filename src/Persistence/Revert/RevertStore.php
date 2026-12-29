@@ -59,6 +59,9 @@ final class RevertStore implements RevertStoreInterface
 
     private ?\DateTimeZone $sessionTimeZone = null;
 
+    /** @var array<string, array<string, true>> columns that the entries of a model do not tell, by class */
+    private array $unreadable = [];
+
     /** @var array<string, list<Entry>> entries read by history(), by class */
     private array $history = [];
 
@@ -84,13 +87,17 @@ final class RevertStore implements RevertStoreInterface
             return null;
         }
 
+        $deletedAt = $this->deletedAtColumn($model);
         $values = [];
         foreach ($model->getAttributes() as $name => $value) {
             $name = (string) $name;
+            if ($name !== $deletedAt && $this->isIgnored($model, $name)) {
+                // the "ignored_columns_resolver" decides for each model
+                $this->unreadable[$object->class][$name] = true;
+            }
+
             $values[$name] = $this->readValue($object->class, $name, $value);
         }
-
-        $deletedAt = $this->deletedAtColumn($model);
 
         return new ObjectState($values, null !== $deletedAt && null !== ($values[$deletedAt] ?? null));
     }
@@ -106,9 +113,15 @@ final class RevertStore implements RevertStoreInterface
         $configuration = $this->provider->getConfiguration();
         \assert($configuration instanceof Configuration);
 
+        $config = $this->entityConfig($class);
+        $isUnreadable = isset($this->unreadable[$class][$field]) || $field !== $this->deletedAtColumn($model)
+            && !self::isAuditedColumn($field, $config['ignored_columns'], $config['audited_columns']);
+
         return new Field(match (true) {
             isset($configuration->getMasks($class)[$field]) => FieldKind::Masked,
             $column['isGenerated'], $model->usesTimestamps() && $field === $model->getUpdatedAtColumn() => FieldKind::Automatic,
+            // not audited any more: its former entries are not read
+            $isUnreadable => FieldKind::Unreadable,
             self::isJsonCast($model, $field), \in_array($column['type'], ['json', 'jsonb'], true) => FieldKind::Json,
             isset($this->foreignKeys($model->getTable())[$field]) => FieldKind::Association,
             default => FieldKind::Value,
@@ -223,10 +236,16 @@ final class RevertStore implements RevertStoreInterface
         foreach ($tables as $table => $query) {
             foreach (array_chunk(array_keys($objects[$table] ?? []), self::CHUNK_SIZE) as $ids) {
                 $rows = $query->getConnection()->table($query->getTable())->whereIn('id', $ids)->orderBy('id')->get()->all();
+                $chainStart = null;
                 foreach ($rows as $row) {
                     $row = array_change_key_case((array) $row);
-                    if (EntryHasher::isAltered($row)) {
-                        $id = is_numeric($row['id'] ?? null) ? (int) $row['id'] : 0;
+                    $id = is_numeric($row['id'] ?? null) ? (int) $row['id'] : 0;
+                    if (null === $row['hash']) {
+                        $chainStart ??= self::chainStart($query);
+                    }
+
+                    // written after a chained entry, one without hash lost it
+                    if (EntryHasher::isAltered($row) || null === $row['hash'] && $id > $chainStart) {
                         $object = $objects[$table][$id];
                         $obstacles[] = new Obstacle(ObstacleKind::Altered, $object, \sprintf('%s: its audit entry %d ("%s") was modified, or redacted, since it was written.', $object, $id, $query->getTable()));
                     }
@@ -407,6 +426,16 @@ final class RevertStore implements RevertStoreInterface
 
         // a pivot that points to another column than the key of the related model does not tell which one it is
         return $relation instanceof BelongsToMany && $relation->getRelatedKeyName() === $relation->getRelated()->getKeyName() ? $relation : null;
+    }
+
+    /**
+     * Id of the first chained entry of an audit table.
+     */
+    private static function chainStart(Query $query): int
+    {
+        $id = $query->getConnection()->table($query->getTable())->whereNotNull('hash')->min('id');
+
+        return is_numeric($id) ? (int) $id : PHP_INT_MAX;
     }
 
     /**
