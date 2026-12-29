@@ -77,6 +77,11 @@ of a relation whose related key is not the key of the related model.
 
 They add to the [limits that do not depend on the provider](https://damienharper.github.io/auditor-docs/auditor/concepts/revert#-limits).
 
+- A nullable column that no audit entry mentions was empty when the model was created: it comes back `null`, not with the
+  default value of the model (`$attributes`), and the plan tells it (`UnknownState`). A column with a default value **in
+  the database** takes that value instead.
+- A pair linked several times by the same table (no unique key) is not unlinked when it has more rows than the action
+  wrote: nothing tells which one to delete (`Unsupported`). Rows deleted together come back as one.
 - **Without foreign keys in the database, references are not checked**: a model that others refer to can be deleted, and
   one can come back with a reference to a model that does not exist any more.
 - The mutators and the casts do not run, nor does `$fillable`: the raw values of the columns are written.

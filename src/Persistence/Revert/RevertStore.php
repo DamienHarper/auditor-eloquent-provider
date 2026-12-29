@@ -176,7 +176,7 @@ final class RevertStore implements RevertStoreInterface
         return \is_string($value) ? $this->date($class, $field, $value) : null;
     }
 
-    public function isLinked(Reference $object, string $field, Reference $target): ?bool
+    public function countLinks(Reference $object, string $field, Reference $target): ?int
     {
         $prototype = $this->prototype($object->class);
         if (!$prototype instanceof Model || !$this->relation($prototype, $field) instanceof BelongsToMany) {
@@ -185,7 +185,7 @@ final class RevertStore implements RevertStoreInterface
 
         $model = $this->find($object);
 
-        return $model instanceof Model && true === $this->relation($model, $field)?->newPivotStatementForId($target->id)->exists();
+        return $model instanceof Model ? $this->relation($model, $field)?->newPivotStatementForId($target->id)->count() : 0;
     }
 
     public function isAudited(string $class): bool

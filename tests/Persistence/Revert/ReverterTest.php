@@ -241,6 +241,42 @@ final class ReverterTest extends TestCase
     }
 
     /**
+     * Nothing tells which one of the rows of the join table the action wrote.
+     */
+    public function testAPairLinkedSeveralTimes(): void
+    {
+        $invoice = Invoice::create(['number' => 'F1']);
+        $label = Label::create(['name' => 'late']);
+        $invoice->labels()->attach($label->id, ['position' => 1]);
+        $transaction = $this->transaction(static fn () => $invoice->labels()->attach($label->id, ['position' => 2]));
+
+        $this->assertSame([['unsupported', 'labels']], $this->obstacles($this->reverter()->plan($transaction)));
+        $this->reverter()->revert($transaction, ConflictStrategy::Skip);
+        $this->assertSame([1, 2], $invoice->labels()->orderBy('position')->pluck('position')->map(intval(...))->all());
+    }
+
+    /**
+     * The entry of a creation leaves out the columns that are null.
+     */
+    #[TestWith([true])]
+    #[TestWith([false])]
+    public function testAnEmptyColumnDoesNotTakeTheDefaultValueOfItsModel(bool $snapshot): void
+    {
+        $line = Line::create(['price' => 5, 'currency' => null]);
+        $kept = Line::create(['price' => 5]);
+        $transaction = $this->transaction(static function () use ($line, $kept): void {
+            $line->delete();
+            $kept->delete();
+        });
+
+        $plan = $this->reverter()->revert($transaction);
+
+        $this->assertNull(Line::findOrFail($line->id)->currency);
+        $this->assertSame(['EUR', 'h'], [Line::findOrFail($kept->id)->currency, Line::findOrFail($kept->id)->unit]);
+        $this->assertSame($snapshot ? [] : ['currency'], array_column($plan->notices, 'field'));
+    }
+
+    /**
      * The name of a relation comes from an audit entry.
      */
     #[TestWith(['delete'])]
@@ -753,6 +789,8 @@ final class ReverterTest extends TestCase
             $table->json('options')->nullable();
             $table->json('extra')->nullable();
             $table->string('version')->nullable();
+            $table->string('currency')->nullable();
+            $table->string('unit');
             $table->timestampTz('paid_at')->nullable();
         });
         $schema->create('invoice_label', static function (Blueprint $table): void {

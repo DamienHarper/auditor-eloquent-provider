@@ -16,6 +16,8 @@ use DH\Auditor\Provider\Eloquent\Persistence\Reader\Filter\JsonFilter;
 use DH\Auditor\Provider\Eloquent\Persistence\Reader\Filter\TransactionIdFilter;
 use DH\Auditor\Provider\Eloquent\Tests\Persistence\Revert\ReverterTest;
 use DH\Auditor\Revert\ConflictStrategy;
+use DH\Auditor\Revert\Field;
+use DH\Auditor\Revert\FieldKind;
 use DH\Auditor\Revert\Obstacle;
 use DH\Auditor\Revert\ObstacleKind;
 use DH\Auditor\Revert\OperationKind;
@@ -345,7 +347,7 @@ final readonly class Reverter implements ReverterInterface
             $target = Reference::fromSummary($entry->getDiffTarget());
             $field = $entry->getDiffSource()['field'] ?? null;
             if (null !== $deletion && TransactionType::Associate->value === $entry->type && $target instanceof Reference && \is_string($field)
-                && true === $store->isLinked($deletion->object, $field, $target)
+                && $store->countLinks($deletion->object, $field, $target) > 0
             ) {
                 $operations[$deletion->object.'.'.$field.'.'.$target] = new RevertOperation(OperationKind::Unlink, $deletion->object, $deletion->label, field: $field, target: $target);
             }
@@ -457,6 +459,10 @@ final readonly class Reverter implements ReverterInterface
         $object = $operation->object;
         $model = $store->prototype($object->class);
         \assert($model instanceof Model);
+        foreach (self::defaults($store, $operation) as $name) {
+            $notices[] = new Obstacle(ObstacleKind::UnknownState, $object, \sprintf('%s (%s): no audit entry mentions it, it comes back empty instead of with its default value.', $object, $name), $name);
+        }
+
         $timestamps = $model->usesTimestamps() ? [$model->getCreatedAtColumn(), $model->getUpdatedAtColumn()] : [];
         foreach ($store->columns($object->class) as $name => $column) {
             if ($name === $model->getKeyName() || \array_key_exists($name, $operation->values)) {
@@ -603,7 +609,7 @@ final readonly class Reverter implements ReverterInterface
         \assert($prototype instanceof Model);
         $model = $prototype->newInstance();
         $id = $operation->object->id;
-        $this->fill($store, $model, [$model->getKeyName() => 'int' === $model->getKeyType() ? (int) $id : $id] + $operation->values);
+        $this->fill($store, $model, [$model->getKeyName() => 'int' === $model->getKeyType() ? (int) $id : $id] + $operation->values + array_fill_keys(self::defaults($store, $operation), null));
 
         $incrementing = $model->getIncrementing();
         $model->setIncrementing(false);
@@ -617,6 +623,35 @@ final readonly class Reverter implements ReverterInterface
         $store->set($operation->object, $model);
 
         return $isSaved;
+    }
+
+    /**
+     * The nullable columns that no entry mentions and to which the model gives a default value ($attributes): the entry of
+     * a creation leaves out the empty ones only, they were null.
+     *
+     * @return list<string>
+     */
+    private static function defaults(RevertStore $store, RevertOperation $operation): array
+    {
+        $class = $operation->object->class;
+        $model = $store->prototype($class);
+        \assert($model instanceof Model);
+        $names = [];
+        foreach ($model->getAttributes() as $name => $value) {
+            $name = (string) $name;
+            $field = $store->field($class, $name);
+            if (null !== $value
+                && $field instanceof Field
+                && $field->nullable
+                && !\array_key_exists($name, $operation->values)
+                && !\in_array($field->kind, [FieldKind::Masked, FieldKind::Unreadable, FieldKind::Automatic], true)
+                && !$store->isIgnored($model, $name)
+            ) {
+                $names[] = $name;
+            }
+        }
+
+        return $names;
     }
 
     /**
