@@ -12,6 +12,7 @@ use DH\Auditor\Provider\Eloquent\Auditing\DirectQuery\UnauditableQueryException;
 use DH\Auditor\Provider\Eloquent\Auditing\DirectQuery\WatchedStatement;
 use DH\Auditor\Provider\Eloquent\Configuration;
 use DH\Auditor\Provider\Eloquent\Persistence\Reader\Reader;
+use DH\Auditor\Provider\Eloquent\Persistence\Revert\Reverter;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\DirectQuery\AuditedTag;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\DirectQuery\KeylessTag;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\DirectQuery\LostPdo;
@@ -154,6 +155,23 @@ final class DirectQueryAuditTest extends TestCase
             Tag::class,
             [1 => ['update', ['title' => ['new' => 'x', 'old' => 'Tag 1']]]],
         ];
+    }
+
+    public function testAnActionOfDirectQueriesCanBeReverted(): void
+    {
+        Manager::connection()->transaction(static function (): void {
+            Post::query()->whereIn('id', [1, 2])->update(['title' => 'x']);
+            Post::query()->where('id', 3)->delete();
+        });
+        $entries = $this->entries(Post::class);
+        $this->assertCount(3, $entries);
+        $transaction = (string) $entries[0]->transactionId;
+
+        new Reverter($this->provider)->revert($transaction);
+
+        $this->assertSame(['Post 1', 'Post 2', 'Post 3'], Post::query()->whereIn('id', [1, 2, 3])->orderBy('id')->pluck('title')->all());
+        $written = \array_slice($this->entries(Post::class), 0, 3);
+        $this->assertSame([false, false, false], array_map(static fn (Entry $entry): bool => $entry->isDirect(), $written), 'The revert saves the models.');
     }
 
     public function testTheEntryTellsTheRowAsAModelWould(): void

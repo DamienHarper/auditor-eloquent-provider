@@ -110,7 +110,7 @@ They add to the [limits that do not depend on the provider](https://damienharper
   custom related key, cannot be reverted.
 - Without `full_snapshot_on_remove`, `created_at` becomes the date of the revert.
 - Rows deleted **by the database** (`cascadeOnDelete()`), by the query builder or by `deleteQuietly()` are not audited:
-  they do not come back.
+  they do not come back. The last two do when [`direct_queries`](direct-queries.md) was `'audit'`.
 - [Masked](attributes.md) and ignored columns are not put back: in a model created again, they are empty or have the
   default value of the model or of the database; a mandatory one without default prevents the model from being created
   again, even when a listener of `creating` would fill it.
