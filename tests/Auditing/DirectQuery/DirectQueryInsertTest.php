@@ -101,6 +101,10 @@ final class DirectQueryInsertTest extends TestCase
 
         yield 'insertUsing()' => [static fn () => Tag::query()->insertUsing(['title'], Manager::table('tags')->select('title')->orderBy('id')), ['Tag 1', 'Tag 2'], 'select'];
 
+        yield 'a value that must be a number' => [static fn () => Manager::connection()->insert('INSERT INTO tags (title) SELECT title FROM tags WHERE 5 > ? ORDER BY id LIMIT 1', [1]), ['Tag 1'], 'select'];
+
+        yield 'a long statement' => [static fn () => Manager::connection()->insert("INSERT INTO tags (title) VALUES ('x'), ('y') /* ".str_repeat('-', 6_000).' */'), ['x', 'y']];
+
         yield 'insertUsing() without row' => [static fn () => Tag::query()->insertUsing(['title'], Manager::table('tags')->select('title')->where('id', 99)), [], 'select'];
 
         yield 'columns not named' => [static fn () => Manager::connection()->insert("INSERT INTO tags VALUES (30, 'x')"), ['x'], 'returning'];
@@ -134,6 +138,26 @@ final class DirectQueryInsertTest extends TestCase
         Comment::query()->insert([['body' => 'x', 'author' => 'y', 'post_id' => 1], ['body' => 'x', 'author' => 'y', 'post_id' => null]]);
 
         $this->assertSame([1], Manager::table('audit_root')->pluck('root_id')->map(static fn (mixed $id): int => (int) $id)->all());
+    }
+
+    public function testTheRootsAndTheModelsAreThoseOfTheTimeOfTheStatement(): void
+    {
+        $created = [];
+        $this->useOptions(['entity_label_resolver' => static function (Model $model) use (&$created): string {
+            $created[] = $model->wasRecentlyCreated;
+
+            return 'label';
+        }, 'entities' => [Comment::class => ['enabled' => true, 'roots' => ['post.author']]]]);
+        $this->provider->getConfiguration()->getEntities();
+        $this->setupAuditSchemas();
+
+        Manager::connection()->transaction(static function (): void {
+            Comment::query()->insert(['body' => 'x', 'author' => 'y', 'post_id' => 1]);
+            Manager::table('posts')->where('id', 1)->delete();
+        });
+
+        $this->assertSame(1, Manager::table('audit_root')->count(), 'Its post is gone at commit.');
+        $this->assertContains(true, $created);
     }
 
     #[TestWith([false])]
@@ -178,10 +202,15 @@ final class DirectQueryInsertTest extends TestCase
         Tag::query()->insert(['id' => 40, 'title' => 'x']);
         $this->assertSame('40', $connection->getPdo()->lastInsertId());
 
+        $connection->getPdo()->exec('DELETE FROM tags WHERE id = 40');
+        Tag::query()->insert(['id' => 40, 'title' => 'x']);
+        $this->assertSame('40', $connection->getPdo()->lastInsertId());
+
         if ($isInTransaction) {
             $connection->commit();
         }
         $this->assertSame([3 => 'x', 4 => 'x', 5 => 'y', 40 => 'x'], $this->titlesOf($this->entries(Tag::class)));
+        $this->assertCount(5, $this->entries(Tag::class));
         $this->assertSame(4, Manager::table('tags')->where('id', '>', 2)->count());
     }
 
@@ -190,9 +219,10 @@ final class DirectQueryInsertTest extends TestCase
         $this->skipUnless('mysql');
         $this->useLabels();
 
-        Label::query()->insert(['code' => 'a', 'title' => 'x']);
+        Label::query()->insert(['code' => '12', 'title' => 'x']);
 
         $this->assertSame('0', Manager::connection()->getPdo()->lastInsertId());
+        $this->assertSame(1, Label::query()->count());
         $this->assertCount(1, $this->entries(Label::class));
     }
 
@@ -382,6 +412,7 @@ final class DirectQueryInsertTest extends TestCase
     #[TestWith(["INSERT INTO tags (id, title) VALUES (40, 'x'), (35, 'y')"])]
     #[TestWith(["INSERT INTO tags VALUES (40, 'x'), (41, 'y'), (42, 'z')"])]
     #[TestWith(["INSERT IGNORE INTO tags (id, title) VALUES (1, 'x')"])]
+    #[TestWith(["INSERT INTO tags (id, title) SELECT 40, 'a' UNION ALL SELECT 41, 'b' UNION ALL SELECT 42, 'c' UNION ALL SELECT 43, 'd' UNION ALL SELECT 44, 'e'"])]
     public function testTheLastInsertIdIsTheOneOfTheStatement(string $sql): void
     {
         $this->skipUnless('mysql');

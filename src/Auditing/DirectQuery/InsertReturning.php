@@ -102,9 +102,6 @@ final readonly class InsertReturning
             }
         }
 
-        // released before the transaction is committed (SQLite)
-        $statement->closeCursor();
-
         $columnCount = match (true) {
             !$this->isReturning => 0,
             !$this->returnsEveryRow => \count($this->names),

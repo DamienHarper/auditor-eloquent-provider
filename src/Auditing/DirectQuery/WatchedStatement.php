@@ -49,7 +49,6 @@ final class WatchedStatement extends \PDOStatement
     public function execute(?array $params = null): bool
     {
         $this->params = $params;
-        $this->returned = null;
         $write = $this->auditor->writeOf($this->write, $this->queryString);
 
         return $write instanceof DirectWrite ? $this->auditor->run($write, $this) : parent::execute($params);
