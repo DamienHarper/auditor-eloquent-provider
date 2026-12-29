@@ -473,6 +473,21 @@ final class ReverterTest extends TestCase
     }
 
     /**
+     * Eloquent does not know the default values of the database until the model is read again.
+     */
+    public function testAColumnThatTheDatabaseFilledIsNotSetToNull(): void
+    {
+        $line = Line::create(['price' => 3]);
+        $transaction = $this->transaction(static fn () => $line->update(['quantity' => 5, 'price' => 4]));
+
+        $this->assertSame([['unreadable_value', 'quantity']], $this->obstacles($this->reverter()->plan($transaction)));
+        $this->reverter()->revert($transaction, ConflictStrategy::Skip);
+
+        $line = Line::findOrFail($line->id);
+        $this->assertSame([3, 5], [(int) $line->price, (int) $line->quantity]);
+    }
+
+    /**
      * Its entry may mix the document and its label.
      */
     public function testALabelledDocumentIsNotReadable(): void

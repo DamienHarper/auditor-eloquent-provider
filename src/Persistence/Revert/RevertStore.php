@@ -135,7 +135,7 @@ final class RevertStore implements RevertStoreInterface
             self::isJsonCast($model, $field), \in_array($column['type'], ['json', 'jsonb'], true) => isset($config['diff_label_resolvers'][$field]) ? FieldKind::Unreadable : FieldKind::Json,
             isset($this->foreignKeys($model->getTable())[$field]) => FieldKind::Association,
             default => FieldKind::Value,
-        }, $column['nullable'], \in_array($column['type'], self::NUMERIC_TYPES, true), $column['scale']);
+        }, $column['nullable'], \in_array($column['type'], self::NUMERIC_TYPES, true), $column['scale'], $column['hasDefault']);
     }
 
     public function readValue(string $class, string $field, mixed $value): mixed

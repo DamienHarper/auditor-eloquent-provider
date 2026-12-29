@@ -81,6 +81,9 @@ They add to the [limits that do not depend on the provider](https://damienharper
   default value of the model (`$attributes`), and the plan tells it (`UnknownState`). A column with a default value **in
   the database** takes that value instead, and the plan tells it too: the entries of a creation leave out both the
   columns that were null and the ones that the application did not give.
+- A column that the database filled with its default value, and that the application changed before it read the model again
+  (`Order::create([…])`, then `update()` on the same instance), is not put back (`UnreadableValue`): Eloquent does not
+  know that value, its entry holds `null`.
 - In a model created again, a column cast to `object` keeps its empty objects with `full_snapshot_on_remove` only. Without
   it, the entries do not tell `{}` from `[]` inside a document: it comes back as `[]`, and the plan tells it.
 - A model whose audit is disabled is an obstacle (`Unsupported`): the revert would leave no trace. So is one that is not
