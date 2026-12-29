@@ -168,6 +168,21 @@ final class EloquentProvider extends AbstractProvider implements LoggerAwareInte
         $this->directQueryAuditor?->reset();
     }
 
+    /**
+     * The changes of the database transaction in progress on a connection, not written to the audit tables yet.
+     */
+    public function getCurrentTransaction(Connection $connection): ?Transaction
+    {
+        foreach ($this->subscribers as $subscriber) {
+            $transaction = $subscriber->getTransaction((string) $connection->getName());
+            if ($transaction instanceof Transaction) {
+                return $transaction;
+            }
+        }
+
+        return null;
+    }
+
     #[\Override]
     public function registerAuditingService(AuditingServiceInterface $service): ProviderInterface
     {

@@ -367,10 +367,16 @@ final class RootQueryTest extends TestCase
         $stack->run(new BlameContext('messenger', 'App\Message\Rename'), fn (): bool => $this->alice->update(['fullname' => 'Alice (messenger)']));
         $this->provider->getAuditor()->getConfiguration()->setSecurityProvider(static fn (): array => [null, null]);
         $this->alice->update(['fullname' => 'Alice (system)']);
+        foreach ([new BlameContext('console', 'audit:revert'), new BlameContext('messenger', 'App\Message\Revert'), BlameContext::agent('support', 'undo'), null] as $index => $within) {
+            // a revert has the origin of the context it ran in
+            $stack->run(BlameContext::revert(['T1'], $within), fn (): bool => $this->alice->update(['fullname' => 'Alice (revert '.$index.')']));
+        }
+
+        $stack->run(new BlameContext('import', data: ['origin' => 'console']), fn (): bool => $this->alice->update(['fullname' => 'Alice (import)']));
 
         $reader = $this->reader();
-        foreach ([BlameOrigin::Console, BlameOrigin::Messenger, BlameOrigin::System] as $origin) {
-            $this->assertSame(1, $reader->createRootQuery(Author::class, $this->alice->id, ['blame_origin' => $origin])->count(), $origin->value);
+        foreach ([[BlameOrigin::Console, 2], [BlameOrigin::Messenger, 2], [BlameOrigin::Agent, 1], [BlameOrigin::System, 3]] as [$origin, $count]) {
+            $this->assertSame($count, $reader->createRootQuery(Author::class, $this->alice->id, ['blame_origin' => $origin])->count(), $origin->value);
         }
 
         $this->assertSame(8, $reader->createRootQuery(Author::class, $this->alice->id, ['blame_origin' => BlameOrigin::Http])->count());

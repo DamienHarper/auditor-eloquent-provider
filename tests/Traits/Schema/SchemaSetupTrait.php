@@ -57,6 +57,11 @@ trait SchemaSetupTrait
         // Works for both SQLite :memory: and real database servers.
         $schema = Manager::schema();
         $schema->disableForeignKeyConstraints();
+        if ('pgsql' === Manager::connection()->getDriverName()) {
+            // which refuses to drop a table that a foreign key refers to
+            $schema->dropAllTables();
+        }
+
         foreach ($schema->getTables() as $table) {
             $schema->dropIfExists(\is_array($table) ? ($table['name'] ?? '') : $table);
         }
