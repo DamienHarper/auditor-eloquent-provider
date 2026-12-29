@@ -62,7 +62,7 @@ Call `setLogger()` before or after `registerAuditingService()`, which starts the
 The warning goes to the logger of the provider, once the statement has run:
 
 ```
-A direct {type} statement on "{table}" changed {entities} without model event: its changes are not audited.
+A direct {type} statement on "{table}" changed rows of {entities} without model event: its changes are not audited.
 ```
 
 | Context key | Value |
@@ -85,6 +85,7 @@ models and save them) or to accept that it is not audited.
 - a statement that is not read further: several tables (`UPDATE … JOIN`), `UPDATE … FROM`, `DELETE … USING`, a CTE
   (`WITH …`), several statements in one string, `TRUNCATE`;
 - `DB::unprepared()`;
+- a statement with a `RETURNING` clause on SQLite;
 - a persistent PDO connection (`PDO::ATTR_PERSISTENT`);
 - a statement run again by Laravel on a new connection, after the former one was lost;
 - a statement that a `beforeExecuting()` callback of the application rewrote (a comment added around it is fine).
@@ -140,6 +141,10 @@ These are reported, although a method of a model runs them:
 - **Migrations and database cleaners** run their statements on the same connections: a migration that updates an audited
   table, or a purge of the database, is reported. Disable auditing around them (`Auditor::disableAuditing()`, or
   `$configuration->disableAuditFor(Post::class)`).
+- **`EXPLAIN ANALYZE UPDATE …`** (PostgreSQL), which does run the statement, is not reported.
+- **The literals between double quotes** are replaced in the logged `sql` on MySQL and MariaDB, where they are strings.
+  SQLite also reads `"…"` as a string when no column has that name: these stay in the log. Write strings between single
+  quotes, or bind the values.
 - **A `beforeExecuting()` callback that runs a statement itself**, on the same connection, hides the one about to run: it
   is not reported.
 

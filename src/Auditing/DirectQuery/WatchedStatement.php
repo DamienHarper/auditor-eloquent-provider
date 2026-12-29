@@ -28,6 +28,15 @@ final class WatchedStatement extends \PDOStatement
             return parent::execute($params);
         }
 
-        return $this->auditor->run($this->write, fn (): bool => parent::execute($params), $this->rowCount(...));
+        return $this->auditor->run($this->write, fn (): bool => parent::execute($params), fn (): ?int => $this->changedRows());
+    }
+
+    /**
+     * The number of rows the statement changed, null when PDO does not know it.
+     */
+    private function changedRows(): ?int
+    {
+        // with a RETURNING clause, SQLite counts the rows once they are all read
+        return 0 < $this->columnCount() && 'sqlite' === $this->write->connection->getDriverName() ? null : $this->rowCount();
     }
 }

@@ -182,6 +182,8 @@ final class EloquentProvider extends AbstractProvider implements LoggerAwareInte
 
         // one subscriber hears the models of every connection: a second one would audit each change twice
         if ($this->isListeningTo($dispatcher)) {
+            $this->directQueryAuditor?->watch($service->getConnection());
+
             return $this;
         }
 

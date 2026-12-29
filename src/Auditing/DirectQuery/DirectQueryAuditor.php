@@ -113,6 +113,21 @@ final class DirectQueryAuditor
     }
 
     /**
+     * Watches the statements of a connection, in place of the auditor of another provider that did.
+     */
+    public function watch(Connection $connection): void
+    {
+        self::$auditors ??= new \WeakMap();
+        $isWatched = isset(self::$auditors[$connection]);
+        self::$auditors[$connection] = \WeakReference::create($this);
+        if (!$isWatched) {
+            $connection->beforeExecuting(static function (string $sql, array $bindings, Connection $connection): void {
+                (self::$auditors[$connection] ?? null)?->get()?->beforeExecuting($sql, $connection);
+            });
+        }
+    }
+
+    /**
      * Forgets the statements waited for (a job or a request that ended on an exception).
      */
     public function reset(): void
@@ -143,16 +158,21 @@ final class DirectQueryAuditor
      * Runs a direct query in place of its statement.
      *
      * @param \Closure(): bool $execute  runs the statement
-     * @param \Closure(): int  $rowCount the number of rows it changed, once run
+     * @param \Closure(): ?int $rowCount the number of rows it changed, once run; null when it is not known
      */
     public function run(DirectWrite $write, \Closure $execute, \Closure $rowCount): bool
     {
-        unset($this->expected[$write->connection]);
         $result = $execute();
+        // still expected when it throws: Laravel may run it again on a new connection (see onQueryExecuted())
+        unset($this->expected[$write->connection]);
+        if (!$result) {
+            return false;
+        }
+
         // the rows changed by a statement that was not read (TRUNCATE, several tables, a CTE…) are not known
         $this->warn($write, null === $write->statement->unsupported ? $rowCount() : null);
 
-        return $result;
+        return true;
     }
 
     /**
@@ -182,13 +202,15 @@ final class DirectQueryAuditor
      */
     private function waitFor(DirectWrite $write): void
     {
-        $pdo = $write->connection->getPdo();
-        $statementClass = $pdo->getAttribute(\PDO::ATTR_STATEMENT_CLASS);
-
         try {
+            // Laravel calls beforeExecuting() before it opens a connection closed by disconnect()
+            $write->connection->reconnectIfMissingConnection();
+            $pdo = $write->connection->getPdo();
+            $statementClass = $pdo->getAttribute(\PDO::ATTR_STATEMENT_CLASS);
             $pdo->setAttribute(\PDO::ATTR_STATEMENT_CLASS, [WatchedStatement::class, [$this, $write]]);
         } catch (\Throwable) {
-            // a persistent PDO keeps its statement class: onQueryExecuted() reports the statement
+            // a persistent PDO keeps its statement class, a connection that cannot be opened is for Laravel to report or
+            // to try again: onQueryExecuted() reports the statement if it runs
             return;
         }
 
@@ -223,33 +245,44 @@ final class DirectQueryAuditor
         }
 
         [$own, $others] = $this->tablesOf($connection);
-        foreach ($statement->tables as $table) {
-            if (!isset($own[$table]) && !isset($others[$table])) {
-                continue;
-            }
+        $tables = array_values(array_filter($statement->tables, static fn (string $table): bool => isset($own[$table]) || isset($others[$table])));
+        if ([] === $tables) {
+            return null;
+        }
 
-            [$isAudited, $queried] = $this->readCallStack();
-            if ($isAudited) {
-                return null;
-            }
+        [$isAudited, $queried] = $this->readCallStack();
+        if ($isAudited) {
+            return null;
+        }
 
-            $models = array_values(array_filter($own[$table] ?? [], $this->provider->isAudited(...)));
-            foreach ([...$own[$table] ?? [], ...$others[$table] ?? []] as $model) {
-                // the query was built from this very model, maybe on another connection (Post::on('other'))
-                if ($model::class === $queried && $this->provider->isAudited($model)) {
-                    $models = [$model];
-                }
-            }
-
+        foreach ($tables as $table) {
             $models = array_values(array_filter(
-                $models,
+                $this->modelsOf($own[$table] ?? [], $others[$table] ?? [], $queried),
                 fn (Model $model): bool => Configuration::DIRECT_QUERIES_IGNORE !== $this->configuration()->getDirectQueries($model::class) && $this->changesAuditedColumns($statement, $model),
             ));
-
-            return [] === $models ? null : new DirectWrite($statement, $sql, $connection, $table, $models);
+            if ([] !== $models) {
+                return new DirectWrite($statement, $sql, $connection, $table, $models);
+            }
         }
 
         return null;
+    }
+
+    /**
+     * The audited models a statement on a table is about: the model of the Eloquent query it comes from, maybe on
+     * another connection (Post::on('other')), otherwise those stored in that table of the connection.
+     *
+     * @param list<Model>              $own     models stored in the table, on the connection of the statement
+     * @param list<Model>              $others  models of the other connections, in a table of the same name
+     * @param null|class-string<Model> $queried
+     *
+     * @return list<Model>
+     */
+    private function modelsOf(array $own, array $others, ?string $queried): array
+    {
+        $models = array_values(array_filter([...$own, ...$others], fn (Model $model): bool => $model::class === $queried && $this->provider->isAudited($model)));
+
+        return [] !== $models ? $models : array_values(array_filter($own, $this->provider->isAudited(...)));
     }
 
     /**
@@ -332,25 +365,13 @@ final class DirectQueryAuditor
             return;
         }
 
-        $this->provider->getLogger()->warning('A direct {type} statement on "{table}" changed {entities} without model event: its changes are not audited.', [
+        $this->provider->getLogger()->warning('A direct {type} statement on "{table}" changed rows of {entities} without model event: its changes are not audited.', [
             'type' => mb_strtoupper($write->statement->kind),
             'table' => $write->table,
             'entities' => $write->entities(),
             'rows' => $rows,
             'sql' => SqlStatement::redact($write->sql, $this->isMySQL($write->connection)),
         ]);
-    }
-
-    private function watch(Connection $connection): void
-    {
-        self::$auditors ??= new \WeakMap();
-        $isWatched = isset(self::$auditors[$connection]);
-        self::$auditors[$connection] = \WeakReference::create($this);
-        if (!$isWatched) {
-            $connection->beforeExecuting(static function (string $sql, array $bindings, Connection $connection): void {
-                (self::$auditors[$connection] ?? null)?->get()?->beforeExecuting($sql, $connection);
-            });
-        }
     }
 
     /**
@@ -378,7 +399,7 @@ final class DirectQueryAuditor
             }
 
             $model = new $entity();
-            $isOwn = null === $default || ($model->getConnectionName() ?? $default) === $connection->getName();
+            $isOwn = $this->isStoredOn($model, $connection);
             foreach ($this->namesOf($model, $connection) as $name) {
                 if ($isOwn) {
                     $own[$name][] = $model;
@@ -391,6 +412,24 @@ final class DirectQueryAuditor
         $this->tables[$connection] = [$version, $own, $others];
 
         return [$own, $others];
+    }
+
+    private function isStoredOn(Model $model, Connection $connection): bool
+    {
+        $resolver = Model::getConnectionResolver();
+        $name = $connection->getName();
+        if (null === $resolver || null === $name) {
+            // a connection made by hand has no name: the resolver knows it
+            return null === $resolver || $resolver->connection($model->getConnectionName()) === $connection;
+        }
+
+        // "mysql::write" and "mysql::read" are the connection "mysql" on one of its servers
+        return $this->withoutServer($model->getConnectionName() ?? $resolver->getDefaultConnection()) === $this->withoutServer($name);
+    }
+
+    private function withoutServer(?string $connection): ?string
+    {
+        return null === $connection ? null : preg_replace('~::(?:read|write|direct)$~', '', $connection);
     }
 
     /**

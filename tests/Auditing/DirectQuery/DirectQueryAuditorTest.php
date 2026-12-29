@@ -20,10 +20,12 @@ use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Tag;
 use DH\Auditor\Provider\Eloquent\Tests\Traits\Schema\BlogSchemaSetupTrait;
 use Illuminate\Database\Capsule\Manager;
 use Illuminate\Database\Connection;
+use Illuminate\Database\ConnectionResolver;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Events\ConnectionEstablished;
 use Illuminate\Database\MySqlConnection;
 use Illuminate\Database\QueryException;
+use Illuminate\Database\SQLiteConnection;
 use Illuminate\Events\Dispatcher;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Small;
@@ -38,7 +40,7 @@ final class DirectQueryAuditorTest extends TestCase
 {
     use BlogSchemaSetupTrait;
 
-    private const string MESSAGE = 'A direct {type} statement on "{table}" changed {entities} without model event: its changes are not audited.';
+    private const string MESSAGE = 'A direct {type} statement on "{table}" changed rows of {entities} without model event: its changes are not audited.';
 
     private MemoryLogger $logger;
 
@@ -355,6 +357,110 @@ final class DirectQueryAuditorTest extends TestCase
         $connection->table('tags')->where('id', 1)->delete();
 
         $this->assertCount(1, $this->logger->records);
+    }
+
+    public function testAConnectionClosedByTheApplicationIsOpenedAgain(): void
+    {
+        $connection = $this->addConnection('elsewhere');
+        $this->provider->getConfiguration()->setEntities([ElsewhereTag::class => []]);
+        Model::getEventDispatcher()->dispatch(new ConnectionEstablished($connection));
+        $connection->setReconnector(static function (Connection $connection): void {
+            $connection->setPdo(new \PDO('sqlite::memory:', options: [\PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION]));
+            $connection->getPdo()->exec('CREATE TABLE tags (id INTEGER PRIMARY KEY); INSERT INTO tags (id) VALUES (1)');
+        });
+
+        $connection->disconnect();
+        $this->assertSame(1, $connection->table('tags')->where('id', 1)->delete());
+        $this->assertSame(1, $this->logger->records[0][2]['rows']);
+    }
+
+    public function testAStatementRunAgainOnANewConnection(): void
+    {
+        $connection = $this->addConnection('elsewhere');
+        $this->provider->getConfiguration()->setEntities([ElsewhereTag::class => []]);
+        Model::getEventDispatcher()->dispatch(new ConnectionEstablished($connection));
+        $connection->statement('CREATE TABLE tags (id INTEGER PRIMARY KEY)');
+        // Laravel tells a lost connection by its message
+        $connection->getPdo()->sqliteCreateFunction('lose', static fn (): never => throw new \PDOException('server has gone away'));
+        $connection->setReconnector(static function (Connection $connection): void {
+            $connection->setPdo(new \PDO('sqlite::memory:', options: [\PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION]));
+            $connection->getPdo()->sqliteCreateFunction('lose', static fn (): int => 1);
+            $connection->getPdo()->exec('CREATE TABLE tags (id INTEGER PRIMARY KEY); INSERT INTO tags (id) VALUES (1)');
+        });
+        $connection->statement('INSERT INTO tags (id) VALUES (1)');
+
+        $this->assertSame(1, $connection->delete('DELETE FROM tags WHERE id = lose()'));
+        $this->assertCount(1, $this->logger->records);
+        $this->assertNull($this->logger->records[0][2]['rows']);
+    }
+
+    public function testAReturningClause(): void
+    {
+        $connection = Manager::connection();
+        if ($connection instanceof MySqlConnection && !$connection->isMaria()) {
+            $this->markTestSkipped('MySQL has no RETURNING clause.');
+        }
+
+        $this->assertCount(1, $connection->select('DELETE FROM tags WHERE id = 1 RETURNING id'));
+        $this->assertCount(1, $this->logger->records);
+        $this->assertSame('sqlite' === $connection->getDriverName() ? null : 1, $this->logger->records[0][2]['rows']);
+    }
+
+    public function testEveryTableOfAStatementIsLookedAt(): void
+    {
+        $this->provider->getConfiguration()->setEntities([
+            Tag::class => ['direct_queries' => 'ignore'],
+            Post::class => [],
+        ]);
+
+        Manager::connection()->unprepared('DELETE FROM tags WHERE id = 1; DELETE FROM posts WHERE id = 2');
+        $this->assertCount(1, $this->logger->records);
+        $this->assertSame(Post::class, $this->logger->records[0][2]['entities']);
+        $this->assertSame('posts', $this->logger->records[0][2]['table']);
+    }
+
+    public function testTheConnectionOfASecondAuditingServiceIsWatched(): void
+    {
+        $connection = new SQLiteConnection(new \PDO('sqlite::memory:'));
+        $this->provider->registerAuditingService(new AuditingService('second', $connection));
+
+        $this->assertCount(1, $this->callbacksOf($connection));
+    }
+
+    public function testAModelOnOneOfTheServersOfAConnection(): void
+    {
+        $model = new class extends Tag {
+            protected $table = 'tags';
+
+            protected $connection = 'default::write';
+        };
+        $this->provider->getConfiguration()->setEntities([$model::class => []]);
+
+        Manager::table('tags')->where('id', 1)->delete();
+        $this->assertCount(1, $this->logger->records);
+    }
+
+    public function testAConnectionWithoutName(): void
+    {
+        $previous = Model::getConnectionResolver();
+        $connection = new SQLiteConnection(new \PDO('sqlite::memory:'));
+        $connection->statement('CREATE TABLE tags (id INTEGER PRIMARY KEY)');
+        $connection->statement('INSERT INTO tags (id) VALUES (1)');
+        $other = new SQLiteConnection(new \PDO('sqlite::memory:'));
+        $resolver = new ConnectionResolver(['main' => $connection, 'elsewhere' => $other]);
+        $resolver->setDefaultConnection('main');
+        $this->provider->getConfiguration()->setEntities([Tag::class => [], ElsewhereTag::class => []]);
+
+        try {
+            Model::setConnectionResolver($resolver);
+            $this->provider->registerAuditingService(new AuditingService('second', $connection));
+            $connection->table('tags')->where('id', 1)->delete();
+        } finally {
+            Model::setConnectionResolver($previous);
+        }
+
+        $this->assertCount(1, $this->logger->records);
+        $this->assertSame(Tag::class, $this->logger->records[0][2]['entities']);
     }
 
     public function testAProviderBuiltAgainReplacesThePreviousOne(): void
