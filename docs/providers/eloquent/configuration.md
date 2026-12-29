@@ -562,7 +562,13 @@ $provider->hasAuditTable(App\Model\Post::class);  // bool
 $provider->isAuditedField(App\Model\Post::class, 'title');    // true
 $provider->isAuditedField(App\Model\Post::class, 'password'); // false (if ignored or not allowlisted)
 $provider->isAuditedField($post, 'content');                  // also applies the ignored_columns_resolver
+
+// Why not? A NotAuditedReason, null when the model (or the field) is audited
+$provider->getNotAuditedReason(App\Model\Post::class)?->describe();
+$provider->getNotAuditedReason(App\Model\Post::class, 'password')?->describe();
 ```
+
+To check the whole setup, see [Troubleshooting](../../troubleshooting.md).
 
 ## 🔀 Configuration Merging
 

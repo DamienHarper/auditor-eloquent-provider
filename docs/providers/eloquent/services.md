@@ -23,6 +23,9 @@ The `AuditingService` wraps the database connection from which Eloquent model ev
 
 When `EloquentProvider::registerAuditingService()` is called, it automatically registers the `EloquentSubscriber` on the Eloquent model event dispatcher.
 
+All the connections share that dispatcher: one `EloquentSubscriber` hears the models of every connection, and registering
+one `AuditingService` per connection does not audit the changes twice. A model is audited whatever its connection is.
+
 ### Constructor
 
 ```php
