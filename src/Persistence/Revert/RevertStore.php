@@ -59,9 +59,6 @@ final class RevertStore implements RevertStoreInterface
 
     private ?\DateTimeZone $sessionTimeZone = null;
 
-    /** @var array<string, array<string, true>> columns that the entries of a model do not tell, by class */
-    private array $unreadable = [];
-
     /** @var array<string, list<Entry>> entries read by history(), by class */
     private array $history = [];
 
@@ -88,18 +85,23 @@ final class RevertStore implements RevertStoreInterface
         }
 
         $deletedAt = $this->deletedAtColumn($model);
+        $foreignKeys = $this->foreignKeys($model->getTable());
         $values = [];
+        $unreadable = [];
         foreach ($model->getAttributes() as $name => $value) {
             $name = (string) $name;
             if ($name !== $deletedAt && $this->isIgnored($model, $name)) {
                 // the "ignored_columns_resolver" decides for each model
-                $this->unreadable[$object->class][$name] = true;
+                $unreadable[$name] = true;
             }
 
-            $values[$name] = $this->readValue($object->class, $name, $value);
+            // a foreign key that is not audited still tells which row goes first
+            $values[$name] = isset($foreignKeys[$name]) && \is_scalar($value)
+                ? $this->reference($object->class, $name, (string) $value)
+                : $this->readValue($object->class, $name, $value);
         }
 
-        return new ObjectState($values, null !== $deletedAt && null !== ($values[$deletedAt] ?? null));
+        return new ObjectState($values, null !== $deletedAt && null !== ($values[$deletedAt] ?? null), $unreadable);
     }
 
     public function field(string $class, string $field): ?Field
@@ -114,7 +116,7 @@ final class RevertStore implements RevertStoreInterface
         \assert($configuration instanceof Configuration);
 
         $config = $this->entityConfig($class);
-        $isUnreadable = isset($this->unreadable[$class][$field]) || $field !== $this->deletedAtColumn($model)
+        $isUnreadable = $field !== $this->deletedAtColumn($model)
             && !self::isAuditedColumn($field, $config['ignored_columns'], $config['audited_columns']);
 
         return new Field(match (true) {

@@ -59,37 +59,39 @@ final readonly class Reverter implements ReverterInterface
         $stack = $this->provider->getAuditor()->getConfiguration()->getBlameContextStack();
         $object = self::source($entries[0]) ?? new Reference((string) $entries[0]->entity, $entries[0]->objectId);
 
+        $write = function () use ($connection, $read, $entries, $transactionIds, $strategy, $fingerprint, &$object): RevertPlan {
+            $store = $this->store($entries, $connection, true);
+            self::lock($store, $entries);
+            $plan = $this->prepare($store, $read, $transactionIds, $strategy);
+            if ([] !== $plan->obstacles || (null !== $fingerprint && !hash_equals($plan->fingerprint(), $fingerprint))) {
+                throw new RevertException($plan);
+            }
+
+            $removed = \count($this->provider->getCurrentTransaction($connection)?->getRemoved() ?? []);
+            foreach ($plan->operations as $operation) {
+                $object = $operation->object;
+
+                try {
+                    $isWritten = $this->write($store, $operation);
+                } catch (\PDOException $pdoException) {
+                    throw $pdoException;
+                } catch (\Exception $exception) {
+                    throw self::rejected($transactionIds, $object, 'a listener of the application refused the change: '.$exception->getMessage(), $exception);
+                }
+
+                if (!$isWritten) {
+                    throw self::rejected($transactionIds, $object, 'a listener of the application refused the change');
+                }
+            }
+
+            $this->checkRemoved($connection, $plan, $removed);
+
+            return $plan;
+        };
+
         try {
             // the entries are written at the commit, in the blame context of the first change
-            return $stack->run(BlameContext::revert($transactionIds, $stack->current()), fn (): RevertPlan => $connection->transaction(function () use ($connection, $read, $entries, $transactionIds, $strategy, $fingerprint, &$object): RevertPlan {
-                $store = $this->store($entries, $connection, true);
-                self::lock($store, $entries);
-                $plan = $this->prepare($store, $read, $transactionIds, $strategy);
-                if ([] !== $plan->obstacles || (null !== $fingerprint && !hash_equals($plan->fingerprint(), $fingerprint))) {
-                    throw new RevertException($plan);
-                }
-
-                $removed = \count($this->provider->getCurrentTransaction($connection)?->getRemoved() ?? []);
-                foreach ($plan->operations as $operation) {
-                    $object = $operation->object;
-
-                    try {
-                        $isWritten = $this->write($store, $operation);
-                    } catch (\PDOException $pdoException) {
-                        throw $pdoException;
-                    } catch (\Exception $exception) {
-                        throw self::rejected($transactionIds, $object, 'a listener of the application refused the change: '.$exception->getMessage(), $exception);
-                    }
-
-                    if (!$isWritten) {
-                        throw self::rejected($transactionIds, $object, 'a listener of the application refused the change');
-                    }
-                }
-
-                $this->checkRemoved($connection, $plan, $removed);
-
-                return $plan;
-            }));
+            return $stack->run(BlameContext::revert($transactionIds, $stack->current()), static fn (): RevertPlan => $connection->transaction($write));
         } catch (\PDOException $pdoException) {
             // an unique value taken since, a row of a table without model…
             if (!str_starts_with((string) $pdoException->getCode(), '23')) {

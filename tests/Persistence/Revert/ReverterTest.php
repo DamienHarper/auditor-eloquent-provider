@@ -456,7 +456,10 @@ final class ReverterTest extends TestCase
     public function testAValueTakenSinceIsRefusedByTheDatabase(): void
     {
         $invoice = Invoice::create(['number' => 'F1']);
-        $transaction = $this->transaction(static fn () => $invoice->update(['number' => 'F2']));
+        $transaction = $this->transaction(static function () use ($invoice): void {
+            $invoice->update(['number' => 'F2']);
+            Invoice::create(['number' => 'F3']);
+        });
         Invoice::create(['number' => 'F1']);
 
         try {
@@ -542,6 +545,46 @@ final class ReverterTest extends TestCase
         $this->assertSame([['unreadable_value', 'price']], $this->obstacles($this->reverter()->plan($transaction)));
         $this->reverter()->revert($transaction, ConflictStrategy::Skip);
         $this->assertSame([2, 1], [(int) $line->fresh()->price, (int) $line->fresh()->quantity]);
+    }
+
+    /**
+     * The "ignored_columns_resolver" decides for each model: the other ones are reverted.
+     */
+    public function testAColumnThatIsNotAuditedForOneModel(): void
+    {
+        $first = Line::create(['price' => 1]);
+        $second = Line::create(['price' => 1]);
+        $transaction = $this->transaction(static function () use ($first, $second): void {
+            $second->update(['price' => 2]);
+            $first->update(['price' => 2]);
+        });
+        $this->provider->getConfiguration()->setIgnoredColumnsResolver(static fn (Model $model): array => $model->is($first) ? ['price'] : []);
+
+        $this->assertSame([['unreadable_value', 'price']], $this->obstacles($this->reverter()->plan($transaction)));
+        $this->reverter()->revert($transaction, ConflictStrategy::Skip);
+        $this->assertSame([2, 1], [(int) $first->fresh()->price, (int) $second->fresh()->price]);
+    }
+
+    #[TestWith([['ignored_columns' => ['customer_id']]])]
+    #[TestWith([['masks' => ['customer_id' => 'hidden']]])]
+    #[TestWith([[], true])]
+    public function testAForeignKeyThatIsNotAuditedTellsTheOrder(array $options, bool $resolver = false): void
+    {
+        $configuration = $this->provider->getConfiguration();
+        $configuration->setEntities([Customer::class => ['enabled' => true], Invoice::class => ['enabled' => true] + $options]);
+        if ($resolver) {
+            $configuration->setIgnoredColumnsResolver(static fn (Model $model): array => $model instanceof Invoice ? ['customer_id'] : []);
+        }
+
+        $transaction = $this->transaction(function (): void {
+            $invoice = Invoice::create(['number' => 'F1']);
+            $invoice->update(['customer_id' => $this->customer()->id]);
+        });
+
+        $plan = $this->reverter()->revert($transaction, ConflictStrategy::Skip);
+
+        $this->assertSame([['delete', 'Invoice', []], ['delete', 'Customer', []]], $this->summary($plan));
+        $this->assertSame([0, 0], [Customer::count(), Invoice::count()]);
     }
 
     public function testAColumnOfADeletedModelThatIsNotAuditedAnyMore(): void
