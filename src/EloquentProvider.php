@@ -13,6 +13,7 @@ use DH\Auditor\Provider\Eloquent\Auditing\Attribute\AttributeLoader;
 use DH\Auditor\Provider\Eloquent\Auditing\Event\EloquentSubscriber;
 use DH\Auditor\Provider\Eloquent\Auditing\Integrity\ChainHeads;
 use DH\Auditor\Provider\Eloquent\Auditing\Integrity\KnownHeads;
+use DH\Auditor\Provider\Eloquent\Auditing\NotAuditedReason;
 use DH\Auditor\Provider\Eloquent\Auditing\Transaction\TransactionManager;
 use DH\Auditor\Provider\Eloquent\Model\Transaction;
 use DH\Auditor\Provider\Eloquent\Persistence\AuditInsertBuffer;
@@ -21,6 +22,7 @@ use DH\Auditor\Provider\Eloquent\Service\StorageService;
 use DH\Auditor\Provider\Eloquent\Tests\EloquentProviderTest;
 use DH\Auditor\Provider\ProviderInterface;
 use DH\Auditor\Provider\Service\AuditingServiceInterface;
+use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Database\Connection;
 use Illuminate\Database\Eloquent\Model;
 use Psr\Container\ContainerInterface;
@@ -167,6 +169,11 @@ final class EloquentProvider extends AbstractProvider implements ResetInterface
 
         if (null === $dispatcher) {
             throw new ProviderException('No Eloquent event dispatcher found. Make sure Eloquent is booted (e.g. via Capsule::bootEloquent()).');
+        }
+
+        // one subscriber hears the models of every connection: a second one would audit each change twice
+        if ($this->isListeningTo($dispatcher)) {
+            return $this;
         }
 
         $subscriber = new EloquentSubscriber($this);
@@ -418,30 +425,7 @@ final class EloquentProvider extends AbstractProvider implements ResetInterface
 
     public function isAudited(object|string $entity): bool
     {
-        if (!$this->auditor?->getConfiguration()->enabled) {
-            return false;
-        }
-
-        // auditing switched off for this provider with Auditor::disableAuditing()
-        if ($this->auditor->hasProvider(self::class) && !$this->auditor->isAuditingEnabled($this)) {
-            return false;
-        }
-
-        $class = \is_object($entity) ? $entity::class : $entity;
-        \assert($this->configuration instanceof Configuration);
-        $entities = $this->configuration->getEntities();
-
-        if (!\array_key_exists($class, $entities)) {
-            return false;
-        }
-
-        $entityOptions = $entities[$class];
-
-        if (isset($entityOptions['enabled'])) {
-            return (bool) $entityOptions['enabled'];
-        }
-
-        return true;
+        return !$this->getEntityNotAuditedReason($entity) instanceof NotAuditedReason;
     }
 
     /**
@@ -453,30 +437,26 @@ final class EloquentProvider extends AbstractProvider implements ResetInterface
      */
     public function isAuditedField(object|string $entity, string $field): bool
     {
-        \assert($this->configuration instanceof Configuration);
+        return !$this->getFieldNotAuditedReason($entity, $field) instanceof NotAuditedReason;
+    }
 
-        if (\in_array($field, $this->configuration->getIgnoredColumns(), true)) {
-            return false;
-        }
+    /**
+     * Why the changes of $entity, or of its $field when given, are not audited; null when they are. It is what
+     * isAudited() and isAuditedField() answer from.
+     */
+    public function getNotAuditedReason(object|string $entity, ?string $field = null): ?NotAuditedReason
+    {
+        return null === $field ? $this->getEntityNotAuditedReason($entity) : $this->getFieldNotAuditedReason($entity, $field);
+    }
 
-        if (!$this->isAudited($entity)) {
-            return false;
-        }
-
-        $class = \is_object($entity) ? $entity::class : $entity;
-        $entityOptions = $this->configuration->getEntities()[$class];
-
-        if (isset($entityOptions['ignored_columns']) && \in_array($field, $entityOptions['ignored_columns'], true)) {
-            return false;
-        }
-
-        // is there an allowlist and is the field missing from it?
-        if (\is_array($entityOptions['audited_columns'] ?? null) && !\in_array($field, $entityOptions['audited_columns'], true)) {
-            return false;
-        }
-
-        // does the resolver ignore the field for this model?
-        return !$entity instanceof Model || !\in_array($field, $this->configuration->resolveIgnoredColumns($entity), true);
+    /**
+     * Whether the provider hears the events of $dispatcher.
+     *
+     * @internal
+     */
+    public function isListeningTo(?Dispatcher $dispatcher): bool
+    {
+        return array_any($this->subscribers, static fn (EloquentSubscriber $subscriber): bool => $subscriber->isListeningTo($dispatcher));
     }
 
     public function supportsStorage(): bool
@@ -709,5 +689,54 @@ final class EloquentProvider extends AbstractProvider implements ResetInterface
         // another storage provider: one registered after this one gets the payload with the id, and the auditor ignores
         // the failure of this one while another stores the entry, which a buffer written at the commit cannot follow
         return array_any($auditor->getProviders(), fn (ProviderInterface $provider): bool => $provider !== $this && $provider->supportsStorage() && $auditor->isStorageEnabled($provider));
+    }
+
+    private function getEntityNotAuditedReason(object|string $entity): ?NotAuditedReason
+    {
+        if (!$this->auditor?->getConfiguration()->enabled) {
+            return NotAuditedReason::AuditorDisabled;
+        }
+
+        // auditing switched off for this provider with Auditor::disableAuditing()
+        if ($this->auditor->hasProvider(self::class) && !$this->auditor->isAuditingEnabled($this)) {
+            return NotAuditedReason::ProviderDisabled;
+        }
+
+        \assert($this->configuration instanceof Configuration);
+        $class = \is_object($entity) ? $entity::class : $entity;
+        $entities = $this->configuration->getEntities();
+        if (!\array_key_exists($class, $entities)) {
+            return NotAuditedReason::EntityNotAuditable;
+        }
+
+        return (bool) ($entities[$class]['enabled'] ?? true) ? null : NotAuditedReason::EntityDisabled;
+    }
+
+    private function getFieldNotAuditedReason(object|string $entity, string $field): ?NotAuditedReason
+    {
+        \assert($this->configuration instanceof Configuration);
+        if (\in_array($field, $this->configuration->getIgnoredColumns(), true)) {
+            return NotAuditedReason::FieldIgnoredGlobally;
+        }
+
+        $reason = $this->getEntityNotAuditedReason($entity);
+        if ($reason instanceof NotAuditedReason) {
+            return $reason;
+        }
+
+        $entityOptions = $this->configuration->getEntities()[\is_object($entity) ? $entity::class : $entity];
+        if (isset($entityOptions['ignored_columns']) && \in_array($field, $entityOptions['ignored_columns'], true)) {
+            return NotAuditedReason::FieldIgnored;
+        }
+
+        // is there an allowlist and is the field missing from it?
+        if (\is_array($entityOptions['audited_columns'] ?? null) && !\in_array($field, $entityOptions['audited_columns'], true)) {
+            return NotAuditedReason::FieldNotListed;
+        }
+
+        // does the resolver ignore the field for this model?
+        return $entity instanceof Model && \in_array($field, $this->configuration->resolveIgnoredColumns($entity), true)
+            ? NotAuditedReason::FieldIgnoredByResolver
+            : null;
     }
 }

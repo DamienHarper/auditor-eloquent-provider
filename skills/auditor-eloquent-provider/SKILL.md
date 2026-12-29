@@ -256,17 +256,25 @@ foreign keys of the database; pivots need a relation with a custom pivot class. 
 
 ## Several databases
 
-Register one `AuditingService` per audited connection and one `StorageService` per audit connection. With more than
+Register an `AuditingService` (one hears the models of every connection) and one `StorageService` per audit connection. With more than
 one `StorageService`, `storage_mapper` is **required** (otherwise `ProviderException`). Audits on another connection
 are not atomic with the application transaction.
 
 ## What is NOT audited
 
-- Query builder bulk operations (`Model::query()->update([...])`, `delete()` on a query), `DB::statement()` and raw
-  SQL: they fire no model event.
-- `attach()` / `detach()` / `sync()` without a custom pivot model (`->using()`).
-- Models with a composite primary key.
+A change that fires no model event is never audited:
+
+- Query builder statements (`Model::query()->update([...])`, `$post->comments()->delete()`, `insert()`, `upsert()`),
+  `DB::statement()` and raw SQL; `MassPrunable`; the parents touched through `$touches`; database cascades and triggers.
+- `saveQuietly()`, `deleteQuietly()`…, `Model::withoutEvents()`, `WithoutModelEvents`.
+- `attach()` / `detach()` / `sync()` without a custom pivot model (`->using()`), and the extra columns of a pivot
+  (`updateExistingPivot()`) in any case.
+- Changes seen first by an observer that returns `false` from `created`, `updated` or `deleted`.
+- Models with a composite primary key. A storage connection with a table prefix is not supported.
 - Changes made while `$auditor->disableAuditing()` is in force or the model is disabled.
+
+To find out why a change is not audited: `new Doctor($auditor, $models)->examine()` (`DH\Auditor\Provider\Eloquent\Diagnostic\Doctor`,
+`audit:doctor` with auditor-laravel) and `$provider->getNotAuditedReason($model, $field)?->describe()`.
 
 ## Common mistakes
 
@@ -294,6 +302,7 @@ Published docs (https://damienharper.github.io/auditor-docs/auditor-eloquent-pro
 - Attributes: https://damienharper.github.io/auditor-docs/auditor-eloquent-provider/providers/eloquent/attributes
 - Schema, retention, snapshots and export: https://damienharper.github.io/auditor-docs/auditor-eloquent-provider/providers/eloquent/schema
 - Services and workers: https://damienharper.github.io/auditor-docs/auditor-eloquent-provider/providers/eloquent/services
+- Troubleshooting: https://damienharper.github.io/auditor-docs/auditor-eloquent-provider/troubleshooting
 - Multi-database: https://damienharper.github.io/auditor-docs/auditor-eloquent-provider/providers/eloquent/multi-database
 - Querying: https://damienharper.github.io/auditor-docs/auditor-eloquent-provider/querying
 - Filters: https://damienharper.github.io/auditor-docs/auditor-eloquent-provider/querying/filters

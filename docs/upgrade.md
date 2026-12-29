@@ -10,10 +10,27 @@ description: "Upgrade notes of the auditor Eloquent provider between minor versi
 
 1.4 needs `damienharper/auditor` 5.4 and no schema change.
 
+### Behaviour changes
+
+- **A transaction that ends without event** (connection lost or replaced: `server has gone away`, `DB::reconnect()`,
+  `DB::purge()`) no longer leaves its changes to the next one: they were written as audit entries although they had never
+  been committed.
+- **An observer that returns `true` from `updating`** no longer hides the update from the auditor: Laravel stops at the
+  first answer, and the update was not audited. From `deleting`, the entry lost its soft delete mark, its snapshot
+  (`full_snapshot_on_remove`) and the roots that its relations no longer gave.
+- **Several auditing services** no longer audit each change once per service.
+- **A model saved by a `LifecycleEvent` or a `TransactionCommitting` listener** during the commit of a transaction is
+  audited with that commit, instead of with the next change of the connection.
+
+### New
+
 - `blame_origin` and `BlameOriginFilter` take `BlameOrigin::Agent`: the changes made by the tools of AI agents, written
   in a `BlameContext::agent()` context.
 - `Reverter` reverts whole actions (see [Reverting an action](providers/eloquent/revert.md)); auditor-laravel adds the
   `audit:revert` command.
+- `Diagnostic\Doctor` tells why changes are not audited, model by model, and
+  `EloquentProvider::getNotAuditedReason()` why a model or a field is not (see [Troubleshooting](troubleshooting.md)).
+- The [limitations](providers/eloquent/index.md#-limitations) of the provider are all listed.
 
 ## ⬆️ Upgrading to 1.3
 

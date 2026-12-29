@@ -61,6 +61,12 @@ final class EloquentSubscriber implements ResetInterface
 
     private ?RootResolver $rootResolver = null;
 
+    /** @var array<string, true> connections whose outermost transaction is being committed: its changes were processed */
+    private array $committing = [];
+
+    /** Dispatcher the subscriber listens to, null until it is registered. */
+    private ?Dispatcher $dispatcher = null;
+
     /** @var null|\Closure(Connection): ?DatabaseTransactionsManager reads the transaction manager of a connection */
     private static ?\Closure $transactionsManager = null;
 
@@ -92,6 +98,7 @@ final class EloquentSubscriber implements ResetInterface
     {
         $this->transactions = [];
         $this->savepoints = [];
+        $this->committing = [];
         $this->pendingInserts = new \WeakMap();
         $this->pendingUpdates = new \WeakMap();
         $this->pendingDeletes = new \WeakMap();
@@ -113,6 +120,7 @@ final class EloquentSubscriber implements ResetInterface
      */
     public function register(Dispatcher $dispatcher): void
     {
+        $this->dispatcher = $dispatcher;
         $dispatcher->listen('eloquent.creating: *', $this->onCreating(...));
         $dispatcher->listen('eloquent.created: *', $this->onCreated(...));
         $dispatcher->listen('eloquent.updating: *', $this->onUpdating(...));
@@ -125,6 +133,16 @@ final class EloquentSubscriber implements ResetInterface
         $dispatcher->listen(TransactionCommitting::class, $this->onTransactionCommitting(...));
         $dispatcher->listen(TransactionCommitted::class, $this->onTransactionCommitted(...));
         $dispatcher->listen(TransactionRolledBack::class, $this->onTransactionRolledBack(...));
+    }
+
+    /**
+     * Whether the subscriber listens to the events of $dispatcher.
+     *
+     * @internal
+     */
+    public function isListeningTo(?Dispatcher $dispatcher): bool
+    {
+        return $dispatcher instanceof Dispatcher && $dispatcher === $this->dispatcher;
     }
 
     // -------------------------------------------------------------------------
@@ -168,7 +186,7 @@ final class EloquentSubscriber implements ResetInterface
         $attributes[$model->getKeyName()] = $model->getKey();
         unset($this->pendingInserts[$model]);
 
-        $transaction = $this->getOrCreateTransaction($model->getConnection()->getName());
+        $transaction = $this->getOrCreateTransaction($model->getConnection());
         $transaction->insert($model, $attributes);
         $this->collectRoots($transaction, $model);
         $this->maybeFlush($model->getConnection());
@@ -209,14 +227,14 @@ final class EloquentSubscriber implements ResetInterface
             return;
         }
 
-        $changeset = $this->pendingUpdates[$model] ?? ['dirty' => [], 'originals' => []];
+        $changeset = $this->pendingUpdates[$model] ?? $this->writtenChanges($model);
         unset($this->pendingUpdates[$model]);
 
         if ([] === $changeset['dirty']) {
             return;
         }
 
-        $transaction = $this->getOrCreateTransaction($model->getConnection()->getName());
+        $transaction = $this->getOrCreateTransaction($model->getConnection());
         $transaction->update($model, $changeset);
         $this->collectRoots($transaction, $model, $changeset['originals']);
         $this->maybeFlush($model->getConnection());
@@ -275,6 +293,15 @@ final class EloquentSubscriber implements ResetInterface
             return;
         }
 
+        if (!isset($this->pendingDeletes[$model])) {
+            // "deleting" was halted by a listener of the application: what it captures is read now
+            $this->onDeleting($event, $payload);
+            if (isset($this->pendingSnapshots[$model], $this->pendingSoftDeletes[$model])) {
+                // a soft delete has replaced the stored dates: the snapshot leaves them out rather than give the new ones
+                $this->pendingSnapshots[$model] = array_diff_key($this->pendingSnapshots[$model], array_flip([$model->getDeletedAtColumn(), (string) $model->getUpdatedAtColumn()]));
+            }
+        }
+
         $id = $this->pendingDeletes[$model] ?? $model->getKey();
         $isSoftDelete = $this->pendingSoftDeletes[$model] ?? false;
         $roots = $this->pendingRoots[$model] ?? null;
@@ -283,7 +310,7 @@ final class EloquentSubscriber implements ResetInterface
 
         $extraData = $isSoftDelete ? json_encode(['soft_delete' => true], JSON_THROW_ON_ERROR) : null;
 
-        $transaction = $this->getOrCreateTransaction($model->getConnection()->getName());
+        $transaction = $this->getOrCreateTransaction($model->getConnection());
         $transaction->removeWithExtraData($model, $id, $extraData);
         if (null !== $snapshot) {
             $transaction->setRemovalSnapshot($model, $snapshot);
@@ -326,7 +353,7 @@ final class EloquentSubscriber implements ResetInterface
             return;
         }
 
-        $transaction = $this->getOrCreateTransaction($model->getConnection()->getName());
+        $transaction = $this->getOrCreateTransaction($model->getConnection());
         $transaction->update($model, $changeset);
         $this->collectRoots($transaction, $model, $changeset['originals']);
         $this->maybeFlush($model->getConnection());
@@ -345,6 +372,10 @@ final class EloquentSubscriber implements ResetInterface
         $connection = $event->connection;
         $connectionName = $event->connectionName;
         $level = $connection->transactionLevel();
+        if (1 === $level) {
+            $this->forgetLostTransaction($connection);
+        }
+
         $this->savepoints[$connectionName][$level] = isset($this->transactions[$connectionName])
             ? $this->transactions[$connectionName]->savepoint()
             : null;
@@ -366,16 +397,17 @@ final class EloquentSubscriber implements ResetInterface
     {
         $connection = $event->connection;
         $connectionName = $event->connectionName;
+
         // Illuminate fires it before committing the outermost transaction only, never on a savepoint release
-        if (!isset($this->transactions[$connectionName])) {
-            return;
-        }
-
-        $transaction = $this->transactions[$connectionName];
-        unset($this->transactions[$connectionName]);
-
         try {
-            $this->process($transaction, $connection);
+            // a listener of the entries may save audited models too: their changes belong to the same transaction
+            while (isset($this->transactions[$connectionName])) {
+                $transaction = $this->transactions[$connectionName];
+                unset($this->transactions[$connectionName]);
+                $this->process($transaction, $connection);
+            }
+
+            $this->committing[$connectionName] = true;
         } catch (\Throwable $throwable) {
             // Connection::transaction() does not roll back when the commit fails: it only lowers its level
             try {
@@ -389,7 +421,9 @@ final class EloquentSubscriber implements ResetInterface
     }
 
     /**
-     * The commit of a nested transaction (a savepoint release) writes nothing: its savepoint is forgotten.
+     * The commit of a nested transaction (a savepoint release) writes nothing: its savepoint is forgotten. After the one
+     * of the outermost transaction, only the changes made by a listener of TransactionCommitting that ran after the
+     * subscriber are left: they are committed, and written on their own.
      *
      * Inside a test transaction, the changes of a transaction of the application not written by its after-commit
      * callback yet are written once it commits: the transaction manager runs the callbacks right away when it counts
@@ -398,6 +432,13 @@ final class EloquentSubscriber implements ResetInterface
     public function onTransactionCommitted(TransactionCommitted $event): void
     {
         $this->forgetSavepointsAbove($event->connectionName, $event->connection->transactionLevel());
+        unset($this->committing[$event->connectionName]);
+        if (0 === $event->connection->transactionLevel()) {
+            $this->maybeFlush($event->connection);
+
+            return;
+        }
+
         // inside a test transaction, when the transaction manager ran the after-commit callback right away
         $this->flushTestTransaction($event->connection);
     }
@@ -412,6 +453,7 @@ final class EloquentSubscriber implements ResetInterface
         $level = $event->connection->transactionLevel();
         $savepoints = $this->savepoints[$connectionName] ?? [];
         $this->forgetSavepointsAbove($connectionName, $level);
+        unset($this->committing[$connectionName]);
 
         if (0 === $level) {
             unset($this->transactions[$connectionName]);
@@ -437,8 +479,39 @@ final class EloquentSubscriber implements ResetInterface
     // Helpers
     // -------------------------------------------------------------------------
 
-    private function getOrCreateTransaction(string $connectionName): Transaction
+    /**
+     * The changes "updated" announces, for a model whose "updating" was not heard: Laravel stops at the first listener
+     * that answers it, and those of the application (an observer that returns true) run before this one.
+     *
+     * Laravel has set the update date since: it is left out, as in the other updates, unless it is the only change
+     * (touch()).
+     *
+     * @return array{dirty: array<string, mixed>, originals: array<string, mixed>}
+     */
+    private function writtenChanges(Model $model): array
     {
+        $dirty = $model->getChanges();
+        if ($model->usesTimestamps() && 1 < \count($dirty)) {
+            unset($dirty[(string) $model->getUpdatedAtColumn()]);
+        }
+
+        $originals = [];
+        foreach (array_keys($dirty) as $field) {
+            // synchronized once the event is dispatched
+            $originals[$field] = $model->getRawOriginal($field);
+        }
+
+        return ['dirty' => $dirty, 'originals' => $originals];
+    }
+
+    private function getOrCreateTransaction(Connection $connection): Transaction
+    {
+        $connectionName = $connection->getName();
+        if (0 === $connection->transactionLevel()) {
+            // the change is written right away: nothing can be waiting for a commit
+            $this->forgetLostTransaction($connection);
+        }
+
         if (!isset($this->transactions[$connectionName])) {
             $transaction = new Transaction($connectionName);
             // the blame context in force when the first change is made applies to the whole transaction
@@ -447,6 +520,23 @@ final class EloquentSubscriber implements ResetInterface
         }
 
         return $this->transactions[$connectionName];
+    }
+
+    /**
+     * Forgets the changes left by a transaction that ended without any event: Laravel fires none when it replaces or
+     * loses the connection ("server has gone away", reconnect(), purge()), and the changes were not committed. Written
+     * with the next ones, they would be audited although they never happened.
+     *
+     * When the connection does not use the dispatcher the subscriber listens to, its commits are unknown too: the
+     * changes may be committed, so they are kept. So are the ones made by a listener of TransactionCommitting that ran
+     * after the subscriber: Laravel runs the after-commit callbacks, which may save models, before it fires
+     * TransactionCommitted.
+     */
+    private function forgetLostTransaction(Connection $connection): void
+    {
+        if ($this->isListeningTo($connection->getEventDispatcher()) && !isset($this->committing[$connection->getName()])) {
+            unset($this->transactions[$connection->getName()], $this->savepoints[$connection->getName()]);
+        }
     }
 
     /**
@@ -666,7 +756,7 @@ final class EloquentSubscriber implements ResetInterface
             'related_key' => $relation?->getRelatedKeyName(),
         ];
 
-        $transaction = $this->getOrCreateTransaction($model->getConnection()->getName());
+        $transaction = $this->getOrCreateTransaction($model->getConnection());
         if ($attached) {
             $transaction->associate($parent, $target, $mapping);
         } else {
