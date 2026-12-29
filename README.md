@@ -19,7 +19,7 @@ which are not tested.
 
 - **Laravel application?** Install [`auditor-laravel`](https://github.com/DamienHarper/auditor-laravel) instead:
   it requires this package and wires everything (configuration, Artisan commands, viewer). Laravel 13 is required:
-  `auditor` 5 needs Symfony 8.1 components, which Laravel 11 and 12 cannot install. Illuminate Database 11 and 12
+  this package needs Symfony 8.1 components, which Laravel 11 and 12 cannot install. Illuminate Database 11 and 12
   remain supported for standalone use.
 - **Bulk queries are not audited:** `Model::query()->update([...])` and `Model::query()->delete()` bypass the
   Eloquent model events. Many-to-many changes are audited through a custom `Pivot` model.
