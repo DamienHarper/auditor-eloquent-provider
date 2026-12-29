@@ -357,6 +357,7 @@ These are reported, although a method of a model runs them:
   and with `'throw'` its transaction can no longer be committed.
 - **A transaction begun with SQL** (`DB::statement('BEGIN')`, or on the PDO) is not known to Laravel: the entries are
   written right after the statement, and rolled back with it. After a failure, roll it back yourself.
+- **No filter reads the direct entries only**: the `Reader` has none. Call `isDirect()` on the entries you read.
 - **Memory**: the rows read (two copies for an `UPDATE`) and their models are kept until the statement is described, which
   is what `direct_queries_max_rows` bounds. A statement with its own `LIMIT` is read up to that limit before it is
   refused.
