@@ -928,6 +928,7 @@ final class ReverterTest extends TestCase
             $table->string('secret')->nullable();
             $table->integer('points')->nullable()->default(5);
             $table->string('note')->nullable();
+            $table->string('nickname')->default('');
             $table->timestamps();
         });
         $schema->create('invoices', static function (Blueprint $table): void {

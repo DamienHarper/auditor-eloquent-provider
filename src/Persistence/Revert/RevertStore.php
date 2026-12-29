@@ -362,7 +362,8 @@ final class RevertStore implements RevertStoreInterface
             'type' => mb_strtolower($column['type_name']),
             'nullable' => $column['nullable'],
             'isGenerated' => null !== ($column['generation'] ?? null),
-            'hasDefault' => null !== $column['default'] || $column['auto_increment'] || null !== ($column['generation'] ?? null),
+            // MariaDB writes the absence of a default value "NULL", as SQLite and PostgreSQL ("NULL::…") do an explicit one
+            'hasDefault' => (null !== $column['default'] && 1 !== preg_match('/^null(::.+)?$/Di', $column['default'])) || $column['auto_increment'] || null !== ($column['generation'] ?? null),
         ], $this->connection->getSchemaBuilder()->getColumns($table)), null, 'name');
     }
 
