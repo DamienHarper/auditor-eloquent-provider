@@ -6,13 +6,17 @@ namespace DH\Auditor\Provider\Eloquent\Tests;
 
 use DH\Auditor\Event\LifecycleEvent;
 use DH\Auditor\Provider\AbstractProvider;
+use DH\Auditor\Provider\Eloquent\Auditing\NotAuditedReason;
 use DH\Auditor\Provider\Eloquent\Configuration;
 use DH\Auditor\Provider\Eloquent\Persistence\Reader\Reader;
+use DH\Auditor\Provider\Eloquent\Service\AuditingService;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Author;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Comment;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Country;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Post;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Tag;
 use DH\Auditor\Provider\Eloquent\Tests\Traits\Schema\BlogSchemaSetupTrait;
+use Illuminate\Database\Eloquent\Model;
 use PHPUnit\Framework\Attributes\Small;
 use PHPUnit\Framework\TestCase;
 use Symfony\Contracts\Service\ResetInterface;
@@ -75,6 +79,7 @@ final class EloquentProviderTest extends TestCase
         $auditor->disableAuditing($this->provider);
 
         $this->assertFalse($this->provider->isAudited(Author::class));
+        $this->assertSame(NotAuditedReason::ProviderDisabled, $this->provider->getNotAuditedReason(Author::class));
 
         $author = new Author();
         $author->fullname = 'Han Solo';
@@ -137,5 +142,56 @@ final class EloquentProviderTest extends TestCase
         // After reset(), provider is in a clean state and can still audit
         $this->provider->reset();
         $this->assertTrue($this->provider->isAudited(Author::class));
+    }
+
+    public function testOneAuditingServicePerConnectionDoesNotAuditTheChangesTwice(): void
+    {
+        $this->provider->registerAuditingService(new AuditingService('other', $this->getDefaultConnection()));
+
+        $author = new Author();
+        $author->fullname = 'Once';
+        $author->email = 'once@example.com';
+        $author->save();
+
+        $this->assertCount(2, $this->provider->getAuditingServices());
+        $this->assertCount(1, new Reader($this->provider)->createQuery(Author::class, ['object_id' => (string) $author->getKey()])->execute());
+    }
+
+    public function testGetNotAuditedReason(): void
+    {
+        $this->assertNull($this->provider->getNotAuditedReason(Author::class));
+        $this->assertNull($this->provider->getNotAuditedReason(new Author(), 'fullname'));
+        $this->assertSame(NotAuditedReason::EntityNotAuditable, $this->provider->getNotAuditedReason(Country::class));
+        $this->assertSame(NotAuditedReason::EntityNotAuditable, $this->provider->getNotAuditedReason(Country::class, 'code'));
+
+        $configuration = new Configuration([
+            'ignored_columns' => ['created_at'],
+            'ignored_columns_resolver' => static fn (Model $model): array => 'secret' === $model->getAttribute('title') ? ['body'] : [],
+            'entities' => [
+                Author::class => ['enabled' => false],
+                Post::class => ['ignored_columns' => ['deleted_at'], 'audited_columns' => ['title', 'body', 'deleted_at', 'created_at']],
+            ],
+        ]);
+        $provider = $this->createEloquentProvider($configuration);
+
+        $this->assertSame(NotAuditedReason::EntityDisabled, $provider->getNotAuditedReason(Author::class));
+        $this->assertSame(NotAuditedReason::EntityDisabled, $provider->getNotAuditedReason(Author::class, 'email'));
+        $this->assertSame(NotAuditedReason::FieldIgnoredGlobally, $provider->getNotAuditedReason(Post::class, 'created_at'));
+        $this->assertSame(NotAuditedReason::FieldIgnored, $provider->getNotAuditedReason(Post::class, 'deleted_at'));
+        $this->assertSame(NotAuditedReason::FieldNotListed, $provider->getNotAuditedReason(Post::class, 'author_id'));
+        $this->assertNull($provider->getNotAuditedReason(Post::class, 'body'));
+        $this->assertNull($provider->getNotAuditedReason(new Post(['title' => 'public']), 'body'));
+        $this->assertSame(NotAuditedReason::FieldIgnoredByResolver, $provider->getNotAuditedReason(new Post(['title' => 'secret']), 'body'));
+
+        $provider->getAuditor()->getConfiguration()->disable();
+        $this->assertSame(NotAuditedReason::AuditorDisabled, $provider->getNotAuditedReason(Post::class));
+    }
+
+    public function testEveryReasonIsDescribed(): void
+    {
+        $descriptions = array_map(static fn (NotAuditedReason $reason): string => $reason->describe(), NotAuditedReason::cases());
+
+        $this->assertNotContains('', $descriptions);
+        $this->assertCount(\count(NotAuditedReason::cases()), array_unique($descriptions));
     }
 }
