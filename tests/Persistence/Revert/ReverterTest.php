@@ -17,6 +17,7 @@ use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Revert\Level;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Revert\TextEncrypter;
 use DH\Auditor\Provider\Eloquent\Tests\Traits\Schema\SchemaSetupTrait;
 use DH\Auditor\Revert\ConflictStrategy;
+use DH\Auditor\Revert\Obstacle;
 use DH\Auditor\Revert\ObstacleKind;
 use DH\Auditor\Revert\RevertOperation;
 use DH\Auditor\Revert\RevertPlan;
@@ -58,6 +59,7 @@ final class ReverterTest extends TestCase
         $this->assertSame('update', $entry->type);
         $this->assertSame('julie', $entry->username);
         $this->assertSame(['revert', $transaction, ['transactions' => [$transaction]]], [$entry->via['type'] ?? null, $entry->via['label'] ?? null, $entry->via['data'] ?? null]);
+        $this->assertInstanceOf(Entry::class, $entry);
         $this->assertSame('Bob', $entry->getDiffs()['name']['old']);
         $this->assertTrue($this->provider->getAuditor()->getConfiguration()->getBlameContextStack()->isEmpty());
 
@@ -126,6 +128,7 @@ final class ReverterTest extends TestCase
 
         $entry = $this->lastEntry(Customer::class);
         $this->assertSame(['insert', (string) $customer->id], [$entry->type, $entry->objectId]);
+        $this->assertInstanceOf(Entry::class, $entry);
         $this->assertArrayNotHasKey('id', $entry->getDiffs(), 'A generated key is not a change.');
 
         // and once more: what was created again is deleted
@@ -177,7 +180,9 @@ final class ReverterTest extends TestCase
         });
         $other = $this->customer('Zoe');
         Customer::deleted(static function (Customer $deleted) use ($other): void {
-            $deleted->is($other) || $other->fresh()?->delete();
+            if (!$deleted->is($other)) {
+                $other->fresh()?->delete();
+            }
         });
 
         try {
@@ -245,7 +250,8 @@ final class ReverterTest extends TestCase
         $label = Label::create(['name' => 'late']);
         $transaction = $this->transaction(static fn () => $invoice->labels()->attach($label->id));
         $entry = $this->lastEntry(Invoice::class);
-        $diffs = json_encode(array_replace_recursive($entry->getDiffs(true), ['source' => ['field' => $method]]), JSON_THROW_ON_ERROR);
+        $this->assertInstanceOf(Entry::class, $entry);
+        $diffs = json_encode(array_replace_recursive($entry->getDiffs(), ['source' => ['field' => $method]]), JSON_THROW_ON_ERROR);
         Manager::table('invoices_audit')->where('id', $entry->id)->update(['diffs' => $diffs]);
 
         $this->assertSame([['unknown_field', $method]], $this->obstacles($this->reverter()->plan($transaction)));
@@ -478,6 +484,6 @@ final class ReverterTest extends TestCase
      */
     private function obstacles(RevertPlan $plan): array
     {
-        return array_map(static fn ($obstacle): array => [$obstacle->kind->value, $obstacle->field], $plan->obstacles);
+        return array_map(static fn (Obstacle $obstacle): array => [$obstacle->kind->value, $obstacle->field], $plan->obstacles);
     }
 }

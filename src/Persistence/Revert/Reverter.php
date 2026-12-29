@@ -240,7 +240,8 @@ final readonly class Reverter implements ReverterInterface
             ...array_reverse(self::sort($operations['delete'], static fn (RevertOperation $operation): array => $operation->previous)),
         ], $plan->obstacles, $plan->notices);
 
-        $obstacles = $notices = [];
+        $obstacles = [];
+        $notices = [];
         foreach ($plan->operations as $operation) {
             match ($operation->kind) {
                 OperationKind::Create => $this->checkCreated($store, $operation, $obstacles, $notices),
