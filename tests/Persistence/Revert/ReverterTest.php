@@ -442,6 +442,27 @@ final class ReverterTest extends TestCase
         $this->assertSame([1, 1, 1], [Label::query()->whereNotNull('customer_id')->count(), Manager::table('invoices')->count(), Manager::table('invoice_label')->count()]);
     }
 
+    /**
+     * It stays there, its row does not prevent the deletion of the customer.
+     */
+    public function testAModelCreatedThenPutInTheTrash(): void
+    {
+        $label = null;
+        $transaction = $this->transaction(function () use (&$label): void {
+            $label = Label::create(['name' => 'late', 'customer_id' => $this->customer()->id]);
+        });
+        $label?->update(['name' => 'changed since']);
+        $label?->delete();
+
+        $plan = $this->reverter()->revert($transaction);
+
+        $this->assertSame([], $plan->obstacles);
+        $this->assertSame(['update', 'delete'], array_column($this->summary($plan), 0));
+        $this->assertSame(0, Manager::table('customers')->count());
+        $label = Label::withTrashed()->find($label?->id);
+        $this->assertSame(['changed since', true, null], [$label?->name, $label?->trashed(), $label?->customer_id]);
+    }
+
     public function testASoftDeletedModelKeepsItsLinks(): void
     {
         $invoice = Invoice::create(['number' => 'F1']);
