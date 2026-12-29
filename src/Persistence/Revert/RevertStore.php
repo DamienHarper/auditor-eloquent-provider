@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace DH\Auditor\Provider\Eloquent\Persistence\Revert;
 
+use DH\Auditor\Integrity\EntryHasher;
+use DH\Auditor\Model\Entry;
 use DH\Auditor\Provider\Eloquent\Auditing\Transaction\AuditTrait;
 use DH\Auditor\Provider\Eloquent\Configuration;
 use DH\Auditor\Provider\Eloquent\EloquentProvider;
@@ -13,6 +15,8 @@ use DH\Auditor\Provider\Eloquent\Persistence\Reader\Reader;
 use DH\Auditor\Revert\Field;
 use DH\Auditor\Revert\FieldKind;
 use DH\Auditor\Revert\ObjectState;
+use DH\Auditor\Revert\Obstacle;
+use DH\Auditor\Revert\ObstacleKind;
 use DH\Auditor\Revert\Reference;
 use DH\Auditor\Revert\RevertStoreInterface;
 use Illuminate\Database\Connection;
@@ -38,6 +42,9 @@ final class RevertStore implements RevertStoreInterface
 
     private const array NUMERIC_TYPES = ['numeric', 'decimal', 'number', 'money', 'smallmoney', 'float', 'float4', 'float8', 'double', 'real'];
 
+    /** Rows read at once, below the parameters that every database takes. */
+    private const int CHUNK_SIZE = 500;
+
     /** @var array<string, null|Model> */
     private array $models = [];
 
@@ -51,6 +58,9 @@ final class RevertStore implements RevertStoreInterface
     private array $foreignKeys = [];
 
     private ?\DateTimeZone $sessionTimeZone = null;
+
+    /** @var list<Entry> entries read by history() */
+    private array $history = [];
 
     /**
      * @param array<string, true> $objects the objects of the entries ("Class#id"), as keys
@@ -170,10 +180,58 @@ final class RevertStore implements RevertStoreInterface
 
     public function history(Reference $object): array
     {
-        return self::query($this->provider, $object->class)
+        $entries = self::query($this->provider, $object->class)
             ->addFilter(new SimpleFilter(Query::OBJECT_ID, $object->id))
             ->execute()
         ;
+        array_push($this->history, ...$entries);
+
+        return $entries;
+    }
+
+    /**
+     * The entries that no longer give their hash, in the chained audit tables, among the ones given and those that
+     * history() read: what they hold would be written in the data of the application.
+     *
+     * @param list<Entry> $entries
+     *
+     * @return list<Obstacle>
+     */
+    public function altered(array $entries): array
+    {
+        $configuration = $this->provider->getConfiguration();
+        \assert($configuration instanceof Configuration);
+        $tables = [];
+        $objects = [];
+        foreach ([...$entries, ...$this->history] as $entry) {
+            $class = $entry->getDiffSource()['class'] ?? null;
+            if (null === $entry->id || !\is_string($class) || !$this->provider->hasAuditTable($class)) {
+                continue;
+            }
+
+            $query = self::query($this->provider, $class);
+            if ($configuration->isChainedAuditTable($query->getTable())) {
+                $tables[$query->getTable()] = $query;
+                $objects[$query->getTable()][$entry->id] = new Reference($class, $entry->objectId);
+            }
+        }
+
+        $obstacles = [];
+        foreach ($tables as $table => $query) {
+            foreach (array_chunk(array_keys($objects[$table]), self::CHUNK_SIZE) as $ids) {
+                $rows = $query->getConnection()->table($query->getTable())->whereIn('id', $ids)->orderBy('id')->get()->all();
+                foreach ($rows as $row) {
+                    $row = array_change_key_case((array) $row);
+                    if (EntryHasher::isAltered($row)) {
+                        $id = is_numeric($row['id'] ?? null) ? (int) $row['id'] : 0;
+                        $object = $objects[$table][$id];
+                        $obstacles[] = new Obstacle(ObstacleKind::Altered, $object, \sprintf('%s: its audit entry %d ("%s") was modified, or redacted, since it was written.', $object, $id, $table));
+                    }
+                }
+            }
+        }
+
+        return $obstacles;
     }
 
     /**

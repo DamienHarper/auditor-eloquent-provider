@@ -74,6 +74,14 @@ of a relation whose related key is not the key of the related model.
 
 ## 🚧 Limits
 
+They add to the [limits that do not depend on the provider](https://damienharper.github.io/auditor-docs/auditor/concepts/revert#-limits).
+
+- **Without foreign keys in the database, references are not checked**: a model that others refer to can be deleted, and
+  one can come back with a reference to a model that does not exist any more.
+- The mutators and the casts do not run, nor does `$fillable`: the raw values of the columns are written.
+- The other columns of a pivot table are not put back; a pivot saved by the application itself, or a relation with a
+  custom related key, cannot be reverted.
+- Without `full_snapshot_on_remove`, `created_at` becomes the date of the revert.
 - Rows deleted **by the database** (`cascadeOnDelete()`), by the query builder or by `deleteQuietly()` are not audited:
   they do not come back.
 - [Masked](attributes.md) columns are not put back. Ignored columns come back empty; a mandatory one without default

@@ -243,6 +243,7 @@ final readonly class Reverter implements ReverterInterface
     private function prepare(RevertStore $store, array $entries, array $transactionIds, ConflictStrategy $strategy): RevertPlan
     {
         $plan = new RevertPlanner($store)->plan($entries, $transactionIds, $strategy);
+        $plan = $plan->with($store->altered($entries), []);
 
         /** @var array<string, list<RevertOperation>> $operations */
         $operations = array_fill_keys(array_column(OperationKind::cases(), 'value'), []);
