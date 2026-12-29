@@ -122,7 +122,7 @@ flowchart TB
 ## ⚠️ Limitations
 
 The provider hears the **events of the models**. A change that fires none is not audited. The
-[`direct_queries`](direct-queries.md) option can report the `UPDATE` and `DELETE` statements
+[`direct_queries`](direct-queries.md) option can report the `INSERT`, `UPDATE` and `DELETE` statements
 among them, or audit the rows they change:
 
 | Not audited | Instead |

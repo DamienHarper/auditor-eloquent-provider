@@ -92,9 +92,9 @@ $auditor->registerProvider($provider);
 | `root_resolver` | `null` | `fn (Model $model): array<string, ?Model>`, extra audit roots |
 | `read_scope` | `null` | `fn (Query $query, string $model): void`, restricts every query of the reader |
 | `batch_size` | `'auto'` | Multi-row `INSERT`s of a transaction's entries: `'auto'` = by 500 unless a listener after the auditor's subscriber can read the `id` or another storage provider stores the entries; `0` = one `INSERT` each, `id` in the payload |
-| `direct_queries` | `'ignore'` | `'warn'` logs (`$provider->setLogger()`) each `UPDATE` / `DELETE` run without model event (query builder, relations, raw SQL, `saveQuietly()`) that changed rows of an audited model; `'audit'` writes an entry per row changed (`"direct": true`, `Entry::isDirect()`); also a model option and `#[Auditable(directQueries:)]`, which win |
+| `direct_queries` | `'ignore'` | `'warn'` logs (`$provider->setLogger()`) each `INSERT` / `UPDATE` / `DELETE` run without model event (query builder, relations, raw SQL, `saveQuietly()`) that changed rows of an audited model; `'audit'` writes an entry per row changed (`"direct": true`, `Entry::isDirect()`); also a model option and `#[Auditable(directQueries:)]`, which win |
 | `direct_queries_max_rows` | `1000` | With `'audit'`: rows a statement may change |
-| `direct_queries_unsupported` | `'throw'` | With `'audit'`: a statement that cannot be audited (joins, CTE, `TRUNCATE`, `unprepared()`, change of the key, too many rows) throws an `UnauditableQueryException` (maybe as the previous of a `QueryException`); `'log'` runs it without audit and logs a warning |
+| `direct_queries_unsupported` | `'throw'` | With `'audit'`: a statement that cannot be audited (joins, CTE, `TRUNCATE`, `upsert()`, `REPLACE`, `INSERT … SELECT` on MySQL 8, `unprepared()`, change of the key, too many rows) throws an `UnauditableQueryException` (maybe as the previous of a `QueryException`); `'log'` runs it without audit and logs a warning |
 | `compression` | `false` | MariaDB only: `diffs` / `extra_data` as `JSON COMPRESSED` |
 | `integrity` | `false` | Chain the entries of every audited model (hash chain, see Integrity) |
 | `integrity_signing_key` | `null` | Base64 Ed25519 secret key signing the checkpoints (`KeyPair::generate()`, ext-sodium) |
@@ -270,7 +270,7 @@ A change that fires no model event is never audited:
 - Query builder statements (`Model::query()->update([...])`, `$post->comments()->delete()`, `insert()`, `upsert()`),
   `DB::statement()` and raw SQL; `MassPrunable`; the parents touched through `$touches`; database cascades and triggers.
 - `saveQuietly()`, `deleteQuietly()`…, `Model::withoutEvents()`, `WithoutModelEvents`.
-  `direct_queries: 'warn'` finds the `UPDATE` and `DELETE` of these two lines, `'audit'` audits them (`docs/providers/eloquent/direct-queries.md`).
+  `direct_queries: 'warn'` finds the statements of these two lines, `'audit'` audits them (`docs/providers/eloquent/direct-queries.md`).
 - `attach()` / `detach()` / `sync()` without a custom pivot model (`->using()`), and the extra columns of a pivot
   (`updateExistingPivot()`) in any case.
 - Changes seen first by an observer that returns `false` from `created`, `updated` or `deleted`.

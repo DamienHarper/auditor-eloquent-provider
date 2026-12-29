@@ -32,13 +32,13 @@ final class Configuration implements ConfigurationInterface
      */
     public const int AUTO_BATCH_SIZE = 500;
 
-    /** `direct_queries`: the UPDATE and DELETE statements run without model event are left alone. */
+    /** `direct_queries`: the INSERT, UPDATE and DELETE statements run without model event are left alone. */
     public const string DIRECT_QUERIES_IGNORE = 'ignore';
 
-    /** `direct_queries`: a warning is logged for each UPDATE or DELETE statement that changed an audited table without model event. */
+    /** `direct_queries`: a warning is logged for each INSERT, UPDATE or DELETE statement that changed an audited table without model event. */
     public const string DIRECT_QUERIES_WARN = 'warn';
 
-    /** `direct_queries`: the changes of the UPDATE and DELETE statements run without model event are audited. */
+    /** `direct_queries`: the changes of the INSERT, UPDATE and DELETE statements run without model event are audited. */
     public const string DIRECT_QUERIES_AUDIT = 'audit';
 
     /** `direct_queries_unsupported`: a statement that cannot be audited is refused. */
@@ -632,7 +632,7 @@ final class Configuration implements ConfigurationInterface
     }
 
     /**
-     * What is done with the UPDATE and DELETE statements run on the tables of the audited models without the model
+     * What is done with the INSERT, UPDATE and DELETE statements run on the tables of the audited models without the model
      * events the auditor hears (query builder, relations, raw SQL, models saved quietly): left alone ("ignore", the
      * default), reported by a warning when they change rows ("warn"), or audited ("audit").
      *
@@ -659,7 +659,7 @@ final class Configuration implements ConfigurationInterface
     }
 
     /**
-     * Rows an UPDATE or DELETE statement may change when its changes are audited ("direct_queries": "audit"): a
+     * Rows an INSERT, UPDATE or DELETE statement may change when its changes are audited ("direct_queries": "audit"): a
      * statement that changes more cannot be audited (see getDirectQueriesUnsupported()).
      */
     public function getDirectQueriesMaxRows(): int
@@ -668,7 +668,7 @@ final class Configuration implements ConfigurationInterface
     }
 
     /**
-     * What is done with an UPDATE or DELETE statement that cannot be audited ("direct_queries": "audit"): refused
+     * What is done with an INSERT, UPDATE or DELETE statement that cannot be audited ("direct_queries": "audit"): refused
      * ("throw", the default), or run without audit and reported by a warning ("log").
      *
      * @return self::DIRECT_QUERIES_UNSUPPORTED_*
@@ -978,8 +978,8 @@ final class Configuration implements ConfigurationInterface
             ->setInfo('root_resolver', 'Callable returning extra audit roots of a model (see [`#[AuditRoot]`](attributes.md#-auditroot))')
             ->setInfo('batch_size', "Rows buffered in a transaction before they are written with multi-row `INSERT` statements (0 or more), 0 for one `INSERT` per entry, `'auto'` for 500 unless something can read the `id` of an entry (see [Batch INSERT](#-batch-insert))")
             ->setInfo('compression', 'Stores the `diffs` and `extra_data` columns compressed, MariaDB only (see [Compression](#-compression))')
-            ->setInfo('direct_queries', "What is done with the `UPDATE` and `DELETE` statements that change the tables of the audited models without model event: `'ignore'`, `'warn'` (a warning is logged) or `'audit'` (their changes are audited) (see [Direct Queries](direct-queries.md))")
-            ->setInfo('direct_queries_max_rows', "Rows a direct `UPDATE` or `DELETE` statement may change with `direct_queries: 'audit'` (1 or more) (see [Direct Queries](direct-queries.md#-statements-that-cannot-be-audited))")
+            ->setInfo('direct_queries', "What is done with the `INSERT`, `UPDATE` and `DELETE` statements that change the tables of the audited models without model event: `'ignore'`, `'warn'` (a warning is logged) or `'audit'` (their changes are audited) (see [Direct Queries](direct-queries.md))")
+            ->setInfo('direct_queries_max_rows', "Rows a direct `INSERT`, `UPDATE` or `DELETE` statement may change with `direct_queries: 'audit'` (1 or more) (see [Direct Queries](direct-queries.md#-statements-that-cannot-be-audited))")
             ->setInfo('direct_queries_unsupported', "What is done with a direct statement that cannot be audited, with `direct_queries: 'audit'`: `'throw'` (refused) or `'log'` (run without audit, a warning is logged when it changed rows) (see [Direct Queries](direct-queries.md#-statements-that-cannot-be-audited))")
             ->setInfo('integrity', 'Chains the audit entries of every model, unless its own `integrity` option says otherwise, so that a modified, deleted or inserted entry is detected (see [Integrity](integrity.md))')
             ->setInfo('integrity_signing_key', 'Base64 encoded Ed25519 secret key signing the integrity checkpoints (see [Integrity](integrity.md#-signed-checkpoints))')

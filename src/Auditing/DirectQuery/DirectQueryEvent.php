@@ -8,8 +8,8 @@ use Illuminate\Database\Connection;
 use Illuminate\Database\Eloquent\Model;
 
 /**
- * Dispatched on the event dispatcher of the auditor once a direct UPDATE, DELETE or TRUNCATE statement on the table
- * of audited models has run (`direct_queries: 'warn'` or `'audit'`): what became of it. A statement that fails, or
+ * Dispatched on the event dispatcher of the auditor once a direct INSERT, UPDATE, DELETE or TRUNCATE statement on the
+ * table of audited models has run (`direct_queries: 'warn'` or `'audit'`): what became of it. A statement that fails, or
  * that is refused (`direct_queries_unsupported: 'throw'`), dispatches none.
  */
 final readonly class DirectQueryEvent

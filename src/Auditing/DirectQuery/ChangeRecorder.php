@@ -8,12 +8,16 @@ use DH\Auditor\Provider\Eloquent\Auditing\Event\EloquentSubscriber;
 use DH\Auditor\Provider\Eloquent\Configuration;
 use DH\Auditor\Provider\Eloquent\EloquentProvider;
 use DH\Auditor\Provider\Eloquent\Model\RootReference;
+use Illuminate\Database\Connection;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\MySqlConnection;
 
 /**
- * Runs a direct UPDATE or DELETE statement and records what it changed: its rows are read first, with its own condition
+ * Runs a direct UPDATE, DELETE or INSERT statement and records what it changed: its rows are read first, with its own condition
  * (and locked, `SELECT … FOR UPDATE`, where the platform has it), and those of an UPDATE are read again by key
- * afterwards. Each row changed is described by a new model filled with it, as if this model had been saved or deleted.
+ * afterwards. The rows of an INSERT are those it returns (`RETURNING *`), or are read by key where the database has no
+ * such clause (MySQL). Each row changed is described by a new model filled with it, as if this model had been saved or
+ * deleted.
  *
  * @internal
  */
@@ -25,19 +29,36 @@ final readonly class ChangeRecorder
     public function __construct(private EloquentProvider $provider, private EloquentSubscriber $subscriber) {}
 
     /**
-     * @param \Closure(): bool         $execute  runs the statement
-     * @param \Closure(): ?int         $rowCount the number of rows it changed, once run; null when it is not known
-     * @param array<int|string, mixed> $values   values bound to the statement, by position (from 1) or name
-     * @param \Closure(string): void   $refuse   called with the reason when the changes cannot all be audited; throws
-     *                                           unless the statement may run without audit
+     * Whether the database has a RETURNING clause for INSERT statements.
+     */
+    public static function hasInsertReturning(Connection $connection): bool
+    {
+        $version = $connection->getPdo()->getAttribute(\PDO::ATTR_SERVER_VERSION);
+        $version = \is_string($version) ? $version : '';
+
+        return match ($connection->getDriverName()) {
+            'pgsql' => true,
+            'sqlite' => version_compare($version, '3.35', '>='),
+            // MariaDB may prefix its version: "5.5.5-10.11.6-MariaDB"
+            default => 1 === preg_match('~(\d+\.\d+)\.\d+-MariaDB~i', $version, $matches) && version_compare($matches[1], '10.5', '>='),
+        };
+    }
+
+    /**
+     * @param \Closure(string): void $refuse called with the reason when the changes cannot all be audited; throws
+     *                                       unless the statement may run without audit
      *
      * @return array{bool, null|string, int} the result of the statement, why its changes are not all recorded (null
      *                                       when they are), and the number of rows whose changes are
      */
-    public function record(DirectWrite $write, \Closure $execute, \Closure $rowCount, array $values, \Closure $refuse): array
+    public function record(DirectWrite $write, WatchedStatement $statement, \Closure $refuse): array
     {
+        if (SqlStatement::INSERT === $write->statement->kind) {
+            return $this->recordInsert($write, $statement, $refuse);
+        }
+
         $maxRows = $this->configuration()->getDirectQueriesMaxRows();
-        $records = $this->select($write, $values, $maxRows + 1);
+        $records = $this->select($write, $statement->getValues(), $maxRows + 1);
         $before = $this->byKey($write, $records);
         if (\count($records) > $maxRows || null === $before) {
             $reason = null === $before
@@ -45,20 +66,20 @@ final readonly class ChangeRecorder
                 : \sprintf('it changes more than %d rows ("direct_queries_max_rows" option)', $maxRows);
             $refuse($reason);
 
-            return [$execute(), $reason, 0];
+            return [$statement->runAsWritten(), $reason, 0];
         }
 
         $isDelete = SqlStatement::DELETE === $write->statement->kind;
         // the roots of a removed row are found while the rows its relations point to still exist
         $removals = $isDelete ? $this->removals($write, $before) : [];
 
-        if (!$execute()) {
+        if (!$statement->runAsWritten()) {
             return [false, null, 0];
         }
 
-        $rows = $rowCount();
+        $rows = $statement->changedRows();
         // DELETE IGNORE, a trigger or a rule may have kept rows
-        $after = $isDelete && $rows === \count($before) ? [] : $this->byKey($write, $this->selectByKey($write, $before));
+        $after = $isDelete && $rows === \count($before) ? [] : $this->byKey($write, $this->selectByKey($write, array_column($before, $write->models[0]->getKeyName())));
         if (null === $after) {
             // rows that did not match the condition have the same key
             $reason = $this->unidentified($write);
@@ -85,6 +106,174 @@ final readonly class ChangeRecorder
         $models = array_map(static fn (array $change): int => spl_object_id($change[0]), [...$updates, ...$removals]);
 
         return [true, $reason, \count(array_unique($models))];
+    }
+
+    /**
+     * @param \Closure(string): void $refuse
+     *
+     * @return array{bool, null|string, int}
+     */
+    private function recordInsert(DirectWrite $write, WatchedStatement $statement, \Closure $refuse): array
+    {
+        $maxRows = $this->configuration()->getDirectQueriesMaxRows();
+        $returning = self::hasInsertReturning($write->connection) ? InsertReturning::of($write->statement) : null;
+        if ($returning instanceof InsertReturning) {
+            $result = $statement->runInstead($returning->sql);
+            if (!$result instanceof \PDOStatement) {
+                return [false, null, 0];
+            }
+
+            [$rows, $returned, $last] = $returning->read($result, $maxRows, 'pgsql' === $write->connection->getDriverName());
+            $statement->giveBack($returned);
+            $count = $returned->count;
+            if ($write->connection instanceof MySqlConnection && !$write->statement->returning) {
+                $statement->setLastInsertId($this->lastInsertId($write, $rows[0] ?? [], $last));
+            }
+        } else {
+            $reason = $this->unreadable($write, $statement);
+            if (null !== $reason) {
+                $refuse($reason);
+            }
+
+            if (!$statement->runAsWritten()) {
+                return [false, null, 0];
+            }
+
+            if (null !== $reason) {
+                return [true, $reason, 0];
+            }
+
+            $count = $statement->rowCount();
+            $rows = $count > $maxRows ? [] : $this->insertedRows($write, $statement, $count);
+        }
+
+        $reason = match (true) {
+            $count > $maxRows => \sprintf('it inserted more than %d rows ("direct_queries_max_rows" option)', $maxRows),
+            \count($rows) !== $count => \sprintf('only %d of the %d rows it inserted could be read by their key', \count($rows), $count),
+            null === $this->byKey($write, $rows) => $this->unidentified($write),
+            default => null,
+        };
+        if (null !== $reason) {
+            $refuse($reason);
+
+            return [true, $reason, 0];
+        }
+
+        $insertions = [];
+        foreach ($rows as $row) {
+            $model = $this->model($write, $row);
+            $model->wasRecentlyCreated = true;
+            if ($this->provider->isAudited($model)) {
+                $insertions[] = $model;
+            }
+        }
+
+        if ([] !== $insertions) {
+            $this->subscriber->addDirectChanges($write->connection, [], [], $insertions);
+        }
+
+        return [true, null, \count($insertions)];
+    }
+
+    /**
+     * Why the rows of an INSERT could not be read by their keys (MySQL), as the server is set or by the values bound to
+     * it; null when they can.
+     */
+    private function unreadable(DirectWrite $write, WatchedStatement $statement): ?string
+    {
+        $keys = $this->keysSet($write, $statement);
+        $set = array_filter($keys, $this->isKeySet(...));
+        if ($write->models[0]->getIncrementing() && [] !== $set && \count($set) < \count($keys)) {
+            return 'it sets the key of some of its rows only, and MySQL has no RETURNING clause';
+        }
+
+        // the number of rows of an INSERT … VALUES is known when it starts: InnoDB reserves their keys at once. Those of
+        // an INSERT … SELECT are reserved as it goes, unless it locks the table.
+        if (null !== $write->statement->insertedRows || 2 !== $this->variable($write, '@@innodb_autoinc_lock_mode')) {
+            return null;
+        }
+
+        return 'the keys an INSERT … SELECT generates may not follow each other (MySQL, "innodb_autoinc_lock_mode" = 2)';
+    }
+
+    /**
+     * The rows an INSERT has just inserted, read by their keys (MySQL): those it set, or those generated from the last
+     * insert id, which is the one of its first row.
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function insertedRows(DirectWrite $write, WatchedStatement $statement, int $count): array
+    {
+        if (0 === $count) {
+            return [];
+        }
+
+        $keys = $this->keysSet($write, $statement);
+        $first = (int) $statement->getLastInsertId();
+        // 0 is a key like any other in the SQL mode NO_AUTO_VALUE_ON_ZERO: no key is generated
+        if ([] === array_filter($keys, $this->isKeySet(...)) && 0 !== $first) {
+            $step = 1 === $count ? 1 : $this->variable($write, '@@auto_increment_increment');
+            $keys = array_map(static fn (int $i): int => $first + $i * $step, range(0, $count - 1));
+        }
+
+        return $this->selectByKey($write, $keys);
+    }
+
+    /**
+     * The keys an INSERT … VALUES sets, empty when it does not name the key.
+     *
+     * @return list<mixed>
+     */
+    private function keysSet(DirectWrite $write, WatchedStatement $statement): array
+    {
+        $keys = [];
+        $values = $statement->getValues();
+        foreach (SqlStatement::insertedValues($write->sql, mb_strtolower($write->models[0]->getKeyName()), true) ?? [] as $value) {
+            $keys[] = \is_array($value) ? $value[0] : $values[$value] ?? $values[':'.$value] ?? null;
+        }
+
+        return $keys;
+    }
+
+    /**
+     * Whether a key given to an auto-incremented column is not generated: NULL and 0 are (MySQL).
+     */
+    private function isKeySet(mixed $key): bool
+    {
+        return null !== $key && (!is_numeric($key) || 0 !== (int) $key);
+    }
+
+    /**
+     * What PDO::lastInsertId() would give after an INSERT whose rows are read with a RETURNING clause, which MariaDB
+     * then does not tell: the first key generated, or the last key set.
+     *
+     * @param array<string, mixed> $first
+     * @param array<string, mixed> $last
+     */
+    private function lastInsertId(DirectWrite $write, array $first, array $last): string
+    {
+        $key = $write->models[0]->getKeyName();
+        if (!$write->models[0]->getIncrementing() || !is_numeric($first[$key] ?? null) || !is_numeric($last[$key] ?? null)) {
+            return '0';
+        }
+
+        $columns = $write->statement->insertedColumns;
+        if (null !== $columns && !\in_array(mb_strtolower($key), $columns, true)) {
+            return (string) $first[$key];
+        }
+
+        // LAST_INSERT_ID() keeps the one of a former statement when no key is generated
+        $generated = $this->variable($write, 'LAST_INSERT_ID()');
+
+        return (string) ($generated === (int) $first[$key] ? $generated : $last[$key]);
+    }
+
+    private function variable(DirectWrite $write, string $name): int
+    {
+        $rows = $write->connection->selectFromWriteConnection('SELECT '.$name.' AS value');
+        $row = (array) ($rows[0] ?? []);
+
+        return is_numeric($row['value'] ?? null) ? (int) $row['value'] : 0;
     }
 
     /**
@@ -191,19 +380,17 @@ final readonly class ChangeRecorder
     }
 
     /**
-     * The state of $rows now, those deleted meanwhile left out.
+     * The state of the rows now, those deleted meanwhile left out.
      *
-     * @param array<array-key, array<string, mixed>> $rows
+     * @param list<mixed> $keys as read: "1" is not 1 for every platform
      *
      * @return list<array<string, mixed>>
      */
-    private function selectByKey(DirectWrite $write, array $rows): array
+    private function selectByKey(DirectWrite $write, array $keys): array
     {
-        $keyName = $write->models[0]->getKeyName();
-        $key = $write->connection->getQueryGrammar()->wrap($keyName);
+        $key = $write->connection->getQueryGrammar()->wrap($write->models[0]->getKeyName());
         $selected = [];
-        // the keys of the array are not the values read: "1" is 1 there
-        foreach (array_chunk(array_column($rows, $keyName), self::CHUNK_SIZE) as $chunk) {
+        foreach (array_chunk($keys, self::CHUNK_SIZE) as $chunk) {
             $selected[] = $this->fetch(
                 $write,
                 'SELECT * FROM '.$write->statement->tableSql.' WHERE '.$key.' IN ('.implode(', ', array_fill(0, \count($chunk), '?')).')',

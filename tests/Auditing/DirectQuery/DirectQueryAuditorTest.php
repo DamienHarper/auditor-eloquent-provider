@@ -94,6 +94,16 @@ final class DirectQueryAuditorTest extends TestCase
 
         yield 'withoutEvents()' => [static fn () => Tag::withoutEvents(static fn () => Tag::query()->find(1)->delete()), 'DELETE', 'tags', Tag::class, 1];
 
+        yield 'insert()' => [static fn () => Manager::table('tags')->insert([['title' => 'x'], ['title' => 'y']]), 'INSERT', 'tags', Tag::class, 2];
+
+        yield 'insertGetId()' => [static fn () => Tag::query()->insertGetId(['title' => 'x']), 'INSERT', 'tags', Tag::class, 1];
+
+        yield 'insertUsing()' => [static fn () => Tag::query()->insertUsing(['title'], Manager::table('tags')->select('title')), 'INSERT', 'tags', Tag::class, 5];
+
+        yield 'upsert()' => [static fn () => Tag::query()->upsert([['id' => 1, 'title' => 'x'], ['id' => 50, 'title' => 'y']], ['id'], ['title']), 'INSERT', 'tags', Tag::class, null];
+
+        yield 'a new model saved quietly' => [static fn () => new Tag()->forceFill(['title' => 'x'])->saveQuietly(), 'INSERT', 'tags', Tag::class, 1];
+
         yield 'unprepared()' => [static fn () => Manager::connection()->unprepared('DELETE FROM tags WHERE id = 1'), 'DELETE', 'tags', Tag::class, null];
 
         yield 'a statement that is not read' => [static fn () => Manager::connection()->update(
@@ -157,7 +167,13 @@ final class DirectQueryAuditorTest extends TestCase
 
         yield 'table that is not audited' => [static fn () => Manager::table('posts_audit')->where('id', 1)->delete()];
 
-        yield 'insert' => [static fn () => Manager::table('tags')->insert(['title' => 'x'])];
+        yield 'insert that adds no row' => [static fn () => Manager::table('tags')->insertUsing(['title'], Manager::table('tags')->select('title')->where('id', 99))];
+
+        yield 'insert into a table that is not audited' => [static fn () => Manager::table('post_tag')->insert(array_map(static fn (int $i): array => ['post_id' => 1, 'tag_id' => $i], range(1, 1_000)))];
+
+        yield 'insert that reads an audited table' => [static fn () => Manager::connection() instanceof MySqlConnection ? null : Manager::connection()->insert('WITH t AS (SELECT id FROM tags) INSERT INTO post_tag (post_id, tag_id) SELECT 1, id FROM t')];
+
+        yield 'saveOrIgnore()' => [static fn () => method_exists(Model::class, 'saveOrIgnore') && !Manager::connection() instanceof MySqlConnection ? new Tag()->forceFill(['title' => 'x'])->saveOrIgnore() : null];
 
         yield 'select' => [static fn () => Manager::table('tags')->get()];
 
@@ -353,7 +369,7 @@ final class DirectQueryAuditorTest extends TestCase
         Model::getEventDispatcher()->dispatch(new ConnectionEstablished($connection));
         Model::getEventDispatcher()->dispatch(new ConnectionEstablished($connection));
         $connection->statement('CREATE TABLE tags (id INTEGER PRIMARY KEY, title VARCHAR(255))');
-        $connection->insert("INSERT INTO tags (id, title) VALUES (1, 'x')");
+        $connection->getPdo()->exec("INSERT INTO tags (id, title) VALUES (1, 'x')");
         $connection->table('tags')->where('id', 1)->delete();
 
         $this->assertCount(1, $this->logger->records);
@@ -387,7 +403,7 @@ final class DirectQueryAuditorTest extends TestCase
             $connection->getPdo()->sqliteCreateFunction('lose', static fn (): int => 1);
             $connection->getPdo()->exec('CREATE TABLE tags (id INTEGER PRIMARY KEY); INSERT INTO tags (id) VALUES (1)');
         });
-        $connection->statement('INSERT INTO tags (id) VALUES (1)');
+        $connection->getPdo()->exec('INSERT INTO tags (id) VALUES (1)');
 
         $this->assertSame(1, $connection->delete('DELETE FROM tags WHERE id = lose()'));
         $this->assertCount(1, $this->logger->records);
@@ -445,7 +461,7 @@ final class DirectQueryAuditorTest extends TestCase
         $previous = Model::getConnectionResolver();
         $connection = new SQLiteConnection(new \PDO('sqlite::memory:'));
         $connection->statement('CREATE TABLE tags (id INTEGER PRIMARY KEY)');
-        $connection->statement('INSERT INTO tags (id) VALUES (1)');
+        $connection->getPdo()->exec('INSERT INTO tags (id) VALUES (1)');
         $other = new SQLiteConnection(new \PDO('sqlite::memory:'));
         $resolver = new ConnectionResolver(['main' => $connection, 'elsewhere' => $other]);
         $resolver->setDefaultConnection('main');
@@ -636,6 +652,8 @@ final class DirectQueryAuditorTest extends TestCase
         foreach ([1, 3, 3] as $post) {
             Manager::table('comments')->insert(['body' => 'x', 'author' => 'y', 'post_id' => $post]);
         }
+
+        $this->logger->records = [];
     }
 
     private function addConnection(string $name): Connection

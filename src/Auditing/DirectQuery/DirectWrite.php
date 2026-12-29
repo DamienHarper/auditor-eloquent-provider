@@ -8,7 +8,7 @@ use Illuminate\Database\Connection;
 use Illuminate\Database\Eloquent\Model;
 
 /**
- * An UPDATE, DELETE or TRUNCATE statement run without model event on the table of audited models.
+ * An INSERT, UPDATE, DELETE, TRUNCATE or MERGE statement run without model event on the table of audited models.
  *
  * @internal
  */

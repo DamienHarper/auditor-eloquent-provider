@@ -175,11 +175,18 @@ final class EloquentSubscriber implements ResetInterface
      * @internal
      *
      * @param list<array{Model, array{dirty: array<string, mixed>, originals: array<string, mixed>}}> $updates
-     * @param list<array{Model, null|array<string, mixed>, null|string, null|list<RootReference>}>    $removals model, snapshot, extra data, roots
+     * @param list<array{Model, null|array<string, mixed>, null|string, null|list<RootReference>}>    $removals   model, snapshot, extra data, roots
+     * @param list<Model>                                                                             $insertions
      */
-    public function addDirectChanges(Connection $connection, array $updates, array $removals): void
+    public function addDirectChanges(Connection $connection, array $updates, array $removals, array $insertions = []): void
     {
         $transaction = $this->getOrCreateTransaction($connection);
+        foreach ($insertions as $model) {
+            $transaction->insert($model, $model->getAttributes());
+            $transaction->markDirect($model);
+            $this->collectRoots($transaction, $model);
+        }
+
         foreach ($updates as [$model, $changeset]) {
             $transaction->update($model, $changeset);
             $transaction->markDirect($model);
