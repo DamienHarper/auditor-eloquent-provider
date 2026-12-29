@@ -99,6 +99,19 @@ final class RevertIntegrityTest extends TestCase
         $this->assertSame([ObstacleKind::Altered], array_column($plan->obstacles, 'kind'));
     }
 
+    public function testTheObjectThatAnAlteredEntryNamesIsNotTrusted(): void
+    {
+        $invoice = Invoice::create(['number' => 'F1']);
+        $invoice->update(['number' => 'F2']);
+        // the same id, in another table
+        $this->alterLastEntry(Invoice::class, 'Revert\\\Invoice"', 'Revert\\\Customer"');
+
+        $plan = new Reverter($this->provider)->plan($this->lastTransaction(Invoice::class));
+
+        $this->assertSame([ObstacleKind::Altered], array_column($plan->obstacles, 'kind'));
+        $this->assertSame(Invoice::class.'#'.$invoice->id, (string) $plan->obstacles[0]->object);
+    }
+
     private function createAndInitEloquentProvider(): void
     {
         $this->provider = $this->createEloquentProvider($this->createProviderConfiguration([

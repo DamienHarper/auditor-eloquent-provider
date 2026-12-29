@@ -26,6 +26,7 @@ use DH\Auditor\Revert\RevertPlan;
 use DH\Auditor\User\User;
 use Illuminate\Database\Capsule\Manager;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Database\Schema\Blueprint;
 use PHPUnit\Framework\Attributes\Small;
 use PHPUnit\Framework\Attributes\TestWith;
@@ -430,6 +431,12 @@ final class ReverterTest extends TestCase
             $customer->update(['name' => 'Bob']);
             $invoice->update(['number' => 'F2']);
         });
+        $locks = [];
+        Manager::connection()->listen(static function (QueryExecuted $query) use (&$locks): void {
+            if (str_starts_with($query->sql, 'select') && str_contains($query->sql, 'for update')) {
+                $locks[] = $query->sql;
+            }
+        });
         $pdo = Manager::connection()->getPdo();
         $log = StatementLog::attach($pdo);
 
@@ -442,6 +449,8 @@ final class ReverterTest extends TestCase
         $first = $log->firstExecution('SELECT customers');
         $this->assertNotNull($first);
         $this->assertSame($first + 1, $log->firstExecution('SELECT invoices'));
+        // SQLite has no lock on a row
+        $this->assertGreaterThanOrEqual('sqlite' === Manager::connection()->getDriverName() ? 0 : 2, \count($locks));
     }
 
     public function testAValueTakenSinceIsRefusedByTheDatabase(): void
