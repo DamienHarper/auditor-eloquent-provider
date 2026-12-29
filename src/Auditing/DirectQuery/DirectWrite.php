@@ -23,6 +23,7 @@ final readonly class DirectWrite
      *                                           those of the first one
      * @param bool                  $isAudit     whether its changes are to be audited, or only reported
      * @param null|string           $unsupported why its changes cannot be audited, null when they can
+     * @param bool                  $isSelect    whether select() runs it, to read the rows of its RETURNING clause
      */
     public function __construct(
         public SqlStatement $statement,
@@ -32,7 +33,25 @@ final readonly class DirectWrite
         public array $models,
         public bool $isAudit = false,
         public ?string $unsupported = null,
+        public bool $isSelect = false,
     ) {}
+
+    /**
+     * The same statement, prepared on the read server of the connection: its rows are read and its entries written on
+     * the write one, out of its transaction.
+     */
+    public function onReadServer(): self
+    {
+        return new self(
+            $this->statement,
+            $this->sql,
+            $this->connection,
+            $this->table,
+            $this->models,
+            $this->isAudit,
+            $this->isAudit ? $this->unsupported ?? 'it runs on the read server of the connection: run it in a transaction' : null,
+        );
+    }
 
     /**
      * Classes of the audited models stored in the table.

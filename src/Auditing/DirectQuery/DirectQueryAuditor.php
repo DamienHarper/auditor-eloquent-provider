@@ -50,6 +50,9 @@ final class DirectQueryAuditor
     /** Those that only fire events on a model that exists, and change every row of the query otherwise. */
     private const array INCREMENT_METHODS = ['incrementOrDecrement', 'incrementOrDecrementEach'];
 
+    /** Methods of a connection that prepare their statement on its read server, if it has one. */
+    private const array SELECT_METHODS = ['select', 'selectResultSets', 'cursor'];
+
     /**
      * Auditor of each connection watched: a callback of a connection cannot be removed, a provider built again for the
      * same connection (tests, workers) replaces the previous one.
@@ -80,9 +83,16 @@ final class DirectQueryAuditor
     private \WeakMap $expected;
 
     /**
-     * PDO whose statement class is replaced, with its former class, by connection.
+     * What to tell of the direct query each connection just ran (see tell()).
      *
-     * @var \WeakMap<Connection, array{\PDO, array<mixed>}>
+     * @var \WeakMap<Connection, \Closure(): void>
+     */
+    private \WeakMap $outcomes;
+
+    /**
+     * PDOs whose statement class is replaced, with their former class, by connection.
+     *
+     * @var \WeakMap<Connection, list<array{\PDO, array<mixed>}>>
      */
     private \WeakMap $statementClasses;
 
@@ -90,6 +100,7 @@ final class DirectQueryAuditor
     {
         $this->tables = new \WeakMap();
         $this->expected = new \WeakMap();
+        $this->outcomes = new \WeakMap();
         $this->statementClasses = new \WeakMap();
     }
 
@@ -145,6 +156,7 @@ final class DirectQueryAuditor
         }
 
         $this->expected = new \WeakMap();
+        $this->outcomes = new \WeakMap();
         $this->tables = new \WeakMap();
     }
 
@@ -153,13 +165,11 @@ final class DirectQueryAuditor
      */
     public function stopWaiting(Connection $connection): void
     {
-        if (!isset($this->statementClasses[$connection])) {
-            return;
-        }
-
-        [$pdo, $statementClass] = $this->statementClasses[$connection];
+        $statementClasses = $this->statementClasses[$connection] ?? [];
         unset($this->statementClasses[$connection]);
-        $pdo->setAttribute(\PDO::ATTR_STATEMENT_CLASS, $statementClass);
+        foreach ($statementClasses as [$pdo, $statementClass]) {
+            $pdo->setAttribute(\PDO::ATTR_STATEMENT_CLASS, $statementClass);
+        }
     }
 
     /**
@@ -182,7 +192,7 @@ final class DirectQueryAuditor
             return null;
         }
 
-        return $this->write($statement, $sql, $expected->connection, $expected->table, $expected->models, false);
+        return $this->write($statement, $sql, $expected->connection, $expected->table, $expected->models, $expected->isSelect ? ['select'] : []);
     }
 
     /**
@@ -207,7 +217,8 @@ final class DirectQueryAuditor
         unset($this->expected[$write->connection]);
         if ($result) {
             // the rows changed by a statement that was not read (TRUNCATE, several tables, a CTE…) are not known
-            $this->report($write, null === $write->statement->unsupported ? $rowCount() : null);
+            $rows = null === $write->statement->unsupported ? $rowCount() : null;
+            $this->tell($write->connection, fn () => $this->report($write, $rows));
         }
 
         return $result;
@@ -220,7 +231,7 @@ final class DirectQueryAuditor
     {
         // the statement waited for did not run (it could not be prepared, a listener threw…)
         $this->stopWaiting($connection);
-        unset($this->expected[$connection]);
+        unset($this->expected[$connection], $this->outcomes[$connection]);
 
         if (!SqlStatement::mayWrite($sql) || $connection->pretending()) {
             return;
@@ -304,14 +315,29 @@ final class DirectQueryAuditor
 
         unset($this->expected[$connection]);
         if ($result) {
-            if (null === $reason) {
-                $this->dispatch($write, DirectQueryOutcome::Audited, null, $changes);
-            } else {
-                $this->report($write, $rowCount(), $reason, $changes);
-            }
+            $rows = $rowCount();
+            $this->tell($connection, fn () => null === $reason
+                ? $this->dispatch($write, DirectQueryOutcome::Audited, null, $changes)
+                : $this->report($write, $rows, $reason, $changes));
         }
 
         return $result;
+    }
+
+    /**
+     * Calls $outcome, which logs and dispatches what became of a statement, once Laravel is done with it (QueryExecuted):
+     * an exception of a listener or of the logger thrown while the statement runs could be taken for a lost connection,
+     * and the statement, already committed, run again.
+     *
+     * @param \Closure(): void $outcome
+     */
+    private function tell(Connection $connection, \Closure $outcome): void
+    {
+        if ($this->provider->isListeningTo($connection->getEventDispatcher())) {
+            $this->outcomes[$connection] = $outcome;
+        } else {
+            $outcome();
+        }
     }
 
     /**
@@ -332,30 +358,50 @@ final class DirectQueryAuditor
      */
     private function waitFor(DirectWrite $write): void
     {
+        $connection = $write->connection;
+
         try {
             // Laravel calls beforeExecuting() before it opens a connection closed by disconnect()
-            $write->connection->reconnectIfMissingConnection();
-            $this->stopWaiting($write->connection);
-            $pdo = $write->connection->getPdo();
-            $statementClass = $pdo->getAttribute(\PDO::ATTR_STATEMENT_CLASS);
-            $pdo->setAttribute(\PDO::ATTR_STATEMENT_CLASS, [WatchedStatement::class, [$this, $write]]);
+            $connection->reconnectIfMissingConnection();
+            $this->stopWaiting($connection);
+            $this->watchNextStatement($write, $connection->getPdo());
+
+            // select() prepares its statement on the read server, if there is one
+            if ($write->isSelect && $connection->getReadPdo() !== $connection->getPdo()) {
+                $this->watchNextStatement($write->onReadServer(), $connection->getReadPdo());
+            }
         } catch (\Throwable) {
             // a persistent PDO keeps its statement class, a connection that cannot be opened is for Laravel to report or
             // to try again: onQueryExecuted() reports the statement if it runs
-            return;
         }
+    }
 
-        $this->statementClasses[$write->connection] = [$pdo, \is_array($statementClass) ? $statementClass : [\PDOStatement::class]];
+    private function watchNextStatement(DirectWrite $write, \PDO $pdo): void
+    {
+        $statementClass = $pdo->getAttribute(\PDO::ATTR_STATEMENT_CLASS);
+        $pdo->setAttribute(\PDO::ATTR_STATEMENT_CLASS, [WatchedStatement::class, [$this, $write]]);
+        $this->statementClasses[$write->connection] = [
+            ...$this->statementClasses[$write->connection] ?? [],
+            [$pdo, \is_array($statementClass) ? $statementClass : [\PDOStatement::class]],
+        ];
     }
 
     /**
-     * Reports a direct query that did not run through a WatchedStatement: DB::unprepared(), a persistent PDO, a
+     * Tells what became of the direct query that just ran, or reports one that did not run through a WatchedStatement: DB::unprepared(), a persistent PDO, a
      * connection lost and replaced before the statement ran, a statement another beforeExecuting() callback turned into
      * something else.
      */
     private function onQueryExecuted(QueryExecuted $event): void
     {
         $connection = $event->connection;
+        $outcome = $this->outcomes[$connection] ?? null;
+        if ($outcome instanceof \Closure) {
+            unset($this->outcomes[$connection]);
+            $outcome();
+
+            return;
+        }
+
         $write = $this->expected[$connection] ?? null;
         if (!$write instanceof DirectWrite) {
             return;
@@ -401,7 +447,7 @@ final class DirectQueryAuditor
             return null;
         }
 
-        [$isAudited, $queried, $isUnprepared] = $this->readCallStack();
+        [$isAudited, $queried, $methods] = $this->readCallStack();
         if ($isAudited) {
             return null;
         }
@@ -412,7 +458,7 @@ final class DirectQueryAuditor
                 fn (Model $model): bool => Configuration::DIRECT_QUERIES_IGNORE !== $this->configuration()->getDirectQueries($model::class) && $this->changesAuditedColumns($statement, $model),
             ));
             if ([] !== $models) {
-                return $this->write($statement, $sql, $connection, $table, $models, $isUnprepared);
+                return $this->write($statement, $sql, $connection, $table, $models, $methods);
             }
         }
 
@@ -420,17 +466,20 @@ final class DirectQueryAuditor
     }
 
     /**
-     * @param non-empty-list<Model> $models the audited models stored in the table
+     * @param non-empty-list<Model> $models  the audited models stored in the table
+     * @param list<string>          $methods methods of the connection that run the statement
      */
-    private function write(SqlStatement $statement, string $sql, Connection $connection, string $table, array $models, bool $isUnprepared): DirectWrite
+    private function write(SqlStatement $statement, string $sql, Connection $connection, string $table, array $models, array $methods): DirectWrite
     {
+        $isSelect = [] !== array_intersect(self::SELECT_METHODS, $methods);
+
         // the strongest mode of the models of the table applies, and its rows are those of a model audited that way
         $audited = array_values(array_filter($models, fn (Model $model): bool => Configuration::DIRECT_QUERIES_AUDIT === $this->configuration()->getDirectQueries($model::class)));
         if ([] === $audited) {
-            return new DirectWrite($statement, $sql, $connection, $table, $models);
+            return new DirectWrite($statement, $sql, $connection, $table, $models, isSelect: $isSelect);
         }
 
-        return new DirectWrite($statement, $sql, $connection, $table, $audited, true, $this->unsupported($statement, $sql, $connection, $audited[0], $isUnprepared));
+        return new DirectWrite($statement, $sql, $connection, $table, $audited, true, $this->unsupported($statement, $sql, $connection, $audited[0], \in_array('unprepared', $methods, true)), $isSelect);
     }
 
     /**
@@ -449,7 +498,7 @@ final class DirectQueryAuditor
             \in_array(mb_strtolower($model->getKeyName()), $statement->assignedColumns, true) => 'it changes the primary key of the rows',
             1 === preg_match('~^\s*UPDATE\s+OR\s+REPLACE\b~i', $redacted) => 'it may delete other rows (UPDATE OR REPLACE)',
             1 === preg_match('~^\s*(?:UPDATE|DELETE\s+FROM)\s+ONLY\b~i', $redacted) => 'it leaves out the rows of the child tables (ONLY)',
-            'sqlite' === $driver && $this->needsTransaction($connection) && 1 === preg_match('~\bRETURNING\b~i', $redacted) => 'SQLite cannot commit its transaction before the rows of its RETURNING clause are read: run it in a transaction',
+            'sqlite' === $driver && 1 === preg_match('~\bRETURNING\b~i', $redacted) && $this->needsTransaction($connection) => 'SQLite cannot commit its transaction before the rows of its RETURNING clause are read: run it in a transaction',
             $this->isPersistent($connection) => 'its connection is persistent (PDO::ATTR_PERSISTENT)',
             default => null,
         };
@@ -460,9 +509,15 @@ final class DirectQueryAuditor
      */
     private function needsTransaction(Connection $connection): bool
     {
-        // a transaction begun with SQL is not known to Laravel, which would fail to begin another one
-        return $this->provider->getSubscriberOf($connection)->isAutoCommit($connection)
-            && ($connection->transactionLevel() > 0 || !$connection->getPdo()->inTransaction());
+        if (!$this->provider->getSubscriberOf($connection)->isAutoCommit($connection)) {
+            return false;
+        }
+
+        // a transaction begun with SQL is not known to Laravel, which would fail to begin another one; a connection not
+        // opened yet, or closed, has none
+        $pdo = $connection->getRawPdo();
+
+        return $connection->transactionLevel() > 0 || !$pdo instanceof \PDO || !$pdo->inTransaction();
     }
 
     private function isPersistent(Connection $connection): bool
@@ -494,17 +549,17 @@ final class DirectQueryAuditor
 
     /**
      * Who runs the statement: whether it is a model whose events the auditor hears, and the model of the Eloquent query
-     * it comes from, if any, and whether unprepared() runs it.
+     * it comes from, if any, and the methods of the connection that run it.
      *
      * The frames of the connection and of the query builders are followed up to the first one of another object: the
      * model, when it saves itself. A query run by a listener or a cast of the model has their frame in between.
      *
-     * @return array{bool, null|class-string<Model>, bool}
+     * @return array{bool, null|class-string<Model>, list<string>}
      */
     private function readCallStack(): array
     {
         $queried = null;
-        $isUnprepared = false;
+        $methods = [];
         foreach (debug_backtrace(DEBUG_BACKTRACE_PROVIDE_OBJECT | DEBUG_BACKTRACE_IGNORE_ARGS, self::MAX_FRAMES) as $frame) {
             $object = $frame['object'] ?? null;
             if ($object === $this || (null === $object && !isset($frame['class'])) || (self::class === ($frame['class'] ?? null))) {
@@ -518,7 +573,9 @@ final class DirectQueryAuditor
             }
 
             if ($object instanceof Connection || $object instanceof QueryBuilder || $object instanceof Processor) {
-                $isUnprepared = $isUnprepared || ($object instanceof Connection && 'unprepared' === $frame['function']);
+                if ($object instanceof Connection) {
+                    $methods[] = $frame['function'];
+                }
 
                 continue;
             }
@@ -529,10 +586,10 @@ final class DirectQueryAuditor
             );
 
             // saveQuietly() and withoutEvents() replace the dispatcher of the models
-            return [$isSave && $this->provider->isListeningTo(Model::getEventDispatcher()) && $this->provider->isAudited($object), $queried, $isUnprepared];
+            return [$isSave && $this->provider->isListeningTo(Model::getEventDispatcher()) && $this->provider->isAudited($object), $queried, $methods];
         }
 
-        return [false, $queried, $isUnprepared];
+        return [false, $queried, $methods];
     }
 
     /**

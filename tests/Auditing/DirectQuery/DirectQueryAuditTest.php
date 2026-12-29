@@ -9,13 +9,16 @@ use DH\Auditor\Model\Entry;
 use DH\Auditor\Provider\Eloquent\Auditing\DirectQuery\DirectQueryEvent;
 use DH\Auditor\Provider\Eloquent\Auditing\DirectQuery\DirectQueryOutcome;
 use DH\Auditor\Provider\Eloquent\Auditing\DirectQuery\UnauditableQueryException;
+use DH\Auditor\Provider\Eloquent\Auditing\DirectQuery\WatchedStatement;
 use DH\Auditor\Provider\Eloquent\Configuration;
 use DH\Auditor\Provider\Eloquent\Persistence\Reader\Reader;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\DirectQuery\AuditedTag;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\DirectQuery\KeylessTag;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\DirectQuery\LostPdo;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\DirectQuery\MiskeyedTag;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\DirectQuery\PolymorphicTag;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\DirectQuery\TimestampedTag;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\DirectQuery\TitledTag;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\MemoryLogger;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Author;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Model\Comment;
@@ -29,8 +32,10 @@ use Illuminate\Database\Connection;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Events\ConnectionEstablished;
 use Illuminate\Database\Events\QueryExecuted;
+use Illuminate\Database\MySqlConnection;
 use Illuminate\Database\QueryException;
 use Illuminate\Database\SQLiteConnection;
+use Illuminate\Events\Dispatcher;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Small;
 use PHPUnit\Framework\Attributes\TestWith;
@@ -260,7 +265,7 @@ final class DirectQueryAuditTest extends TestCase
         $this->assertSame(0, $retrieved);
         $this->assertCount(3, $statements);
         $this->assertSame('sqlite' !== Manager::connection()->getDriverName(), str_ends_with($statements[0], ' FOR UPDATE'));
-        $this->assertStringNotContainsString('FOR UPDATE', $statements[1]);
+        $this->assertSame('sqlite' !== Manager::connection()->getDriverName(), str_ends_with($statements[1], ' FOR UPDATE'));
     }
 
     public function testARowOfAModelThatIsNotAudited(): void
@@ -313,6 +318,183 @@ final class DirectQueryAuditTest extends TestCase
             unlink($lost);
             unlink($found);
         }
+    }
+
+    public function testAClosedConnection(): void
+    {
+        $connection = Manager::connection();
+        $pdo = $connection->getPdo();
+        $connection->setReconnector(static function (Connection $connection) use ($pdo): void {
+            $connection->setPdo($pdo);
+        });
+        $connection->disconnect();
+
+        Tag::query()->whereKey(1)->delete();
+
+        $this->assertCount(1, $this->entries(Tag::class));
+
+        if ('sqlite' === $connection->getDriverName()) {
+            $connection->disconnect();
+            $this->expectUnsupported('RETURNING', static fn () => $connection->select('DELETE FROM tags WHERE id = 2 RETURNING id'));
+        }
+    }
+
+    /**
+     * Another transaction commits a change that this one, REPEATABLE READ, does not see without lock.
+     */
+    public function testTheRowsAreNotReadFromAnOldSnapshot(): void
+    {
+        $this->skipUnless('mysql');
+        $connection = Manager::connection();
+        if (str_contains($connection->getServerVersion(), 'MariaDB') || version_compare($connection->getServerVersion(), '10', '>=')) {
+            $this->markTestSkipped('MariaDB 11.6+ refuses the statement (innodb_snapshot_isolation).');
+        }
+
+        $config = $connection->getConfig();
+        $other = new \PDO(\sprintf('mysql:host=%s;port=%d;dbname=%s', $config['host'], $config['port'], $config['database']), $config['username'], $config['password']);
+
+        $connection->transaction(static function () use ($other): void {
+            Tag::query()->count();
+            $other->exec("UPDATE tags SET title = 'x' WHERE id = 1");
+            Tag::query()->whereKey([1, 2])->update(['title' => 'x']);
+        });
+
+        $entries = $this->entries(Tag::class);
+        $this->assertCount(1, $entries);
+        $this->assertSame('2', (string) $entries[0]->objectId);
+    }
+
+    #[TestWith(['audit'])]
+    #[TestWith(['warn'])]
+    public function testAStatementIsNotRunAgainWhenAListenerFails(string $mode): void
+    {
+        $this->useOptions(['direct_queries' => $mode]);
+        $connection = Manager::connection();
+        $pdo = $connection->getPdo();
+        $connection->setReconnector(static function (Connection $connection) use ($pdo): void {
+            $connection->setPdo($pdo);
+        });
+        $this->provider->getAuditor()->getEventDispatcher()->addListener(DirectQueryEvent::class, static fn (): never => throw new \RuntimeException('Broken pipe'));
+
+        try {
+            Post::query()->whereKey(1)->increment('author_id');
+            $this->fail('The failure was swallowed.');
+        } catch (\RuntimeException $exception) {
+            $this->assertSame('Broken pipe', $exception->getMessage());
+        }
+
+        $this->assertSame(2, (int) Post::query()->find(1)->author_id);
+        $this->assertCount(1, $this->events);
+    }
+
+    public function testAnOutcomeIsToldWithoutTheEventsOfTheConnection(): void
+    {
+        Manager::connection()->unsetEventDispatcher();
+
+        Tag::query()->whereKey(1)->delete();
+
+        $this->assertCount(1, $this->events);
+        $this->assertCount(1, $this->entries(Tag::class));
+    }
+
+    /**
+     * @param class-string<Model> $entity
+     */
+    #[TestWith([MiskeyedTag::class, 'nope'])]
+    #[TestWith([TitledTag::class, 'title'])]
+    public function testAKeyThatDoesNotIdentifyTheRows(string $entity, string $key): void
+    {
+        Manager::schema()->table('tags', static function ($table): void {
+            $table->integer('position')->default(0);
+        });
+        Manager::connection()->getPdo()->exec("UPDATE tags SET title = 'same' WHERE id <= 3");
+        $this->provider->getConfiguration()->setEntities([$entity => ['enabled' => true]]);
+
+        // two rows of the same key, then one whose key is also the one of rows left alone
+        foreach (['<=', '='] as $operator) {
+            try {
+                Manager::table('tags')->where('id', $operator, 2)->update(['position' => 1]);
+                $this->fail('The statement was not refused.');
+            } catch (QueryException $exception) {
+                $previous = $exception->getPrevious();
+                $this->assertInstanceOf(UnauditableQueryException::class, $previous);
+                $this->assertSame('the key of the model ("'.$key.'") does not identify its rows', $previous->reason);
+            }
+        }
+
+        $this->assertSame(0, Manager::table('tags')->where('position', 1)->count());
+
+        $this->useOptions(['direct_queries_unsupported' => 'log', 'entities' => [$entity => ['enabled' => true]]]);
+        foreach (['<=', '='] as $i => $operator) {
+            Manager::table('tags')->where('id', $operator, 2)->update(['position' => 2 + $i]);
+            $this->assertSame('the key of the model ("'.$key.'") does not identify its rows', $this->logger->records[$i][2]['reason']);
+        }
+
+        $this->assertSame([], $this->entries($entity));
+        $this->assertSame(1, Manager::table('tags')->where('position', 3)->count());
+    }
+
+    public function testAFailureOnAConnectionWithoutTheEventsOfTheModels(): void
+    {
+        $connection = Manager::connection();
+        $this->insertMeanwhile();
+        $dispatcher = $connection->getEventDispatcher();
+        $this->assertInstanceOf(DispatcherContract::class, $dispatcher);
+        // the statements are heard, the transactions are not
+        $other = new Dispatcher();
+        $other->listen(QueryExecuted::class, static fn (QueryExecuted $event) => $dispatcher->dispatch($event));
+        $connection->setEventDispatcher($other);
+
+        try {
+            $connection->transaction(static fn () => Tag::query()->where('id', '>', 4)->delete());
+            $this->fail('The statement was not refused.');
+        } catch (QueryException) {
+            // rolled back
+        }
+
+        $tag = new Tag(['title' => 'x']);
+        $tag->save();
+        $this->assertCount(1, $this->entries(Tag::class));
+    }
+
+    public function testAnOperatorWithFrom(): void
+    {
+        $operator = Manager::connection() instanceof MySqlConnection ? '<=>' : 'IS NOT DISTINCT FROM';
+
+        Manager::connection()->update("UPDATE tags SET title = ? WHERE title {$operator} ?", ['x', 'Tag 1']);
+
+        $this->assertCount(1, $this->entries(Tag::class));
+    }
+
+    #[TestWith(['throw'])]
+    #[TestWith(['log'])]
+    public function testAStatementOnTheReadServer(string $unsupported): void
+    {
+        $this->skipUnless('sqlite');
+        $this->useOptions(['direct_queries_unsupported' => $unsupported]);
+        $connection = Manager::connection();
+        $file = $this->copyDatabase($connection->getPdo());
+        $read = new \PDO('sqlite:'.$file);
+        $connection->setReadPdo($read);
+
+        try {
+            $connection->select("UPDATE tags SET title = 'x' WHERE id = 1");
+            $this->assertSame('log', $unsupported);
+            $this->assertStringContainsString('read server', $this->logger->records[0][2]['reason']);
+        } catch (QueryException $exception) {
+            $this->assertSame('throw', $unsupported);
+            $this->assertInstanceOf(UnauditableQueryException::class, $exception->getPrevious());
+        } finally {
+            unlink($file);
+        }
+
+        $connection->select('SELECT 1');
+        $this->assertNotInstanceOf(WatchedStatement::class, $read->prepare('SELECT 1'));
+        $this->assertNotInstanceOf(WatchedStatement::class, $connection->getPdo()->prepare('SELECT 1'));
+
+        $connection->transaction(static fn () => $connection->select("UPDATE tags SET title = 'x' WHERE id = 1 RETURNING id"));
+        $connection->setReadPdo(null);
+        $this->assertCount(1, $this->entries(Tag::class));
     }
 
     public function testAStatementThatACallbackMakesImpossibleToAudit(): void

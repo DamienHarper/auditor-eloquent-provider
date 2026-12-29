@@ -37,9 +37,12 @@ final readonly class ChangeRecorder
     public function record(DirectWrite $write, \Closure $execute, \Closure $rowCount, array $values, \Closure $refuse): array
     {
         $maxRows = $this->configuration()->getDirectQueriesMaxRows();
-        $before = $this->select($write, $values, $maxRows + 1);
-        if (\count($before) > $maxRows) {
-            $reason = \sprintf('it changes more than %d rows ("direct_queries_max_rows" option)', $maxRows);
+        $records = $this->select($write, $values, $maxRows + 1);
+        $before = $this->byKey($write, $records);
+        if (\count($records) > $maxRows || null === $before) {
+            $reason = null === $before
+                ? $this->unidentified($write)
+                : \sprintf('it changes more than %d rows ("direct_queries_max_rows" option)', $maxRows);
             $refuse($reason);
 
             return [$execute(), $reason, 0];
@@ -54,14 +57,17 @@ final readonly class ChangeRecorder
         }
 
         $rows = $rowCount();
-        if ($isDelete) {
-            // DELETE IGNORE, a trigger or a rule may have kept rows
-            $kept = $rows === \count($before) ? [] : $this->selectByKey($write, $before);
-            $removals = array_diff_key($removals, $kept);
-            $changes = [[], array_values($removals)];
-        } else {
-            $changes = $this->updates($write, $before, $this->selectByKey($write, $before));
+        // DELETE IGNORE, a trigger or a rule may have kept rows
+        $after = $isDelete && $rows === \count($before) ? [] : $this->byKey($write, $this->selectByKey($write, $before));
+        if (null === $after) {
+            // rows that did not match the condition have the same key
+            $reason = $this->unidentified($write);
+            $refuse($reason);
+
+            return [true, $reason, 0];
         }
+
+        $changes = $isDelete ? [[], array_values(array_diff_key($removals, $after))] : $this->updates($write, $before, $after);
 
         $reason = null;
         if (null !== $rows && $rows > \count($before)) {
@@ -152,12 +158,11 @@ final readonly class ChangeRecorder
     }
 
     /**
-     * Rows the statement is about to change, by key, locked until the end of the transaction where the platform
-     * supports it: about $limit at most.
+     * Rows the statement is about to change: $limit at most, unless it has its own LIMIT.
      *
      * @param array<int|string, mixed> $values
      *
-     * @return array<array-key, array<string, mixed>>
+     * @return list<array<string, mixed>>
      */
     private function select(DirectWrite $write, array $values, int $limit): array
     {
@@ -171,11 +176,6 @@ final readonly class ChangeRecorder
         $sql .= ' '.$statement->tail;
         if (null === $statement->tail || 1 !== preg_match('~\bLIMIT\b~i', $statement->tail)) {
             $sql .= ' LIMIT '.$limit;
-        }
-
-        // SQLite locks the whole database for writing
-        if ('sqlite' !== $write->connection->getDriverName()) {
-            $sql .= ' FOR UPDATE';
         }
 
         $bindings = [];
@@ -195,7 +195,7 @@ final readonly class ChangeRecorder
      *
      * @param array<array-key, array<string, mixed>> $rows
      *
-     * @return array<array-key, array<string, mixed>>
+     * @return list<array<string, mixed>>
      */
     private function selectByKey(DirectWrite $write, array $rows): array
     {
@@ -204,24 +204,31 @@ final readonly class ChangeRecorder
         $selected = [];
         // the keys of the array are not the values read: "1" is 1 there
         foreach (array_chunk(array_column($rows, $keyName), self::CHUNK_SIZE) as $chunk) {
-            $selected += $this->fetch(
+            $selected[] = $this->fetch(
                 $write,
                 'SELECT * FROM '.$write->statement->tableSql.' WHERE '.$key.' IN ('.implode(', ', array_fill(0, \count($chunk), '?')).')',
                 $chunk,
             );
         }
 
-        return $selected;
+        return array_merge(...$selected);
     }
 
     /**
+     * Reads rows and locks them until the end of the transaction, where the platform can (SQLite locks the whole
+     * database for writing). A read without lock could give an older state of the rows, the one of the snapshot of the
+     * transaction (MySQL and MariaDB, REPEATABLE READ).
+     *
      * @param array<int|string, mixed> $bindings
      *
-     * @return array<array-key, array<string, mixed>>
+     * @return list<array<string, mixed>>
      */
     private function fetch(DirectWrite $write, string $sql, array $bindings): array
     {
-        $keyName = $write->models[0]->getKeyName();
+        if ('sqlite' !== $write->connection->getDriverName()) {
+            $sql .= ' FOR UPDATE';
+        }
+
         $rows = [];
         foreach ($write->connection->selectFromWriteConnection($sql, $bindings) as $record) {
             $row = [];
@@ -230,15 +237,38 @@ final readonly class ChangeRecorder
                 $row[(string) $column] = \is_resource($value) ? stream_get_contents($value) : $value;
             }
 
-            $key = $row[$keyName] ?? null;
-            if (!\is_int($key) && !\is_string($key)) {
-                throw new UnauditableQueryException($write->table, $write->entities(), \sprintf('the key "%s" of its rows cannot be read', $keyName));
-            }
-
-            $rows[$key] = $row;
+            $rows[] = $row;
         }
 
         return $rows;
+    }
+
+    /**
+     * The rows by key, null when the key of the model does not identify them.
+     *
+     * @param list<array<string, mixed>> $rows
+     *
+     * @return null|array<array-key, array<string, mixed>>
+     */
+    private function byKey(DirectWrite $write, array $rows): ?array
+    {
+        $keyName = $write->models[0]->getKeyName();
+        $byKey = [];
+        foreach ($rows as $row) {
+            $key = $row[$keyName] ?? null;
+            if ((!\is_int($key) && !\is_string($key)) || isset($byKey[$key])) {
+                return null;
+            }
+
+            $byKey[$key] = $row;
+        }
+
+        return $byKey;
+    }
+
+    private function unidentified(DirectWrite $write): string
+    {
+        return \sprintf('the key of the model ("%s") does not identify its rows', $write->models[0]->getKeyName());
     }
 
     /**

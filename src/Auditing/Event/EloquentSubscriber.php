@@ -199,7 +199,10 @@ final class EloquentSubscriber implements ResetInterface
      */
     public function refuseCommit(Connection $connection, \Throwable $failure): void
     {
-        $this->getOrCreateTransaction($connection)->fail($failure);
+        if ($this->isListeningTo($connection->getEventDispatcher())) {
+            // on another connection, neither the commit nor the rollback of the transaction would be heard
+            $this->getOrCreateTransaction($connection)->fail($failure);
+        }
     }
 
     /**

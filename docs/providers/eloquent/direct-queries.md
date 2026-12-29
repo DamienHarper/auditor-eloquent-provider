@@ -122,7 +122,7 @@ With `'audit'`, a direct query on the table of an audited model runs in four ste
    `ORDER BY` and `LIMIT` on MySQL, MariaDB and SQLite), and locked until the end of the transaction (no `FOR UPDATE` on
    SQLite, which locks the whole database for writing);
 2. the statement runs;
-3. for an `UPDATE`, the rows are read again by key (500 per statement); for a `DELETE`, only when the number of rows it
+3. for an `UPDATE`, the rows are read again by key (500 per statement, `FOR UPDATE` too); for a `DELETE`, only when the number of rows it
    deleted is not the number of rows read (`DELETE IGNORE`, a trigger): those still there get no entry;
 4. each row changed gives an entry, written with those of the models when the database transaction is committed.
 
@@ -181,6 +181,10 @@ Refused by what the rows tell. Laravel wraps any exception thrown while a statem
 `Illuminate\Database\QueryException`, whose `getPrevious()` is the `UnauditableQueryException`:
 
 - a statement that changes more than `direct_queries_max_rows` rows, refused before it runs;
+- a statement on a table where the key of the model does not identify the rows: no such column, or several rows with
+  the same value (a composite key that the model does not tell);
+- a statement run by `DB::select()` (to read its `RETURNING` clause) outside of a transaction, on a connection with a
+  read server of its own: Laravel runs it there. Run it in a transaction;
 - a statement that changed more rows than were read: another transaction made rows match its condition in between. It is
   rolled back outside of a transaction; inside one, that transaction can no longer be committed. Run it again. With
   `'log'`, the rows that were read are audited, and the `warning` says that the others are not.
