@@ -544,6 +544,26 @@ final class ReverterTest extends TestCase
         $this->assertSame([2, 1], [(int) $line->fresh()->price, (int) $line->fresh()->quantity]);
     }
 
+    public function testAColumnOfADeletedModelThatIsNotAuditedAnyMore(): void
+    {
+        $line = Line::create(['price' => 1, 'quantity' => 1]);
+        $transaction = $this->transaction(static fn () => $line->delete());
+        $this->provider->getConfiguration()->setEntities([Line::class => ['enabled' => true, 'ignored_columns' => ['price']]]);
+
+        $this->assertSame([['unreadable_value', 'price']], $this->obstacles($this->reverter()->plan($transaction)));
+    }
+
+    public function testARestorationIsUndoneWhenItsDateIsNotAuditedAnyMore(): void
+    {
+        $label = Label::create(['name' => 'late']);
+        $this->transaction(static fn () => $label->delete());
+        $transaction = $this->transaction(static fn () => $label->restore());
+        $this->provider->getConfiguration()->setEntities([Label::class => ['enabled' => true, 'ignored_columns' => ['deleted_at']]]);
+
+        $this->reverter()->revert($transaction);
+        $this->assertTrue($label->fresh()->trashed());
+    }
+
     public function testADocumentReplacedByNull(): void
     {
         $line = Line::create(['extra' => ['a' => 1, 'b' => ['c' => null]]]);
