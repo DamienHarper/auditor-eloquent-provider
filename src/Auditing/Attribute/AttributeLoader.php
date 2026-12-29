@@ -67,7 +67,7 @@ final class AttributeLoader
     /**
      * Merges the configuration read from the attributes with the explicit one: an explicit option wins, except that
      * the ignored columns and the roots of both are kept, that the masks and the diff label resolvers are merged
-     * field by field, and that an "integrity" option left null keeps the attribute one.
+     * field by field, and that an "integrity" or "direct_queries" option left null keeps the attribute one.
      *
      * @param array<string, mixed> $attributes
      * @param array<mixed>         $explicit
@@ -78,9 +78,11 @@ final class AttributeLoader
     {
         $merged = array_replace($attributes, $explicit);
 
-        // an "integrity" option left null keeps the one of #[Auditable]
-        if (null === ($explicit['integrity'] ?? null) && \array_key_exists('integrity', $attributes)) {
-            $merged['integrity'] = $attributes['integrity'];
+        // left null, these options keep the value of #[Auditable]
+        foreach (['integrity', 'direct_queries'] as $option) {
+            if (null === ($explicit[$option] ?? null) && \array_key_exists($option, $attributes)) {
+                $merged[$option] = $attributes[$option];
+            }
         }
 
         foreach (['ignored_columns', 'roots'] as $option) {
@@ -99,8 +101,8 @@ final class AttributeLoader
     }
 
     /**
-     * The configuration read from the attributes of a class: its "enabled", "max_age", "max_entries" and "integrity" options only
-     * when it declares #[Auditable].
+     * The configuration read from the attributes of a class: its "enabled", "max_age", "max_entries", "integrity" and
+     * "direct_queries" options only when it declares #[Auditable].
      *
      * @return null|array<string, mixed>
      */
@@ -138,6 +140,7 @@ final class AttributeLoader
             $config['max_age'] = $auditable->maxAge;
             $config['max_entries'] = $auditable->maxEntries;
             $config['integrity'] = $auditable->integrity;
+            $config['direct_queries'] = $auditable->directQueries;
         }
 
         $config += [

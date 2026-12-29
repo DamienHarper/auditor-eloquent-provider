@@ -6,13 +6,16 @@ namespace DH\Auditor\Provider\Eloquent\Auditing\DirectQuery;
 
 /**
  * Prepared statement of a direct query: PDO builds one (PDO::ATTR_STATEMENT_CLASS) when the connection prepares the
- * statement the DirectQueryAuditor waits for. It tells when that statement runs, and how many rows it changed, which
- * no event of Laravel does.
+ * statement the DirectQueryAuditor waits for. It hands its execution over to the auditor, with the values bound to it:
+ * no event of Laravel comes between the preparation and the execution, nor tells how many rows a statement changed.
  *
  * @internal
  */
 final class WatchedStatement extends \PDOStatement
 {
+    /** @var array<int|string, mixed> values bound to the statement, by position (from 1) or name */
+    private array $values = [];
+
     private function __construct(private readonly DirectQueryAuditor $auditor, private readonly DirectWrite $write)
     {
         // the statements prepared next are none of its business
@@ -20,15 +23,22 @@ final class WatchedStatement extends \PDOStatement
     }
 
     #[\Override]
+    public function bindValue(int|string $param, mixed $value, int $type = \PDO::PARAM_STR): bool
+    {
+        $this->values[$param] = $value;
+
+        return parent::bindValue($param, $value, $type);
+    }
+
+    #[\Override]
     public function execute(?array $params = null): bool
     {
-        // a statement prepared on the PDO in place of the one waited for (whose preparation failed) is left alone; the one
-        // waited for may have got a comment since (SQL commenters)
-        if (!str_contains($this->queryString, $this->write->sql)) {
+        $write = $this->auditor->writeOf($this->write, $this->queryString);
+        if (!$write instanceof DirectWrite) {
             return parent::execute($params);
         }
 
-        return $this->auditor->run($this->write, fn (): bool => parent::execute($params), fn (): ?int => $this->changedRows());
+        return $this->auditor->run($write, fn (): bool => parent::execute($params), $this->changedRows(...), $this->values);
     }
 
     /**

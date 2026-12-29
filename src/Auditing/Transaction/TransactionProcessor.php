@@ -265,7 +265,7 @@ final class TransactionProcessor implements TransactionProcessorInterface
 
             $this->audit([
                 'action' => TransactionType::Update,
-                'diff' => $diff,
+                'diff' => $this->markDirect($transaction, $model, $diff),
                 'entity' => $model::class,
                 'id' => $model->getKey(),
                 'transaction_id' => $transaction->getTransactionId(),
@@ -285,15 +285,27 @@ final class TransactionProcessor implements TransactionProcessorInterface
 
             $this->audit([
                 'action' => TransactionType::Remove,
-                'diff' => null === $snapshot
+                'diff' => $this->markDirect($transaction, $model, null === $snapshot
                     ? ['source' => $this->summarize($model, [], $id), 'changes' => []]
-                    : $this->removalSnapshot($model, $snapshot, $id),
+                    : $this->removalSnapshot($model, $snapshot, $id)),
                 'entity' => $model::class,
                 'id' => $id,
                 'transaction_id' => $transaction->getTransactionId(),
                 'entity_object' => $model,
             ] + $this->removeExtraData($transaction, $model));
         }
+    }
+
+    /**
+     * Marks the diffs of an entry written for a direct statement, as those of the snapshots are.
+     *
+     * @param array<string, mixed> $diff
+     *
+     * @return array<string, mixed>
+     */
+    private function markDirect(Transaction $transaction, Model $model, array $diff): array
+    {
+        return $transaction->isDirect($model) ? $diff + ['direct' => true] : $diff;
     }
 
     /**

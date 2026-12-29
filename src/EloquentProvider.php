@@ -218,6 +218,21 @@ final class EloquentProvider extends AbstractProvider implements LoggerAwareInte
     }
 
     /**
+     * The subscriber that buffers the changes made on a connection: the one that hears its transactions, otherwise the
+     * last one registered.
+     *
+     * @internal
+     */
+    public function getSubscriberOf(Connection $connection): EloquentSubscriber
+    {
+        $subscriber = array_find($this->subscribers, static fn (EloquentSubscriber $subscriber): bool => $subscriber->isListeningTo($connection->getEventDispatcher()))
+            ?? array_last($this->subscribers);
+        \assert($subscriber instanceof EloquentSubscriber);   // created with the direct query auditor
+
+        return $subscriber;
+    }
+
+    /**
      * Returns the storage service responsible for the given entity.
      */
     public function getStorageServiceForEntity(string $entity): StorageService

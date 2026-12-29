@@ -38,6 +38,13 @@ use Symfony\Contracts\Service\ResetInterface;
  */
 final class EloquentSubscriber implements ResetInterface
 {
+    /**
+     * Extra data of the removal of a soft deleted model.
+     *
+     * @internal
+     */
+    public const string SOFT_DELETE = '{"soft_delete":true}';
+
     /** @var array<string, Transaction> Active transactions keyed by connection name */
     private array $transactions = [];
 
@@ -74,7 +81,7 @@ final class EloquentSubscriber implements ResetInterface
      * State of the buffered changes when each nested transaction began, by connection and transaction level (null
      * when nothing was buffered yet).
      *
-     * @var array<string, array<int, null|array{counts: array{int, int, int, int, int}, roots: \WeakMap<object, list<RootReference>>, removal_snapshots: \WeakMap<object, array<string, mixed>>}>>
+     * @var array<string, array<int, null|array{counts: array{int, int, int, int, int}, roots: \WeakMap<object, list<RootReference>>, removal_snapshots: \WeakMap<object, array<string, mixed>>, failure: ?\Throwable}>>
      */
     private array $savepoints = [];
 
@@ -143,6 +150,89 @@ final class EloquentSubscriber implements ResetInterface
     public function isListeningTo(?Dispatcher $dispatcher): bool
     {
         return $dispatcher instanceof Dispatcher && $dispatcher === $this->dispatcher;
+    }
+
+    // -------------------------------------------------------------------------
+    // DIRECT QUERIES (see DirectQueryAuditor)
+    // -------------------------------------------------------------------------
+
+    /**
+     * Whether a change made now on the connection is committed right away: outside of any transaction, or in the
+     * transaction of a test.
+     *
+     * @internal
+     */
+    public function isAutoCommit(Connection $connection): bool
+    {
+        $level = $connection->transactionLevel();
+
+        return 0 === $level || (1 === $level && $this->isInTestTransaction($connection));
+    }
+
+    /**
+     * Adds the changes of a direct statement to those of the current transaction.
+     *
+     * @internal
+     *
+     * @param list<array{Model, array{dirty: array<string, mixed>, originals: array<string, mixed>}}> $updates
+     * @param list<array{Model, null|array<string, mixed>, null|string, null|list<RootReference>}>    $removals model, snapshot, extra data, roots
+     */
+    public function addDirectChanges(Connection $connection, array $updates, array $removals): void
+    {
+        $transaction = $this->getOrCreateTransaction($connection);
+        foreach ($updates as [$model, $changeset]) {
+            $transaction->update($model, $changeset);
+            $transaction->markDirect($model);
+            $this->collectRoots($transaction, $model, $changeset['originals']);
+        }
+
+        foreach ($removals as [$model, $snapshot, $extraData, $roots]) {
+            $transaction->removeWithExtraData($model, $model->getKey(), $extraData);
+            $transaction->markDirect($model);
+            if (null !== $snapshot) {
+                $transaction->setRemovalSnapshot($model, $snapshot);
+            }
+
+            if (null !== $roots) {
+                $transaction->addRoots($model, $roots);
+            }
+        }
+    }
+
+    /**
+     * The changes of a direct statement that ran in the current transaction could not be recorded: that transaction can
+     * no longer be committed, only rolled back (to a savepoint older than the statement at least).
+     *
+     * @internal
+     */
+    public function refuseCommit(Connection $connection, \Throwable $failure): void
+    {
+        if ($this->isListeningTo($connection->getEventDispatcher())) {
+            // on another connection, neither the commit nor the rollback of the transaction would be heard
+            $this->getOrCreateTransaction($connection)->fail($failure);
+        }
+    }
+
+    /**
+     * Writes the changes recorded in auto-commit mode.
+     *
+     * @internal
+     */
+    public function flush(Connection $connection): void
+    {
+        $this->maybeFlush($connection);
+    }
+
+    /**
+     * The current audit roots of a model, null when it has none.
+     *
+     * @internal
+     *
+     * @return null|list<RootReference>
+     */
+    public function resolveRoots(Model $model): ?array
+    {
+        return $this->hasRoots($model) ? $this->rootResolver()->resolve($model) : null;
     }
 
     // -------------------------------------------------------------------------
@@ -308,7 +398,7 @@ final class EloquentSubscriber implements ResetInterface
         $snapshot = $this->pendingSnapshots[$model] ?? null;
         unset($this->pendingDeletes[$model], $this->pendingSoftDeletes[$model], $this->pendingRoots[$model], $this->pendingSnapshots[$model]);
 
-        $extraData = $isSoftDelete ? json_encode(['soft_delete' => true], JSON_THROW_ON_ERROR) : null;
+        $extraData = $isSoftDelete ? self::SOFT_DELETE : null;
 
         $transaction = $this->getOrCreateTransaction($model->getConnection());
         $transaction->removeWithExtraData($model, $id, $extraData);
@@ -587,6 +677,11 @@ final class EloquentSubscriber implements ResetInterface
      */
     private function process(Transaction $transaction, Connection $connection): void
     {
+        $failure = $transaction->getFailure();
+        if ($failure instanceof \Throwable) {
+            throw new \RuntimeException('The transaction cannot be committed: a direct statement ran in it, whose changes could not be audited. '.$failure->getMessage(), 0, $failure);
+        }
+
         $chainHeads = $this->provider->createChainHeads($connection);
         if (!$chainHeads instanceof ChainHeads) {
             $this->write($transaction);
@@ -707,8 +802,7 @@ final class EloquentSubscriber implements ResetInterface
     private function maybeFlush(Connection $connection): void
     {
         // If not inside an explicit transaction of the application, flush immediately (auto-commit mode)
-        $level = $connection->transactionLevel();
-        if (0 === $level || (1 === $level && $this->isInTestTransaction($connection))) {
+        if ($this->isAutoCommit($connection)) {
             $connectionName = $connection->getName();
             if (isset($this->transactions[$connectionName])) {
                 $transaction = $this->transactions[$connectionName];

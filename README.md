@@ -21,8 +21,8 @@ which are not tested.
   it requires this package and wires everything (configuration, Artisan commands, viewer). Laravel 13 is required:
   this package needs Symfony 8.1 components, which Laravel 11 and 12 cannot install. Illuminate Database 11 and 12
   remain supported for standalone use.
-- **Bulk queries are not audited:** `Model::query()->update([...])` and `Model::query()->delete()` bypass the
-  Eloquent model events. Many-to-many changes are audited through a custom `Pivot` model.
+- **Bulk queries are not audited by default:** `Model::query()->update([...])` and `Model::query()->delete()` bypass the
+  Eloquent model events. The `direct_queries` option reports or audits them. Many-to-many changes are audited through a custom `Pivot` model.
 
 
 ## Using an AI coding agent?

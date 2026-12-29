@@ -18,6 +18,12 @@ final class Transaction extends BaseTransaction
     /** @var \WeakMap<object, list<RootReference>> audit roots keyed by model, collected when the change is made */
     private \WeakMap $roots;
 
+    /** @var \WeakMap<object, true> models that describe the rows changed by a direct statement */
+    private \WeakMap $direct;
+
+    /** Why the changes of the transaction cannot be committed, null when they can. */
+    private ?\Throwable $failure = null;
+
     /**
      * Blame context in force when the first change of the transaction was recorded.
      */
@@ -28,6 +34,7 @@ final class Transaction extends BaseTransaction
         $this->removeExtras = new \WeakMap();
         $this->removalSnapshots = new \WeakMap();
         $this->roots = new \WeakMap();
+        $this->direct = new \WeakMap();
     }
 
     /**
@@ -105,6 +112,32 @@ final class Transaction extends BaseTransaction
         return $this->roots[$model] ?? [];
     }
 
+    /**
+     * Marks a model made to describe a row changed by a direct statement (`direct_queries: 'audit'`).
+     */
+    public function markDirect(object $model): void
+    {
+        $this->direct[$model] = true;
+    }
+
+    public function isDirect(object $model): bool
+    {
+        return isset($this->direct[$model]);
+    }
+
+    /**
+     * Some changes of the transaction could not be recorded: it is not to be committed. The first reason is kept.
+     */
+    public function fail(\Throwable $failure): void
+    {
+        $this->failure ??= $failure;
+    }
+
+    public function getFailure(): ?\Throwable
+    {
+        return $this->failure;
+    }
+
     public function setBlameContext(?BlameContext $blameContext): void
     {
         $this->blameContext = $blameContext;
@@ -118,7 +151,7 @@ final class Transaction extends BaseTransaction
     /**
      * State of the transaction when a savepoint is created (a nested database transaction begins), for rollbackTo().
      *
-     * @return array{counts: array{int, int, int, int, int}, roots: \WeakMap<object, list<RootReference>>, removal_snapshots: \WeakMap<object, array<string, mixed>>}
+     * @return array{counts: array{int, int, int, int, int}, roots: \WeakMap<object, list<RootReference>>, removal_snapshots: \WeakMap<object, array<string, mixed>>, failure: ?\Throwable}
      */
     public function savepoint(): array
     {
@@ -126,13 +159,14 @@ final class Transaction extends BaseTransaction
             'counts' => [\count($this->getInserted()), \count($this->getUpdated()), \count($this->getRemoved()), \count($this->getAssociated()), \count($this->getDissociated())],
             'roots' => clone $this->roots,
             'removal_snapshots' => clone $this->removalSnapshots,
+            'failure' => $this->failure,
         ];
     }
 
     /**
      * Forgets the changes recorded since a savepoint: the nested database transaction they belong to was rolled back.
      *
-     * @param array{counts: array{int, int, int, int, int}, roots: \WeakMap<object, list<RootReference>>, removal_snapshots: \WeakMap<object, array<string, mixed>>} $savepoint
+     * @param array{counts: array{int, int, int, int, int}, roots: \WeakMap<object, list<RootReference>>, removal_snapshots: \WeakMap<object, array<string, mixed>>, failure: ?\Throwable} $savepoint
      */
     public function rollbackTo(array $savepoint): void
     {
@@ -168,6 +202,7 @@ final class Transaction extends BaseTransaction
 
         $this->roots = clone $savepoint['roots'];
         $this->removalSnapshots = clone $savepoint['removal_snapshots'];
+        $this->failure = $savepoint['failure'];
     }
 
     #[\Override]
@@ -177,6 +212,8 @@ final class Transaction extends BaseTransaction
         $this->removeExtras = new \WeakMap();
         $this->removalSnapshots = new \WeakMap();
         $this->roots = new \WeakMap();
+        $this->direct = new \WeakMap();
+        $this->failure = null;
         $this->blameContext = null;
     }
 }

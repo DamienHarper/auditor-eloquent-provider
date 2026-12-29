@@ -191,7 +191,8 @@ final readonly class SqlStatement
             }
 
             $word = self::word($tokens[$i]);
-            if ('FROM' === $word) {
+            // IS [NOT] DISTINCT FROM is an operator
+            if ('FROM' === $word && 'DISTINCT' !== self::word($tokens[$i - 1])) {
                 return self::unsupported($tokens, self::UPDATE, 'it reads other tables (UPDATE … FROM)', $table, true);
             }
 

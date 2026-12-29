@@ -400,6 +400,26 @@ final class StatementCountTest extends TestCase
     }
 
     /**
+     * A direct UPDATE costs two reads of its rows, a direct DELETE one; the statements of the models cost none.
+     */
+    public function testDirectQueries(): void
+    {
+        $this->createPosts(self::CHANGES);
+        $this->useBatchSize(Configuration::BATCH_SIZE_AUTO, options: ['direct_queries' => Configuration::DIRECT_QUERIES_AUDIT]);
+
+        Post::query()->update(['title' => 'x']);
+        $this->assertStatements(['SELECT posts' => self::statements(2, 2), 'INSERT posts_audit' => self::statements(1, 1)]);
+
+        $this->log->clear();
+        Post::query()->forceDelete();
+        $this->assertStatements(['SELECT posts' => self::statements(1, 1), 'INSERT posts_audit' => self::statements(1, 1)]);
+
+        $this->log->clear();
+        $this->createPosts(1);
+        $this->assertStatements(['INSERT posts_audit' => self::statements(1, 1)]);
+    }
+
+    /**
      * @return array{prepared: int, executed: int}
      */
     private static function statements(int $prepared, int $executed): array
@@ -429,14 +449,15 @@ final class StatementCountTest extends TestCase
      * A provider with this batch size, then the statements counted from now on.
      *
      * @param array<class-string<Model>, array<string, mixed>> $entities
+     * @param array<string, mixed>                             $options
      */
-    private function useBatchSize(int|string $batchSize, array $entities = [], bool $integrity = false): void
+    private function useBatchSize(int|string $batchSize, array $entities = [], bool $integrity = false, array $options = []): void
     {
         $dispatcher = new Dispatcher();
         Model::setEventDispatcher($dispatcher);
         Manager::connection()->setEventDispatcher($dispatcher);
         $this->provider->reset(); // its cached statements would keep the connection open after tearDown()
-        $this->provider = $this->createEloquentProvider($this->createProviderConfiguration(['batch_size' => $batchSize, 'integrity' => $integrity]));
+        $this->provider = $this->createEloquentProvider($this->createProviderConfiguration($options + ['batch_size' => $batchSize, 'integrity' => $integrity]));
         $this->configureEntities();
         if ($integrity) {
             // the hash columns and the integrity tables
