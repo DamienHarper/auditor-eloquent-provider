@@ -68,6 +68,11 @@
       },
       {
         "type": "doc",
+        "id": "providers/eloquent/direct-queries",
+        "label": "Direct queries"
+      },
+      {
+        "type": "doc",
         "id": "providers/eloquent/revert",
         "label": "Reverting an action"
       }

@@ -10,6 +10,7 @@ use DH\Auditor\Exception\ProviderException;
 use DH\Auditor\Provider\AbstractProvider;
 use DH\Auditor\Provider\ConfigurationInterface;
 use DH\Auditor\Provider\Eloquent\Auditing\Attribute\AttributeLoader;
+use DH\Auditor\Provider\Eloquent\Auditing\DirectQuery\DirectQueryAuditor;
 use DH\Auditor\Provider\Eloquent\Auditing\Event\EloquentSubscriber;
 use DH\Auditor\Provider\Eloquent\Auditing\Integrity\ChainHeads;
 use DH\Auditor\Provider\Eloquent\Auditing\Integrity\KnownHeads;
@@ -26,12 +27,15 @@ use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Database\Connection;
 use Illuminate\Database\Eloquent\Model;
 use Psr\Container\ContainerInterface;
+use Psr\Log\LoggerAwareInterface;
+use Psr\Log\LoggerInterface;
+use Psr\Log\NullLogger;
 use Symfony\Contracts\Service\ResetInterface;
 
 /**
  * @see EloquentProviderTest
  */
-final class EloquentProvider extends AbstractProvider implements ResetInterface
+final class EloquentProvider extends AbstractProvider implements LoggerAwareInterface, ResetInterface
 {
     /**
      * Columns of the audit tables (schema v2) written by persist(), in the order of the values.
@@ -95,11 +99,16 @@ final class EloquentProvider extends AbstractProvider implements ResetInterface
 
     private readonly KnownHeads $knownHeads;
 
+    private LoggerInterface $logger;
+
+    private ?DirectQueryAuditor $directQueryAuditor = null;
+
     public function __construct(ConfigurationInterface $configuration)
     {
         $this->configuration = $configuration;
         $this->transactionManager = new TransactionManager($this);
         $this->knownHeads = new KnownHeads();
+        $this->logger = new NullLogger();
 
         \assert($this->configuration instanceof Configuration);
         $this->configuration->setProvider($this);
@@ -108,6 +117,19 @@ final class EloquentProvider extends AbstractProvider implements ResetInterface
     public function getTransactionManager(): TransactionManager
     {
         return $this->transactionManager;
+    }
+
+    /**
+     * Sets the logger of the warnings of the provider (`direct_queries` option); they are dropped without it.
+     */
+    public function setLogger(LoggerInterface $logger): void
+    {
+        $this->logger = $logger;
+    }
+
+    public function getLogger(): LoggerInterface
+    {
+        return $this->logger;
     }
 
     /**
@@ -142,6 +164,8 @@ final class EloquentProvider extends AbstractProvider implements ResetInterface
         foreach ($this->subscribers as $subscriber) {
             $subscriber->reset();
         }
+
+        $this->directQueryAuditor?->reset();
     }
 
     /**
@@ -173,6 +197,8 @@ final class EloquentProvider extends AbstractProvider implements ResetInterface
 
         // one subscriber hears the models of every connection: a second one would audit each change twice
         if ($this->isListeningTo($dispatcher)) {
+            $this->directQueryAuditor?->watch($service->getConnection());
+
             return $this;
         }
 
@@ -180,6 +206,13 @@ final class EloquentProvider extends AbstractProvider implements ResetInterface
         $subscriber->register($dispatcher);
 
         $this->subscribers[] = $subscriber;
+
+        \assert($this->configuration instanceof Configuration);   // helps PHPStan
+        if ($this->configuration->watchesDirectQueries()) {
+            // UPDATE and DELETE statements run without the model events the subscriber hears
+            $this->directQueryAuditor ??= new DirectQueryAuditor($this);
+            $this->directQueryAuditor->register($dispatcher, [$service->getConnection()]);
+        }
 
         return $this;
     }
