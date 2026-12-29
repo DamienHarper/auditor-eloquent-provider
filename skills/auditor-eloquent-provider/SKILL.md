@@ -82,7 +82,7 @@ $auditor->registerProvider($provider);
 |---|---|---|
 | `table_prefix` / `table_suffix` | `''` / `'_audit'` | Audit table name: `{prefix}{table}{suffix}` |
 | `ignored_columns` | `[]` | Attributes never audited, for every model |
-| `entities` | `[]` | Per model: `enabled`, `ignored_columns`, `audited_columns` (allowlist), `roles` (`['view' => [...]]`), `masks`, `roots`, `diff_label_resolvers`, `max_age`, `max_entries`, `integrity` (`?bool`, wins over `#[Auditable(integrity:)]` and the provider option; models sharing an audit table must agree) |
+| `entities` | `[]` | Per model: `enabled`, `ignored_columns`, `audited_columns` (allowlist), `roles` (`['view' => [...]]`), `masks`, `roots`, `diff_label_resolvers`, `max_age`, `max_entries`, `direct_queries`, `integrity` (`?bool`, wins over `#[Auditable(integrity:)]` and the provider option; models sharing an audit table must agree) |
 | `storage_mapper` | `null` | `fn (string $model, array $storageServices): StorageService`; **required** with several storage services |
 | `mask_secret` | `null` | Key of the `MaskStrategy::KeyedHash` hashes |
 | `full_snapshot_on_remove` | `false` | A `remove` entry records every audited attribute as `old` |
@@ -92,6 +92,7 @@ $auditor->registerProvider($provider);
 | `root_resolver` | `null` | `fn (Model $model): array<string, ?Model>`, extra audit roots |
 | `read_scope` | `null` | `fn (Query $query, string $model): void`, restricts every query of the reader |
 | `batch_size` | `'auto'` | Multi-row `INSERT`s of a transaction's entries: `'auto'` = by 500 unless a listener after the auditor's subscriber can read the `id` or another storage provider stores the entries; `0` = one `INSERT` each, `id` in the payload |
+| `direct_queries` | `'ignore'` | `'warn'` logs (`$provider->setLogger()`) each `UPDATE` / `DELETE` run without model event (query builder, relations, raw SQL, `saveQuietly()`) that changed rows of an audited model; also a model option, which wins |
 | `compression` | `false` | MariaDB only: `diffs` / `extra_data` as `JSON COMPRESSED` |
 | `integrity` | `false` | Chain the entries of every audited model (hash chain, see Integrity) |
 | `integrity_signing_key` | `null` | Base64 Ed25519 secret key signing the checkpoints (`KeyPair::generate()`, ext-sodium) |
@@ -259,6 +260,7 @@ A change that fires no model event is never audited:
 - Query builder statements (`Model::query()->update([...])`, `$post->comments()->delete()`, `insert()`, `upsert()`),
   `DB::statement()` and raw SQL; `MassPrunable`; the parents touched through `$touches`; database cascades and triggers.
 - `saveQuietly()`, `deleteQuietly()`…, `Model::withoutEvents()`, `WithoutModelEvents`.
+  `direct_queries: 'warn'` finds the `UPDATE` and `DELETE` of these two lines (`docs/providers/eloquent/direct-queries.md`).
 - `attach()` / `detach()` / `sync()` without a custom pivot model (`->using()`), and the extra columns of a pivot
   (`updateExistingPivot()`) in any case.
 - Changes seen first by an observer that returns `false` from `created`, `updated` or `deleted`.
