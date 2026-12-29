@@ -62,7 +62,8 @@ $report->lastEntry;             // date of the last entry
 ### What it cannot see
 
 - **The code that makes the changes**: query builder statements, `saveQuietly()`, `withoutEvents()`, an observer that
-  returns `false`… See the [limitations](providers/eloquent/index.md#-limitations) of the provider.
+  returns `false`… See the [limitations](providers/eloquent/index.md#-limitations) of the provider, and the
+  [`direct_queries`](providers/eloquent/direct-queries.md) option, which reports such statements when they run.
 - **The relations without a return type**: a many-to-many relation is only found when its method declares `BelongsToMany`,
   `MorphToMany` or a subclass, and needs no argument. The method is called, on a new model, to read its pivot class.
 - **The changes that one object ignores**: the `ignored_columns_resolver` depends on the values of a model.
@@ -77,7 +78,7 @@ $report->lastEntry;             // date of the last entry
 |---|---|
 | The model is not in the `entities` option | List it. `#[Auditable]` alone is not enough: the provider reads the attributes of the models it is given (auditor-laravel finds them) |
 | `#[Auditable]` is there, and ignored | Import it: `use DH\Auditor\Attribute\Auditable;` |
-| The change is made by a query, or without events | Load the models and save them (see the [limitations](providers/eloquent/index.md#-limitations)) |
+| The change is made by a query, or without events | Load the models and save them (see the [limitations](providers/eloquent/index.md#-limitations)); [`direct_queries: 'warn'`](providers/eloquent/direct-queries.md) finds these queries |
 | The changes of a many-to-many relation are missing | Name a pivot class with `->using()` |
 | Only the changes made in a transaction are missing | Give the connection the event dispatcher of the models |
 | Only one model is missing entries, and it has an observer | No method of the observer should return `false` |

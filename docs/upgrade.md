@@ -27,6 +27,9 @@ No schema change.
 - `Diagnostic\Doctor` tells why changes are not audited, model by model, and
   `EloquentProvider::getNotAuditedReason()` why a model or a field is not (see [Troubleshooting](troubleshooting.md)).
 - The [limitations](providers/eloquent/index.md#-limitations) of the provider are all listed.
+- `direct_queries: 'warn'` reports the `UPDATE` and `DELETE` statements that change audited models without model event
+  (query builder, relations, raw SQL, `saveQuietly()`…), for every model or model by model, see [Direct queries](providers/eloquent/direct-queries.md). The
+  default, `'ignore'`, changes nothing.
 
 ## ⬆️ Upgrading to 1.3
 

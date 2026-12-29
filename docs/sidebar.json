@@ -65,6 +65,11 @@
         "type": "doc",
         "id": "providers/eloquent/integrity",
         "label": "Integrity"
+      },
+      {
+        "type": "doc",
+        "id": "providers/eloquent/direct-queries",
+        "label": "Direct queries"
       }
     ]
   },

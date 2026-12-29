@@ -32,6 +32,14 @@ final class Configuration implements ConfigurationInterface
      */
     public const int AUTO_BATCH_SIZE = 500;
 
+    /** `direct_queries`: the UPDATE and DELETE statements run without model event are left alone. */
+    public const string DIRECT_QUERIES_IGNORE = 'ignore';
+
+    /** `direct_queries`: a warning is logged for each UPDATE or DELETE statement that changed an audited table without model event. */
+    public const string DIRECT_QUERIES_WARN = 'warn';
+
+    private const array DIRECT_QUERIES = [self::DIRECT_QUERIES_IGNORE, self::DIRECT_QUERIES_WARN];
+
     private ?EloquentProvider $provider = null;
 
     private readonly string $tablePrefix;
@@ -100,6 +108,9 @@ final class Configuration implements ConfigurationInterface
 
     private readonly bool $compression;
 
+    /** @var self::DIRECT_QUERIES_* */
+    private readonly string $directQueries;
+
     private readonly bool $integrity;
 
     private ?CheckpointSigner $checkpointSigner = null;
@@ -155,6 +166,7 @@ final class Configuration implements ConfigurationInterface
         $this->batchSizeAuto = self::BATCH_SIZE_AUTO === $config['batch_size'];
         $this->batchSize = \is_int($config['batch_size']) ? $config['batch_size'] : self::AUTO_BATCH_SIZE;
         $this->compression = $config['compression'];
+        $this->directQueries = $config['direct_queries'];
         $this->integrity = $config['integrity'];
         $this->timestampAuthorities = array_values($config['integrity_timestamp_authorities']);
         $this->timestampTrustedCertificates = array_values($config['integrity_timestamp_trusted_certificates']);
@@ -604,6 +616,41 @@ final class Configuration implements ConfigurationInterface
     }
 
     /**
+     * What is done with the UPDATE and DELETE statements run on the tables of the audited models without the model
+     * events the auditor hears (query builder, relations, raw SQL, models saved quietly): left alone ("ignore", the
+     * default) or reported by a warning when they change rows ("warn").
+     *
+     * With $entity, the "direct_queries" option of this model when set, the one of the provider otherwise.
+     *
+     * @return self::DIRECT_QUERIES_*
+     *
+     * @throws InvalidArgumentException when the option of the model is not one of the values above
+     */
+    public function getDirectQueries(?string $entity = null): string
+    {
+        // not getEntities(): the attributes and the audit table names are read when they are needed
+        $options = null === $entity ? null : $this->entities[$entity] ?? null;
+        $directQueries = \is_array($options) ? ($options['direct_queries'] ?? null) : null;
+        if (null !== $directQueries && !\in_array($directQueries, self::DIRECT_QUERIES, true)) {
+            throw new InvalidArgumentException(\sprintf('Model "%s": "direct_queries" must be one of "%s", or null.', $entity, implode('", "', self::DIRECT_QUERIES)));
+        }
+
+        return $directQueries ?? $this->directQueries;
+    }
+
+    /**
+     * Whether the direct queries of a model at least are not left alone, disabled models included.
+     *
+     * @throws InvalidArgumentException when the option of a model is not a known value
+     */
+    public function watchesDirectQueries(): bool
+    {
+        $modes = array_map(fn (int|string $entity): string => $this->getDirectQueries((string) $entity), array_keys($this->entities ?? []));
+
+        return [] !== array_diff([$this->directQueries, ...$modes], [self::DIRECT_QUERIES_IGNORE]);
+    }
+
+    /**
      * Whether the audit entries of a model are chained (see docs/providers/eloquent/integrity.md): its "integrity"
      * option (#[Auditable(integrity: …)] or the model configuration) when set, the "integrity" option of the provider
      * otherwise. Models sharing an audit table must agree: getChainedAuditTables() refuses otherwise.
@@ -837,6 +884,7 @@ final class Configuration implements ConfigurationInterface
                 'root_resolver' => null,
                 'batch_size' => self::BATCH_SIZE_AUTO,
                 'compression' => false,
+                'direct_queries' => self::DIRECT_QUERIES_IGNORE,
                 'integrity' => false,
                 'integrity_signing_key' => null,
                 'integrity_verify_keys' => [],
@@ -860,6 +908,8 @@ final class Configuration implements ConfigurationInterface
             ->setAllowedTypes('batch_size', ['int', 'string'])
             ->setAllowedValues('batch_size', static fn (int|string $value): bool => \is_int($value) ? $value >= 0 : self::BATCH_SIZE_AUTO === $value)
             ->setAllowedTypes('compression', 'bool')
+            ->setAllowedTypes('direct_queries', 'string')
+            ->setAllowedValues('direct_queries', self::DIRECT_QUERIES)
             ->setAllowedTypes('integrity', 'bool')
             ->setAllowedTypes('integrity_signing_key', ['null', 'string'])
             ->setAllowedTypes('integrity_verify_keys', 'string[]')
@@ -882,6 +932,7 @@ final class Configuration implements ConfigurationInterface
             ->setInfo('root_resolver', 'Callable returning extra audit roots of a model (see [`#[AuditRoot]`](attributes.md#-auditroot))')
             ->setInfo('batch_size', "Rows buffered in a transaction before they are written with multi-row `INSERT` statements (0 or more), 0 for one `INSERT` per entry, `'auto'` for 500 unless something can read the `id` of an entry (see [Batch INSERT](#-batch-insert))")
             ->setInfo('compression', 'Stores the `diffs` and `extra_data` columns compressed, MariaDB only (see [Compression](#-compression))')
+            ->setInfo('direct_queries', "What is done with the `UPDATE` and `DELETE` statements that change the tables of the audited models without model event: `'ignore'` or `'warn'` (a warning is logged) (see [Direct Queries](direct-queries.md))")
             ->setInfo('integrity', 'Chains the audit entries of every model, unless its own `integrity` option says otherwise, so that a modified, deleted or inserted entry is detected (see [Integrity](integrity.md))')
             ->setInfo('integrity_signing_key', 'Base64 encoded Ed25519 secret key signing the integrity checkpoints (see [Integrity](integrity.md#-signed-checkpoints))')
             ->setInfo('integrity_verify_keys', 'Base64 encoded Ed25519 public keys accepted when verifying the checkpoints, besides the one of the signing key (see [Integrity](integrity.md#-signed-checkpoints))')
