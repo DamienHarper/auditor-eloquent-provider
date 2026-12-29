@@ -227,6 +227,14 @@ Services for commands or scheduled jobs (auditor-laravel wraps them in `audit:cl
 - `Auditing\Root\RootIndexRebuilder`: `rebuild(?array $models, bool $dryRun)` indexes existing entries under their
   roots by replaying the diffs.
 
+## Reverting an action
+
+`(new Reverter($provider))->plan($transactionId)` / `->revert($transactionId, ConflictStrategy::Refuse)`
+(`Persistence\Revert`) puts back everything a transaction wrote, through Eloquent (observers run) on models of its own:
+refresh the ones already loaded. The unit is the database transaction: outside of `DB::transaction()` each `save()` is
+one. Deleted models come back with their key (turn `full_snapshot_on_remove` on); the order and the references follow the
+foreign keys of the database; pivots need a relation with a custom pivot class. It ignores the roles and the read scope.
+
 ## Integrity (hash chain)
 
 - `integrity` chains the entries in the transaction of the changes: the heads are locked (`SELECT … FOR UPDATE`, sorted)

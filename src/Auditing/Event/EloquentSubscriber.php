@@ -108,6 +108,14 @@ final class EloquentSubscriber implements ResetInterface
     }
 
     /**
+     * The changes buffered for a connection, null when there is none.
+     */
+    public function getTransaction(string $connectionName): ?Transaction
+    {
+        return $this->transactions[$connectionName] ?? null;
+    }
+
+    /**
      * Register all event listeners on the Eloquent/DB event dispatcher.
      */
     public function register(Dispatcher $dispatcher): void
