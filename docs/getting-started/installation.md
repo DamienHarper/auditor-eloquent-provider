@@ -57,7 +57,7 @@ composer require damienharper/auditor-eloquent-provider
 ```
 
 > [!IMPORTANT]
-> A Laravel application needs **Laravel 13**: `damienharper/auditor` 5 requires Symfony 8.1 components
+> A Laravel application needs **Laravel 13**: this package requires Symfony 8.1 components
 > (`symfony/uid`, `symfony/event-dispatcher`), while Laravel 11 and 12 pin Symfony 7.
 > Illuminate Database 11 and 12 remain supported for standalone use.
 
