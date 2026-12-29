@@ -121,12 +121,36 @@ flowchart TB
 
 ## ⚠️ Limitations
 
-> [!CAUTION]
-> Important limitations to be aware of:
+The provider hears the **events of the models**. A change that fires none is never audited, and nothing tells it:
 
-1. **Bulk operations are not tracked** - `Model::query()->update([...])` bypasses Eloquent events and will not be audited. Use individual model saves.
-2. **Composite primary keys** - Not supported; each model must have a single primary key.
-3. **`forceDelete()` on soft-deleted models** - Tracked as a `remove` event.
+| Not audited | Instead |
+|---|---|
+| Query builder statements: `Post::query()->update([…])`, `$post->comments()->delete()`, `insert()`, `upsert()`, `increment()` on a query, raw SQL | Load the models and save (or delete) each one |
+| `saveQuietly()`, `updateQuietly()`, `deleteQuietly()`…, `Model::withoutEvents()`, the `WithoutModelEvents` trait of the seeders | The methods that fire the events |
+| `attach()`, `detach()`, `sync()`, `toggle()` on a relation without `->using()` | `->using(YourPivot::class)`, a class that extends `Pivot` (`MorphPivot` for a polymorphic relation) |
+| The extra columns of a pivot (`updateExistingPivot()`), with or without `->using()` | A model of its own for the pivot table |
+| Models deleted by `MassPrunable` | `Prunable`, which deletes them one by one |
+| The timestamps of the parents a model touches (`$touches`): Laravel updates them with a query | |
+| What the database does by itself: `ON DELETE CASCADE`, `ON UPDATE CASCADE`, triggers | Delete the related models from a `deleting` listener |
+
+Other limits:
+
+- **An observer that returns `false`** from `created`, `updated` or `deleted` stops the event: Laravel runs the listeners
+  of the application before the one of the auditor, which hears nothing. Return nothing from these methods.
+- **The connections must share the event dispatcher of the models.** On a connection without it
+  (`DB::connection()->unsetEventDispatcher()`), the changes made in a transaction are not audited when it is committed:
+  they are written with the next change of that connection, if there is one.
+- **A connection lost during a transaction** (`server has gone away`, `DB::reconnect()`, `DB::purge()`) fires no event.
+  Its changes, never committed, are forgotten at the next transaction or at the next change saved outside of one.
+- **A storage connection with a table prefix** (the `prefix` of the Laravel connection) is not supported: writing the
+  entries fails. Store the audit tables through a connection without `prefix` (to the same database if you like: the
+  entries are then written before the `COMMIT` of the changes, outside their transaction), and name them with the
+  `table_prefix` option.
+- **Composite primary keys** are not supported: each model must have a single primary key.
+- **`forceDelete()`** of a model with soft deletes is a `remove` entry, as the soft delete is.
+
+[`Doctor`](../../troubleshooting.md) finds the configuration problems of this list. It does not read the code that makes
+the changes.
 
 ## 📚 Sections
 
@@ -135,6 +159,7 @@ flowchart TB
 - [Services](services.md) - AuditingService and StorageService
 - [Schema Management](schema.md) - Audit table management
 - [Multi-Database](multi-database.md) - Store audits in a separate database
+- [Troubleshooting](../../troubleshooting.md) - Find out why a change is not audited
 
 ## 🚀 Basic Usage
 

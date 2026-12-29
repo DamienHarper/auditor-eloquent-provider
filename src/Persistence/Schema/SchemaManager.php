@@ -183,7 +183,7 @@ final readonly class SchemaManager
 
         $schema = $connection->getSchemaBuilder();
         $existing = array_flip($schema->getColumnListing($auditTableName));
-        if (!$configuration->isChainedAuditTable($auditTableName) && [] !== array_intersect_key(self::INTEGRITY_COLUMNS, $existing)) {
+        if ($this->isUnchained($auditTableName, array_keys($existing))) {
             throw new InvalidArgumentException(\sprintf(
                 'The audit table "%s" is chained, but its "integrity" option is off: its new entries would be written without hash, and reported as unchained. Turn the option on again, or stop chaining the table: drop its "hash" and "previous_hash" columns, its row of "%s" and its rows of "%s" (seal it and keep a copy of its checkpoints and verification records first).',
                 $auditTableName,
@@ -228,6 +228,35 @@ final readonly class SchemaManager
         }
 
         $this->syncCompression($auditTableName, $connection);
+    }
+
+    /**
+     * The columns updateAuditTable() would add to an existing audit table: writing an entry fails without them.
+     *
+     * @param list<string> $existing names of its columns
+     *
+     * @return list<string>
+     *
+     * @internal
+     */
+    public function missingColumns(array $existing, bool $chained): array
+    {
+        return array_values(array_diff(array_keys($chained ? self::COLUMNS + self::INTEGRITY_COLUMNS : self::COLUMNS), $existing));
+    }
+
+    /**
+     * Whether an existing audit table was chained and its "integrity" option is off: updateAuditTable() refuses it.
+     *
+     * @param list<string> $existing names of its columns
+     *
+     * @internal
+     */
+    public function isUnchained(string $auditTableName, array $existing): bool
+    {
+        /** @var Configuration $configuration */
+        $configuration = $this->provider->getConfiguration();
+
+        return !$configuration->isChainedAuditTable($auditTableName) && [] !== array_intersect(array_keys(self::INTEGRITY_COLUMNS), $existing);
     }
 
     /**

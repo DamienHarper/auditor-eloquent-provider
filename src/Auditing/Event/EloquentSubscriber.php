@@ -215,7 +215,7 @@ final class EloquentSubscriber implements ResetInterface
             return;
         }
 
-        $changeset = $this->pendingUpdates[$model] ?? ['dirty' => [], 'originals' => []];
+        $changeset = $this->pendingUpdates[$model] ?? $this->writtenChanges($model);
         unset($this->pendingUpdates[$model]);
 
         if ([] === $changeset['dirty']) {
@@ -279,6 +279,11 @@ final class EloquentSubscriber implements ResetInterface
 
         if (!$this->provider->isAudited($model)) {
             return;
+        }
+
+        if (!isset($this->pendingDeletes[$model])) {
+            // "deleting" was halted by a listener of the application: what it captures is read now
+            $this->onDeleting($event, $payload);
         }
 
         $id = $this->pendingDeletes[$model] ?? $model->getKey();
@@ -376,6 +381,7 @@ final class EloquentSubscriber implements ResetInterface
     {
         $connection = $event->connection;
         $connectionName = $event->connectionName;
+
         // Illuminate fires it before committing the outermost transaction only, never on a savepoint release
         try {
             // a listener of the entries may save audited models too: their changes belong to the same transaction
@@ -452,6 +458,24 @@ final class EloquentSubscriber implements ResetInterface
     // -------------------------------------------------------------------------
     // Helpers
     // -------------------------------------------------------------------------
+
+    /**
+     * The changes "updated" announces, for a model whose "updating" was not heard: Laravel stops at the first listener
+     * that answers it, and those of the application (an observer that returns true) run before this one.
+     *
+     * @return array{dirty: array<string, mixed>, originals: array<string, mixed>}
+     */
+    private function writtenChanges(Model $model): array
+    {
+        $dirty = $model->getChanges();
+        $originals = [];
+        foreach (array_keys($dirty) as $field) {
+            // synchronized once the event is dispatched
+            $originals[$field] = $model->getRawOriginal($field);
+        }
+
+        return ['dirty' => $dirty, 'originals' => $originals];
+    }
 
     private function getOrCreateTransaction(Connection $connection): Transaction
     {
