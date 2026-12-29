@@ -90,7 +90,8 @@ They add to the [limits that do not depend on the provider](https://damienharper
 - Without `full_snapshot_on_remove`, `created_at` becomes the date of the revert.
 - Rows deleted **by the database** (`cascadeOnDelete()`), by the query builder or by `deleteQuietly()` are not audited:
   they do not come back.
-- [Masked](attributes.md) columns are not put back. Ignored columns come back empty; a mandatory one without default
+- [Masked](attributes.md) and ignored columns are not put back: in a model created again, they are empty or have the
+  default value of the model or of the database; a mandatory one without default
   prevents the model from being created again, even when a listener of `creating` would fill it.
 - The `ignored_columns_resolver` is not asked about a deleted model: a column that it ignores today comes back with the
   value of the audit entries, when they hold one.

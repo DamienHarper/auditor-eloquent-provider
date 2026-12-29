@@ -7,6 +7,7 @@ namespace DH\Auditor\Provider\Eloquent\Tests\Persistence\Revert;
 use DH\Auditor\Blame\BlameContext;
 use DH\Auditor\Exception\InvalidArgumentException;
 use DH\Auditor\Exception\RevertException;
+use DH\Auditor\Masking\MaskStrategy;
 use DH\Auditor\Model\Entry;
 use DH\Auditor\Provider\Eloquent\Persistence\Reader\Reader;
 use DH\Auditor\Provider\Eloquent\Persistence\Revert\Reverter;
@@ -274,6 +275,49 @@ final class ReverterTest extends TestCase
         $this->assertNull(Line::findOrFail($line->id)->currency);
         $this->assertSame(['EUR', 'h'], [Line::findOrFail($kept->id)->currency, Line::findOrFail($kept->id)->unit]);
         $this->assertSame($snapshot ? [] : ['currency'], array_column($plan->notices, 'field'));
+    }
+
+    /**
+     * Nothing tells that such a column was empty: it is left to its model.
+     *
+     * @param array<string, mixed> $options
+     */
+    #[TestWith([['ignored_columns' => ['currency']]])]
+    #[TestWith([['masks' => ['currency' => MaskStrategy::Hidden]]])]
+    public function testAColumnThatTheEntriesDoNotTellHasTheDefaultValueOfItsModel(array $options): void
+    {
+        $this->provider->getConfiguration()->setEntities([Line::class => ['enabled' => true] + $options]);
+        $line = Line::create(['price' => 5]);
+        $transaction = $this->transaction(static fn () => $line->delete());
+
+        $plan = $this->reverter()->revert($transaction, ConflictStrategy::Skip);
+
+        $this->assertSame('EUR', Line::findOrFail($line->id)->currency);
+        $this->assertNotContains(ObstacleKind::UnknownState, array_column($plan->notices, 'kind'));
+    }
+
+    public function testAMaskedColumnThatWasEmpty(): void
+    {
+        $this->provider->getConfiguration()->setEntities([Line::class => ['enabled' => true, 'masks' => ['currency' => MaskStrategy::Hidden]]]);
+        $line = Line::create(['price' => 5, 'currency' => null]);
+        $transaction = $this->transaction(static fn () => $line->delete());
+
+        $this->reverter()->revert($transaction);
+
+        $this->assertNull(Line::findOrFail($line->id)->currency);
+    }
+
+    public function testAMandatoryColumnAddedSinceHasTheDefaultValueOfItsModel(): void
+    {
+        $configuration = $this->provider->getConfiguration();
+        $configuration->setEntities([Line::class => ['enabled' => true, 'ignored_columns' => ['unit']]]);
+        $line = Line::create(['price' => 5]);
+        $transaction = $this->transaction(static fn () => $line->delete());
+        $configuration->setEntities([Line::class => ['enabled' => true]]);
+
+        $this->reverter()->revert($transaction);
+
+        $this->assertSame('h', Line::findOrFail($line->id)->unit);
     }
 
     /**

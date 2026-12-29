@@ -17,7 +17,7 @@ class Line extends Model
 
     protected $guarded = [];
 
-    protected $attributes = ['currency' => 'EUR', 'unit' => 'h'];
+    protected $attributes = ['currency' => 'EUR', 'unit' => 'h', 'version' => null];
 
     protected $casts = ['options' => 'object', 'extra' => 'array'];
 }
