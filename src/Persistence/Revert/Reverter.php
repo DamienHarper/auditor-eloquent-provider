@@ -524,8 +524,8 @@ final readonly class Reverter implements ReverterInterface
         $connection = reset($deleted)[0][1]->getConnection();
         $schema = $connection->getSchemaBuilder();
         // from Laravel 12 on, the tables of the other schemas are listed too
-        $tables = method_exists($schema, 'getCurrentSchemaListing') ? $schema->getTables($schema->getCurrentSchemaListing()) : $schema->getTables();
-        foreach ($tables as $table) {
+        $schemas = method_exists($schema, 'getCurrentSchemaListing') ? [$schema->getCurrentSchemaListing()] : [];
+        foreach ($schema->getTables(...$schemas) as $table) {
             $table = $store->withoutPrefix($table['name']);
             foreach ($store->foreignKeys($table) as $column => [$foreignTable, $foreignColumn]) {
                 foreach ($deleted[$foreignTable] ?? [] as [$object, $model]) {
