@@ -11,8 +11,8 @@ use Illuminate\Database\Eloquent\Model;
 use PhpBench\Attributes as Bench;
 
 /**
- * Benchmarks the `direct_queries` option: UPDATE and DELETE statements run without model event on BENCH_N posts (default
- * 500), and the save of BENCH_N changed posts, with each mode of the option. The posts are inserted before each
+ * Benchmarks the `direct_queries` option: UPDATE, DELETE and INSERT statements run without model event on BENCH_N posts
+ * (default 500), and the save of BENCH_N posts, with each mode of the option. The posts are inserted before each
  * iteration, outside the measured time.
  *
  *   BENCH_N=500 vendor/bin/phpbench run benchmarks/DirectQueryBench.php --report=aggregate
@@ -55,14 +55,12 @@ class DirectQueryBench
         $this->buildProvider(true, ['direct_queries' => $params['mode'], 'direct_queries_max_rows' => $this->n]);
         $this->buildSchema();
 
-        $rows = [];
-        for ($i = 0; $i < $this->n; ++$i) {
-            $rows[] = ['title' => "Post {$i}", 'body' => "Body of post {$i}", 'created_at' => '2020-01-01 00:00:00'];
-        }
-
-        foreach (array_chunk($rows, 100) as $chunk) {
+        $this->provider->getConfiguration()->disableAuditFor(Post::class);
+        foreach (array_chunk($this->rows(), 100) as $chunk) {
             Manager::table('posts')->insert($chunk);
         }
+
+        $this->provider->getConfiguration()->enableAuditFor(Post::class);
 
         $this->posts = Post::query()->orderBy('id')->get();
 
@@ -112,5 +110,50 @@ class DirectQueryBench
         $this->connection->transaction(function (): void {
             $this->posts->each(static fn (Model $post): bool => $post->setAttribute('body', 'Changed by a model')->save());
         });
+    }
+
+    /**
+     * One INSERT adding N posts.
+     */
+    public function benchQueryInsert(): void
+    {
+        Post::query()->insert($this->rows());
+    }
+
+    /**
+     * N single-row INSERT statements in one transaction: the cost per statement.
+     */
+    public function benchSingleRowInserts(): void
+    {
+        $this->connection->transaction(function (): void {
+            foreach ($this->rows() as $row) {
+                Manager::table('posts')->insertGetId($row);
+            }
+        });
+    }
+
+    /**
+     * N new posts saved in one transaction: the cost of watching the statements of the models.
+     */
+    public function benchModelInserts(): void
+    {
+        $this->connection->transaction(function (): void {
+            foreach ($this->rows() as $row) {
+                new Post()->forceFill($row)->save();
+            }
+        });
+    }
+
+    /**
+     * @return list<array<string, string>>
+     */
+    private function rows(): array
+    {
+        $rows = [];
+        for ($i = 0; $i < $this->n; ++$i) {
+            $rows[] = ['title' => "Post {$i}", 'body' => "Body of post {$i}", 'created_at' => '2020-01-01 00:00:00'];
+        }
+
+        return $rows;
     }
 }

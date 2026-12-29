@@ -1,10 +1,10 @@
 ---
-description: "UPDATE and DELETE statements run without model event (query builder, relations, raw SQL, models saved quietly) on the tables of the audited Eloquent models: how the provider reports or audits them, the direct_queries options, their limits and their measured cost."
+description: "INSERT, UPDATE and DELETE statements run without model event (query builder, relations, raw SQL, models saved quietly) on the tables of the audited Eloquent models: how the provider reports or audits them, the direct_queries options, their limits and their measured cost."
 ---
 
 # Direct queries
 
-> **Report or audit the `UPDATE` and `DELETE` statements that change audited models without telling it**
+> **Report or audit the `INSERT`, `UPDATE` and `DELETE` statements that change audited models without telling it**
 
 The provider hears the events of the models. A statement that changes their rows without these events is not audited:
 
@@ -16,6 +16,7 @@ $post->comments()->delete();
 // the query builder of Laravel, or SQL run on the connection
 DB::table('posts')->where('created_at', '<', $date)->delete();
 DB::statement('UPDATE posts SET published = 0');
+Post::query()->insert([['title' => 'First'], ['title' => 'Second']]);
 
 // a model saved without its events
 $post->saveQuietly();
@@ -85,7 +86,7 @@ A direct {type} statement on "{table}" changed rows of {entities} without model 
 
 | Context key | Value |
 |-------------|-------|
-| `type`      | `UPDATE` or `DELETE` (a `TRUNCATE` is a `DELETE`, a soft delete is an `UPDATE`) |
+| `type`      | `INSERT`, `UPDATE`, `DELETE` or `MERGE` (a `TRUNCATE` is a `DELETE`, a soft delete is an `UPDATE`, an upsert or a `REPLACE` is an `INSERT`) |
 | `table`     | the table written to, lowercase, without quotes (with its database or schema when written so) |
 | `entities`  | the audited models stored in that table, comma-separated; only the model of the query when it comes from Eloquent |
 | `rows`      | the number of rows the database says it changed, `null` when it is [not known](#rows-not-known) |
@@ -104,7 +105,7 @@ key, `reason`.
 `rows` is `null`, and the statement is reported even if it changed nothing, for:
 
 - a statement that is not read further: several tables (`UPDATE … JOIN`), `UPDATE … FROM`, `DELETE … USING`, a CTE
-  (`WITH …`), several statements in one string, `TRUNCATE`;
+  (`WITH …`), several statements in one string, `TRUNCATE`, an upsert, `REPLACE`, `MERGE`;
 - `DB::unprepared()`;
 - a statement with a `RETURNING` clause on SQLite;
 - a persistent PDO connection (`PDO::ATTR_PERSISTENT`);
@@ -116,7 +117,8 @@ On MySQL and MariaDB, an `UPDATE` that writes the values the rows already hold c
 
 ## 📝 Auditing the changes
 
-With `'audit'`, a direct query on the table of an audited model runs in four steps:
+With `'audit'`, an `UPDATE` or a `DELETE` on the table of an audited model runs in four steps (an `INSERT`:
+[below](#inserts)):
 
 1. the rows it is about to change are read, with its own condition (`SELECT … WHERE <its WHERE> FOR UPDATE`, with its
    `ORDER BY` and `LIMIT` on MySQL, MariaDB and SQLite), and locked until the end of the transaction (no `FOR UPDATE` on
@@ -146,7 +148,26 @@ integrity chain and `batch_size`. They are marked in their diffs:
   observer runs. A label or a root that reads a relation queries it, one query per row and relation.
 - **The columns ignored by the `ignored_columns_resolver`** are left out, as for a model.
 
-**Transactions.** A statement run outside of a transaction runs in one, opened and committed around it, so that its
+### Inserts
+
+Each row an `INSERT` adds gives an `insert` entry with the values it has in the database: those given by the statement
+and the defaults of the columns (a column left `NULL` is not told, nor a generated key, as for a model). `insert()`,
+`insertGetId()`, `insertOrIgnore()`, `insertUsing()`, `INSERT … VALUES` and `INSERT … SELECT` in SQL are audited. How the
+rows are read depends on the database:
+
+- **PostgreSQL, SQLite 3.35+, MariaDB 10.5+**: the statement runs with a `RETURNING *` clause, which gives the rows
+  inserted and nothing else (the rows skipped by `insertOrIgnore()` have no entry). When the statement has a `RETURNING`
+  clause already (`insertGetId()` on PostgreSQL), `*` is added before it and the application gets the columns it asked for.
+- **MySQL**, which has no such clause: the rows are read by key (`SELECT … FOR UPDATE`) once inserted. The keys are the
+  values the statement gives (`?`, or a number), or the ones generated from `LAST_INSERT_ID()`, which follow each other
+  (`auto_increment_increment` apart).
+
+The application gets what the statement alone would give it: the number of rows, the rows of its `RETURNING` clause, and
+`DB::getPdo()->lastInsertId()` (see the [limits](#-limits-of-the-audit) for PostgreSQL).
+
+### Transactions
+
+A statement run outside of a transaction runs in one, opened and committed around it, so that its
 changes are never committed without their entries: the listeners of the transaction events hear it. Inside a transaction,
 its entries share the transaction id of the other changes, and are dropped if the transaction, or the nested one the
 statement ran in, is rolled back. If the statement ran but its changes could not be recorded (a `root_resolver` that
@@ -169,18 +190,32 @@ A direct {type} statement on "{table}" changed rows of {entities} without model 
 Refused before anything is read, with the exception itself:
 
 - the statements that are not read further: several tables (`UPDATE … JOIN`, multi-table `DELETE`), `UPDATE … FROM`,
-  `DELETE … USING`, a CTE (`WITH …`), several statements in one string, `TRUNCATE`, a row assignment
+  `DELETE … USING`, a CTE (`WITH …`), several statements in one string, `TRUNCATE`, `INSERT … SET`, a row assignment
   (`SET (a, b) = …`). A query builder `update()` or `delete()` with a `join()` is one of them on MySQL and MariaDB;
 - `DB::unprepared()`, and any statement on a persistent PDO connection (`PDO::ATTR_PERSISTENT`);
 - an `UPDATE` that changes the key of the rows, and any statement on a model without a single primary key;
-- `UPDATE ONLY` and `DELETE FROM ONLY` (PostgreSQL), `UPDATE OR REPLACE` (SQLite);
-- a `RETURNING` clause on SQLite outside of a transaction;
+- `UPDATE ONLY` and `DELETE FROM ONLY` (PostgreSQL), `UPDATE OR REPLACE`, `UPDATE OR FAIL` and `INSERT OR FAIL` (SQLite);
+- the statements that insert some rows and change others: `upsert()`, `ON CONFLICT … DO UPDATE`,
+  `ON DUPLICATE KEY UPDATE`, `REPLACE`, `INSERT OR REPLACE`, `MERGE`. Load the models and save them (`updateOrCreate()`),
+  or separate the two;
+- an `INSERT … VALUES` of more than `direct_queries_max_rows` rows;
+- on MySQL (and MariaDB before 10.5), the `INSERT` whose rows cannot be found by key: `insertOrIgnore()` of several rows,
+  a key set by a `SELECT`, an expression or a string written in the SQL (`UUID()`, `'abc'`), a key neither given nor
+  auto-incremented, an `INSERT` that does not name its columns;
+- an `INSERT` on SQLite before 3.35, or whose `RETURNING` clause has a `*` that is not its first item, or is qualified
+  (`posts.*`);
+- an `UPDATE` or a `DELETE` with a `RETURNING` clause on SQLite outside of a transaction;
 - another database than MySQL, MariaDB, PostgreSQL and SQLite.
 
 Refused by what the rows tell. Laravel wraps any exception thrown while a statement runs: catch
 `Illuminate\Database\QueryException`, whose `getPrevious()` is the `UnauditableQueryException`:
 
-- a statement that changes more than `direct_queries_max_rows` rows, refused before it runs;
+- a statement that changes more than `direct_queries_max_rows` rows, refused before it runs. The rows of an
+  `INSERT … SELECT` are only counted once inserted: it is rolled back outside of a transaction; inside one, that
+  transaction can no longer be committed;
+- an `INSERT … SELECT` on MySQL with `innodb_autoinc_lock_mode = 2` (the default of MySQL 8), where the keys it generates
+  may be mixed with those of another statement. Insert the rows by `insert()`, or set the mode to `1`;
+- an `INSERT` on MySQL whose rows are not all found by key (a trigger changed them);
 - a statement on a table where the key of the model does not identify the rows: no such column, or several rows with
   the same value (a composite key that the model does not tell);
 - a statement run by `DB::select()` (to read its `RETURNING` clause) outside of a transaction, on a connection with a
@@ -228,14 +263,14 @@ $auditor->getEventDispatcher()->addListener(DirectQueryEvent::class, static func
 
 A statement is reported, or audited, when all of these hold:
 
-1. it is an `UPDATE`, a `DELETE` or a `TRUNCATE`, or a statement starting with a CTE (`WITH …`) that holds an `UPDATE`
-   or a `DELETE`;
+1. it is an `INSERT`, a `REPLACE`, a `MERGE`, an `UPDATE`, a `DELETE` or a `TRUNCATE`, or a statement starting with a
+   CTE (`WITH …`) that holds one of them;
 2. it is run through a Laravel connection: one of the auditing services, or any connection of the `DatabaseManager` of
    Laravel, those opened later included;
 3. it writes to the table of an audited model: a model stored on that connection, or the model of the Eloquent query
    that runs it (`Post::on('other')->update(…)`). For a statement that writes to several tables, every table it
    mentions counts;
-4. it is not run by an audited model that saves, deletes, restores or increments itself with its events;
+4. it is not run by an audited model that saves (`saveOrIgnore()` included), deletes, restores or increments itself with its events;
 5. it changes a column the provider audits: an `UPDATE` that only sets ignored columns (`ignored_columns`,
    `#[Ignore]`, columns out of `audited_columns`) is left alone, as the same change saved by a model would be. The
    `updated_at` that Laravel adds to a query does not count;
@@ -253,8 +288,7 @@ These are reported, although a method of a model runs them:
 
 - **Statements not run through a Laravel connection are not seen**: a PDO used directly (`DB::getPdo()->exec()`), another
   database client, a stored procedure (`CALL`), a trigger, or a foreign key `ON DELETE CASCADE` / `ON UPDATE CASCADE`.
-- **`INSERT` statements are not looked at** (`insert()`, `insertUsing()`, `Model::query()->insert()`), nor `upsert()`,
-  `insertOrIgnore()`, `REPLACE` and `MERGE`.
+- **Bulk loads are not looked at**: `COPY` (PostgreSQL, `pgsqlCopyFromArray()`) and `LOAD DATA` (MySQL, MariaDB).
 - **The join tables of many-to-many relations are not watched**, nor any model that extends `Pivot`: `attach()` and
   `updateExistingPivot()` without `->using()` are not reported.
   [`Doctor`](../../troubleshooting.md) finds the relations without a pivot class.
@@ -269,8 +303,8 @@ These are reported, although a method of a model runs them:
   comments, parameters), which is enough to find the table and the clauses of the statements of Laravel and of most
   statements written by hand, on MySQL, MariaDB, PostgreSQL and SQLite. A statement too unusual to be read is reported
   with the first audited table it mentions.
-- **Migrations and database cleaners** run their statements on the same connections: a migration that updates an audited
-  table, or a purge of the database, is reported; with `'audit'`, it is audited or refused. Disable auditing around them (`Auditor::disableAuditing()`, or
+- **Migrations, seeders and database cleaners** run their statements on the same connections: a migration that updates an
+  audited table, a seeder that uses `DB::table()->insert()`, or a purge of the database, is reported; with `'audit'`, it is audited or refused. Disable auditing around them (`Auditor::disableAuditing()`, or
   `$configuration->disableAuditFor(Post::class)`).
 - **`EXPLAIN ANALYZE UPDATE …`** (PostgreSQL), which does run the statement, is not reported.
 - **The literals between double quotes** are replaced in the logged `sql` on MySQL and MariaDB, where they are strings.
@@ -291,6 +325,20 @@ These are reported, although a method of a model runs them:
 - **What the database changes by itself** gives no entry: `ON DELETE CASCADE` and `ON UPDATE CASCADE` on the rows of other
   tables, triggers. A column of the updated rows changed by a trigger or `ON UPDATE CURRENT_TIMESTAMP` does show, as a
   change of the statement.
+- **`lastInsertId()` on PostgreSQL**: without a sequence name, `DB::getPdo()->lastInsertId()` gives the last value of any
+  sequence of the session. After a direct `INSERT` run outside of a transaction, it is the one of the audit entry, as after
+  the save of a model. Use `insertGetId()`, or name the sequence.
+- **`lastInsertId()` on SQLite** is given back through a temporary table of the connection,
+  `dh_auditor_last_insert_id`, always empty.
+- **The keys generated by a multi-row `INSERT` on MySQL** are taken to follow each other: InnoDB reserves them in one block,
+  whatever `innodb_autoinc_lock_mode`, when the number of rows is known. The rows are read by these keys, and the statement
+  is refused when one is missing, not when a storage engine that reserves them one by one mixes two statements.
+- **An `INSERT` run with the `RETURNING` clause of the auditor** needs the right to read every column of the table
+  (PostgreSQL). Its SQL text is the one of the application in `DB::listen()` and in the query log, not in the log of the
+  server. The values are those of before the `AFTER INSERT` triggers.
+- **The rows of the `RETURNING` clause of the application**, when it comes with an audited `INSERT`, can be fetched as
+  objects, arrays, columns or pairs (`PDO::FETCH_OBJ`, the one of Laravel, `FETCH_ASSOC`, `FETCH_NUM`, `FETCH_BOTH`,
+  `FETCH_COLUMN`, `FETCH_KEY_PAIR`): another mode throws, once the rows are inserted.
 - **Two more statements and locks held longer**: the rows are locked from the first read to the end of the transaction,
   and the reads are visible in the query log, in `DB::listen()` and in the tools built on it.
 - **Two processes writing on SQLite**: a transaction that reads before it writes can fail at once with
@@ -316,13 +364,15 @@ These are reported, although a method of a model runs them:
 With `'ignore'` (the default) for the provider and every model, nothing is looked at. Otherwise:
 
 - every statement run on a watched connection costs a test of its first letter (after its comments);
-- an `UPDATE` or a `DELETE` is cut into tokens (once per SQL string, the last 100 are kept) and its table is looked up
-  among those of the audited models;
+- an `INSERT`, an `UPDATE` or a `DELETE` is cut into tokens (once per SQL string, the last 100 of at most 5 kB are kept)
+  and its table is looked up among those of the audited models. An `INSERT` of more than 5 kB on another table is read up
+  to the name of that table only;
 - on an audited table only, it costs a look at the call stack (25 frames at most), which tells the models that save
   themselves.
 
-`'warn'` adds no statement. With `'audit'`, a direct query costs one `SELECT` for a `DELETE`, two for an `UPDATE`, plus the
-entries, as for the models.
+`'warn'` adds no statement. With `'audit'`, a direct query costs one `SELECT` for a `DELETE`, two for an `UPDATE`, none for an
+`INSERT` (one or two on MySQL, and one to give `lastInsertId()` back on MySQL and MariaDB), plus the entries, as for the
+models.
 
 Measured with `benchmarks/DirectQueryBench.php` (`composer bench:direct-queries`), 500 posts, `batch_size: 'auto'`, PHP 8.4,
 mode of 5 iterations, in a cloud container (MySQL 8.4 and PostgreSQL 17 in Docker on the same host, a noisy machine: ±5 to
@@ -342,11 +392,22 @@ mode of 5 iterations, in a cloud container (MySQL 8.4 and PostgreSQL 17 in Docke
 | 500 models saved, one transaction         | `ignore` |         64.3 ms |  366.9 ms |      442.9 ms |
 |                                           | `warn`   |         73.5 ms |  383.8 ms |      411.6 ms |
 |                                           | `audit`  |         71.6 ms |  431.6 ms |      406.3 ms |
+| one `INSERT` of 500 posts                 | `ignore` |          2.3 ms |    6.7 ms |        7.7 ms |
+|                                           | `warn`   |         23.1 ms |   22.5 ms |       19.8 ms |
+|                                           | `audit`  |         32.8 ms |   60.5 ms |       56.0 ms |
+| 500 single-row `INSERT`, one transaction  | `ignore` |         10.3 ms |  197.4 ms |      278.7 ms |
+|                                           | `warn`   |         42.6 ms |  278.0 ms |      365.5 ms |
+|                                           | `audit`  |         72.2 ms |  797.5 ms |      498.2 ms |
+| 500 new models saved, one transaction     | `ignore` |         91.4 ms |  471.7 ms |      502.5 ms |
+|                                           | `warn`   |         97.4 ms |  516.8 ms |      556.1 ms |
+|                                           | `audit`  |        104.1 ms |  353.7 ms |      495.3 ms |
 
 - **Auditing a bulk statement** costs 0.04 to 0.09 ms per row: far more than the statement alone, about eight times less
   than saving the 500 models one by one on MySQL and PostgreSQL.
-- **A single-row statement** costs 0.2 ms more on SQLite, 1.1 to 1.5 ms more on MySQL and PostgreSQL: two reads.
-- **`'warn'`** costs about 0.06 ms per statement reported, most of it to write the warning.
+- **A single-row `UPDATE`** costs 0.2 ms more on SQLite, 1.1 to 1.5 ms more on MySQL and PostgreSQL: two reads. A
+  single-row `INSERT` costs 0.1 ms more on SQLite, 0.4 ms on PostgreSQL, 1.2 ms on MySQL.
+- **`'warn'`** costs about 0.06 ms per statement reported, most of it to write the warning, plus the time to read a long
+  statement (0.03 ms per row of the `INSERT` of 500 rows).
 - **The models saved** cost about 0.02 ms more each on SQLite; on the servers, the difference is within the noise.
 
 For a bulk processing where that matters, set `direct_queries` to `'ignore'` or `'warn'` for its models, or disable auditing

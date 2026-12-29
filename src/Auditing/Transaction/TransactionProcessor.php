@@ -234,7 +234,7 @@ final class TransactionProcessor implements TransactionProcessorInterface
 
             $this->audit([
                 'action' => TransactionType::Insert,
-                'diff' => $this->diff($model, $changeset),
+                'diff' => $this->markDirect($transaction, $model, $this->diff($model, $changeset)),
                 'entity' => $model::class,
                 'id' => $model->getKey(),
                 'transaction_id' => $transaction->getTransactionId(),

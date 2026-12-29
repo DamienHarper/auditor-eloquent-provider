@@ -11,7 +11,7 @@
   ],
   "rules": [
     "Laravel applications install damienharper/auditor-laravel, which requires and configures this provider.",
-    "Only changes made through Eloquent model events are audited by default: query builder bulk updates (Model::query()->update()), deletes and raw SQL are only audited with the direct_queries option set to 'audit' (UPDATE and DELETE).",
+    "Only changes made through Eloquent model events are audited by default: query builder bulk updates (Model::query()->update()), deletes and raw SQL are only audited with the direct_queries option set to 'audit' (INSERT, UPDATE and DELETE, not upserts).",
     "A Laravel application needs Laravel 13: auditor-eloquent-provider requires Symfony 8.1 components, which Laravel 11 and 12 cannot install."
   ]
 }

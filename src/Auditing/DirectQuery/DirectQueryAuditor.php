@@ -19,7 +19,7 @@ use Illuminate\Database\Query\Builder as QueryBuilder;
 use Illuminate\Database\Query\Processors\Processor;
 
 /**
- * Watches the UPDATE, DELETE and TRUNCATE statements run on the tables of the audited models without the model events
+ * Watches the INSERT, UPDATE, DELETE and TRUNCATE statements run on the tables of the audited models without the model events
  * the auditor hears ("direct queries": query builder, relations, raw SQL, models saved quietly).
  *
  * With `direct_queries: 'warn'` (option of the provider, or of the model), each of them that changed rows is reported
@@ -41,11 +41,14 @@ final class DirectQueryAuditor
     /** Statements kept once read. */
     private const int CACHE_SIZE = 100;
 
+    /** Length of the longest statement kept once read, in bytes. */
+    private const int CACHED_LENGTH = 5_000;
+
     /** Frames of the call stack between the statement and the model that runs it, at most. */
     private const int MAX_FRAMES = 25;
 
     /** Methods of a model that run a statement between two events. */
-    private const array SAVE_METHODS = ['performInsert', 'insertAndSetId', 'performUpdate', 'performDeleteOnModel', 'runSoftDelete'];
+    private const array SAVE_METHODS = ['performInsert', 'insertAndSetId', 'performInsertOrIgnore', 'performUpdate', 'performDeleteOnModel', 'runSoftDelete'];
 
     /** Those that only fire events on a model that exists, and change every row of the query otherwise. */
     private const array INCREMENT_METHODS = ['incrementOrDecrement', 'incrementOrDecrementEach'];
@@ -197,27 +200,23 @@ final class DirectQueryAuditor
 
     /**
      * Runs a direct query in place of its statement.
-     *
-     * @param \Closure(): bool         $execute  runs the statement
-     * @param \Closure(): ?int         $rowCount the number of rows it changed, once run; null when it is not known
-     * @param array<int|string, mixed> $values   values bound to the statement, by position (from 1) or name
      */
-    public function run(DirectWrite $write, \Closure $execute, \Closure $rowCount, array $values): bool
+    public function run(DirectWrite $write, WatchedStatement $statement): bool
     {
         if ($write->isAudit && null === $write->unsupported) {
-            return $this->audit($write, $execute, $rowCount, $values);
+            return $this->audit($write, $statement);
         }
 
         if ($write->isAudit) {
             $this->refuse($write, $write->unsupported ?? '');
         }
 
-        $result = $execute();
+        $result = $statement->runAsWritten();
         // still expected when it throws: Laravel may run it again on a new connection
         unset($this->expected[$write->connection]);
         if ($result) {
             // the rows changed by a statement that was not read (TRUNCATE, several tables, a CTE…) are not known
-            $rows = null === $write->statement->unsupported ? $rowCount() : null;
+            $rows = null === $write->statement->unsupported ? $statement->changedRows() : null;
             $this->tell($write->connection, fn () => $this->report($write, $rows));
         }
 
@@ -252,12 +251,8 @@ final class DirectQueryAuditor
 
     /**
      * Runs the statement and records its changes, in a transaction of its own when the application has not begun one.
-     *
-     * @param \Closure(): bool         $execute
-     * @param \Closure(): ?int         $rowCount
-     * @param array<int|string, mixed> $values
      */
-    private function audit(DirectWrite $write, \Closure $execute, \Closure $rowCount, array $values): bool
+    private function audit(DirectWrite $write, WatchedStatement $statement): bool
     {
         $connection = $write->connection;
         $subscriber = $this->provider->getSubscriberOf($connection);
@@ -265,14 +260,6 @@ final class DirectQueryAuditor
         $pdo = $connection->getPdo();
         $isAutoCommit = $subscriber->isAutoCommit($connection);
         $isOwnTransaction = $this->needsTransaction($connection);
-
-        $executed = false;
-        $run = static function () use ($execute, &$executed): bool {
-            $result = $execute();
-            $executed = true;
-
-            return $result;
-        };
 
         try {
             if ($isOwnTransaction) {
@@ -283,7 +270,7 @@ final class DirectQueryAuditor
                 }
             }
 
-            [$result, $reason, $changes] = new ChangeRecorder($this->provider, $subscriber)->record($write, $run, $rowCount, $values, fn (string $reason) => $this->refuse($write, $reason));
+            [$result, $reason, $changes] = new ChangeRecorder($this->provider, $subscriber)->record($write, $statement, fn (string $reason) => $this->refuse($write, $reason));
 
             if ($isOwnTransaction) {
                 $connection->commit();
@@ -300,7 +287,7 @@ final class DirectQueryAuditor
                 } catch (\Throwable) {
                     // the failure of the statement or of its audit is the one to report
                 }
-            } elseif ($executed) {
+            } elseif ($statement->isExecuted()) {
                 // the statement ran in the transaction of the application, which must not be committed without its entries
                 $subscriber->refuseCommit($connection, $throwable);
             }
@@ -314,14 +301,48 @@ final class DirectQueryAuditor
         }
 
         unset($this->expected[$connection]);
+        $this->restoreLastInsertId($write, $statement->getLastInsertId());
         if ($result) {
-            $rows = $rowCount();
+            $rows = $statement->changedRows();
             $this->tell($connection, fn () => null === $reason
                 ? $this->dispatch($write, DirectQueryOutcome::Audited, null, $changes)
                 : $this->report($write, $rows, $reason, $changes));
         }
 
         return $result;
+    }
+
+    /**
+     * Gives the connection the last insert id of the statement back, which the reads of the auditor (MySQL, MariaDB) and
+     * the audit entries have changed: PDO::lastInsertId() gives it to the application.
+     */
+    private function restoreLastInsertId(DirectWrite $write, ?string $lastInsertId): void
+    {
+        try {
+            $pdo = $write->connection->getPdo();
+            if (null === $lastInsertId || $pdo->lastInsertId() === $lastInsertId) {
+                return;
+            }
+
+            if ('sqlite' === $write->connection->getDriverName()) {
+                $pdo->exec('CREATE TEMP TABLE IF NOT EXISTS dh_auditor_last_insert_id (id INTEGER PRIMARY KEY)');
+                $pdo->exec('INSERT INTO temp.dh_auditor_last_insert_id VALUES ('.(int) $lastInsertId.')');
+                $pdo->exec('DELETE FROM temp.dh_auditor_last_insert_id');
+
+                return;
+            }
+
+            // an INSERT without row is the only statement whose LAST_INSERT_ID(…) is given to the client
+            $key = $write->connection->getQueryGrammar()->wrap($write->models[0]->getKeyName());
+            $pdo->exec('0' === $lastInsertId ? 'DO 0' : \sprintf(
+                'INSERT IGNORE INTO %s (%s) SELECT 1 FROM (SELECT LAST_INSERT_ID(%s) AS id) AS last WHERE id = 0',
+                $write->statement->tableSql,
+                $key,
+                $lastInsertId,
+            ));
+        } catch (\Throwable) {
+            // the statement is done, maybe committed: an exception would tell the contrary
+        }
     }
 
     /**
@@ -436,12 +457,20 @@ final class DirectQueryAuditor
      */
     private function inspect(string $sql, Connection $connection): ?DirectWrite
     {
+        [$own, $others] = $this->tablesOf($connection);
+        if (mb_strlen($sql) > self::CACHED_LENGTH) {
+            // an INSERT of many rows is not read further than its table when it is not an audited one
+            $table = SqlStatement::insertedTable($sql, $this->isMySQL($connection));
+            if (null !== $table && !isset($own[$table]) && !isset($others[$table])) {
+                return null;
+            }
+        }
+
         $statement = $this->parse($sql, $this->isMySQL($connection));
         if (!$statement instanceof SqlStatement) {
             return null;
         }
 
-        [$own, $others] = $this->tablesOf($connection);
         $tables = array_values(array_filter($statement->tables, static fn (string $table): bool => isset($own[$table]) || isset($others[$table])));
         if ([] === $tables) {
             return null;
@@ -488,7 +517,7 @@ final class DirectQueryAuditor
     private function unsupported(SqlStatement $statement, string $sql, Connection $connection, Model $model, bool $isUnprepared): ?string
     {
         $driver = $connection->getDriverName();
-        $redacted = SqlStatement::redact($sql, $this->isMySQL($connection));
+        $isInsert = SqlStatement::INSERT === $statement->kind;
 
         return match (true) {
             !\in_array($driver, ['mysql', 'mariadb', 'pgsql', 'sqlite'], true) => \sprintf('the "%s" driver is not supported', $driver),
@@ -496,10 +525,45 @@ final class DirectQueryAuditor
             null !== $statement->unsupported => $statement->unsupported,
             !\is_string($model->getKeyName()) || '' === $model->getKeyName() => 'the model has no single primary key',
             \in_array(mb_strtolower($model->getKeyName()), $statement->assignedColumns, true) => 'it changes the primary key of the rows',
-            1 === preg_match('~^\s*UPDATE\s+OR\s+REPLACE\b~i', $redacted) => 'it may delete other rows (UPDATE OR REPLACE)',
-            1 === preg_match('~^\s*(?:UPDATE|DELETE\s+FROM)\s+ONLY\b~i', $redacted) => 'it leaves out the rows of the child tables (ONLY)',
-            'sqlite' === $driver && 1 === preg_match('~\bRETURNING\b~i', $redacted) && $this->needsTransaction($connection) => 'SQLite cannot commit its transaction before the rows of its RETURNING clause are read: run it in a transaction',
+            !$isInsert && 'sqlite' === $driver && $statement->returning && $this->needsTransaction($connection) => 'SQLite cannot commit its transaction before the rows of its RETURNING clause are read: run it in a transaction',
             $this->isPersistent($connection) => 'its connection is persistent (PDO::ATTR_PERSISTENT)',
+            $isInsert => $this->unsupportedInsert($statement, $sql, $connection, $model),
+            default => null,
+        };
+    }
+
+    /**
+     * Why the rows of an INSERT cannot be read, null when they can.
+     */
+    private function unsupportedInsert(SqlStatement $statement, string $sql, Connection $connection, Model $model): ?string
+    {
+        $maxRows = $this->configuration()->getDirectQueriesMaxRows();
+        if ($statement->insertedRows > $maxRows) {
+            return \sprintf('it inserts more than %d rows ("direct_queries_max_rows" option)', $maxRows);
+        }
+
+        try {
+            $connection->reconnectIfMissingConnection();
+            $hasReturning = ChangeRecorder::hasInsertReturning($connection);
+        } catch (\Throwable) {
+            // for Laravel to report, or to try again
+            return null;
+        }
+
+        if ($hasReturning) {
+            return InsertReturning::of($statement) instanceof InsertReturning ? null : 'its RETURNING clause has a * after or within another item';
+        }
+
+        $key = mb_strtolower($model->getKeyName());
+
+        return match (true) {
+            'sqlite' === $connection->getDriverName() => 'SQLite has no RETURNING clause before its version 3.35',
+            $statement->ignoresConflicts && 1 !== $statement->insertedRows => 'MySQL does not tell which rows an INSERT IGNORE inserted',
+            null === $statement->insertedColumns => 'it does not name its columns, and MySQL has no RETURNING clause',
+            \in_array($key, $statement->insertedColumns, true) => null === SqlStatement::insertedValues($sql, $key, true)
+                ? 'it sets the primary key with a SELECT or an expression, and MySQL has no RETURNING clause'
+                : null,
+            !$model->getIncrementing() => 'it does not set the primary key, which is not auto-incremented, and MySQL has no RETURNING clause',
             default => null,
         };
     }
@@ -740,6 +804,10 @@ final class DirectQueryAuditor
 
     private function parse(string $sql, bool $backslashEscapes): ?SqlStatement
     {
+        if (mb_strlen($sql) > self::CACHED_LENGTH) {
+            return SqlStatement::parse($sql, $backslashEscapes);
+        }
+
         $key = ($backslashEscapes ? '1' : '0').$sql;
         if (\array_key_exists($key, $this->statements)) {
             return $this->statements[$key];

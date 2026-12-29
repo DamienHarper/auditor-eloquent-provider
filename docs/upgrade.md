@@ -31,7 +31,7 @@ description: "Upgrade notes of the auditor Eloquent provider between minor versi
 - `Diagnostic\Doctor` tells why changes are not audited, model by model, and
   `EloquentProvider::getNotAuditedReason()` why a model or a field is not (see [Troubleshooting](troubleshooting.md)).
 - The [limitations](providers/eloquent/index.md#-limitations) of the provider are all listed.
-- `direct_queries: 'warn'` reports the `UPDATE` and `DELETE` statements that change audited models without model event
+- `direct_queries: 'warn'` reports the `INSERT`, `UPDATE` and `DELETE` statements that change audited models without model event
   (query builder, relations, raw SQL, `saveQuietly()`…), and `direct_queries: 'audit'` audits the rows they change, for
   every model or model by model (`#[Auditable(directQueries:)]`, or the option of the model): see
   [Direct queries](providers/eloquent/direct-queries.md). The default, `'ignore'`, changes nothing. With `'audit'`, a
