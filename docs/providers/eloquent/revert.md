@@ -83,8 +83,8 @@ They add to the [limits that do not depend on the provider](https://damienharper
   columns that were null and the ones that the application did not give.
 - In a model created again, a column cast to `object` keeps its empty objects with `full_snapshot_on_remove` only. Without
   it, the entries do not tell `{}` from `[]` inside a document: it comes back as `[]`, and the plan tells it.
-- A model that is not audited any more, or whose class was renamed or removed since, is an obstacle (`Unsupported`) when
-  its entries are read with the ones of another model of the same table. When its audit table is not read any more, nothing
+- A model whose audit is disabled is an obstacle (`Unsupported`): the revert would leave no trace. So is one that is not
+  audited any more, or whose class was renamed or removed since, when its entries are read with the ones of another model of the same table. When its audit table is not read any more, nothing
   tells that it was part of the action.
 - The listeners of `creating` and `saving` run on a model created again, and may fill what the plan does not hold, but
   they do not replace the values of the plan. On the update of an existing model, they have the last word.
@@ -92,6 +92,8 @@ They add to the [limits that do not depend on the provider](https://damienharper
   wrote: nothing tells which one to delete (`Unsupported`). Rows deleted together come back as one.
 - **Without foreign keys in the database, references are not checked**: a model that others refer to can be deleted, and
   one can come back with a reference to a model that does not exist any more.
+- A time with a time zone (`timeTz()`) is compared as a text: given without its seconds or its offset, it is taken for a
+  value changed since.
 - The mutators and the casts do not run, nor does `$fillable`: the raw values of the columns are written.
 - The other columns of a pivot table are not put back; a pivot saved by the application itself, or a relation with a
   custom related key, cannot be reverted.

@@ -31,7 +31,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsToMany;
  *
  * @internal
  *
- * @phpstan-type Column array{type: string, nullable: bool, hasDefault: bool, isGenerated: bool}
+ * @phpstan-type Column array{type: string, scale: ?int, nullable: bool, hasDefault: bool, isGenerated: bool}
  */
 final class RevertStore implements RevertStoreInterface
 {
@@ -132,7 +132,7 @@ final class RevertStore implements RevertStoreInterface
             self::isJsonCast($model, $field), \in_array($column['type'], ['json', 'jsonb'], true) => FieldKind::Json,
             isset($this->foreignKeys($model->getTable())[$field]) => FieldKind::Association,
             default => FieldKind::Value,
-        }, $column['nullable'], \in_array($column['type'], self::NUMERIC_TYPES, true));
+        }, $column['nullable'], \in_array($column['type'], self::NUMERIC_TYPES, true), $column['scale']);
     }
 
     public function readValue(string $class, string $field, mixed $value): mixed
@@ -159,6 +159,11 @@ final class RevertStore implements RevertStoreInterface
         $type = $this->columns($class)[$field]['type'] ?? null;
         if ('bpchar' === $type) {
             return mb_rtrim($value, ' ');
+        }
+
+        // "9:30", as a form gives it, comes back as "09:30:00"; SQLite keeps the text
+        if ('time' === $type && 'sqlite' !== $this->connection->getDriverName() && 1 === preg_match('/^(-?)(\d{1,3}):(\d{2})(?::(\d{2})(\.\d+)?)?$/D', $value, $time)) {
+            return \sprintf('%s%02d:%s:%s', $time[1], $time[2], $time[3], $time[4] ?? '00').mb_rtrim($time[5] ?? '', '.0');
         }
 
         $date = $this->date($class, $field, $value);
@@ -195,7 +200,7 @@ final class RevertStore implements RevertStoreInterface
 
     public function isAudited(string $class): bool
     {
-        return $this->provider->hasAuditTable($class);
+        return $this->provider->isAudited($class);
     }
 
     public function history(Reference $object): array
@@ -360,6 +365,8 @@ final class RevertStore implements RevertStoreInterface
         return $this->columns[$table] ??= array_column(array_map(static fn (array $column): array => [
             'name' => $column['name'],
             'type' => mb_strtolower($column['type_name']),
+            // "decimal(10,2)"; a type without its precision keeps every decimal
+            'scale' => 1 === preg_match('/^(?:decimal|numeric)\(\d+(?:,\s*(\d+))?\)/i', $column['type'], $matches) ? (int) ($matches[1] ?? 0) : null,
             'nullable' => $column['nullable'],
             'isGenerated' => null !== ($column['generation'] ?? null),
             // MariaDB writes the absence of a default value "NULL", as SQLite and PostgreSQL ("NULL::…") do an explicit one

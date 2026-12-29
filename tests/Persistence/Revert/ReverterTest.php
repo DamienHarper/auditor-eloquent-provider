@@ -13,6 +13,7 @@ use DH\Auditor\Provider\Eloquent\Persistence\Reader\Reader;
 use DH\Auditor\Provider\Eloquent\Persistence\Revert\Reverter;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Revert\Customer;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Revert\Invoice;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Revert\InvoiceLabel;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Revert\Label;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Revert\Level;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Revert\Line;
@@ -451,6 +452,67 @@ final class ReverterTest extends TestCase
 
         $this->assertSame([['unsupported', null]], $this->obstacles($plan));
         $this->assertSame('App\Models\Bill#'.$entry->objectId, (string) $plan->obstacles[0]->object);
+    }
+
+    /**
+     * The revert would leave no entry.
+     */
+    #[TestWith(['model'])]
+    #[TestWith(['auditor'])]
+    public function testAModelWhoseAuditIsDisabledIsAnObstacle(string $disabled): void
+    {
+        $invoice = Invoice::create(['number' => 'F1']);
+        $transaction = $this->transaction(static fn () => $invoice->update(['number' => 'F2']));
+        match ($disabled) {
+            'model' => $this->provider->getConfiguration()->disableAuditFor(Invoice::class),
+            'auditor' => $this->provider->getAuditor()->getConfiguration()->disable(),
+        };
+
+        $this->assertSame([['unsupported', null]], $this->obstacles($this->reverter()->plan($transaction, ConflictStrategy::Skip)));
+    }
+
+    /**
+     * Every database but SQLite writes them its own way: the entry holds the values that the application gave.
+     */
+    #[TestWith(['9:30', '9:30:00'])]
+    #[TestWith(['09:30:15', '09:30:15'])]
+    public function testATimeAndADecimalThatTheDatabaseWritesItsOwnWay(string $time, string $stored): void
+    {
+        $line = Line::create(['starts_at' => '08:00', 'rate' => 1.5]);
+        $transaction = $this->transaction(static fn () => $line->update(['starts_at' => $time, 'rate' => 100 / 3]));
+        $this->reverter()->revert($transaction);
+        $this->assertSame(['08:00', 1.5], [mb_substr((string) Line::findOrFail($line->id)->starts_at, 0, 5), (float) Line::findOrFail($line->id)->rate]);
+
+        $transaction = $this->transaction(static fn () => Line::create(['starts_at' => $time, 'rate' => 100 / 3]));
+        $this->reverter()->revert($transaction);
+        $this->assertSame(1, Line::count());
+
+        $line = Line::create(['starts_at' => $time]);
+        $transaction = $this->transaction(static fn () => $line->delete());
+        $this->reverter()->revert($transaction);
+        $this->assertStringContainsString(mb_rtrim($stored, ':0'), (string) Line::findOrFail($line->id)->starts_at);
+    }
+
+    /**
+     * Eloquent does not tell it: attach() ignores it, detach() returns 0.
+     */
+    #[TestWith(['creating'])]
+    #[TestWith(['deleting'])]
+    public function testAListenerMayRefuseALink(string $event): void
+    {
+        [$invoice, $label] = [Invoice::create(['number' => 'F1']), Label::create(['name' => 'A'])];
+        $attached = $this->transaction(static fn () => $invoice->labels()->attach($label->id));
+        $transaction = 'deleting' === $event ? $attached : $this->transaction(static fn () => $invoice->labels()->detach($label->id));
+        InvoiceLabel::{$event}(static fn (): bool => false);
+
+        try {
+            $this->reverter()->revert($transaction);
+            $this->fail('A listener refused the change.');
+        } catch (RevertException $exception) {
+            $this->assertSame([['rejected', null]], $this->obstacles($exception->plan));
+        }
+
+        $this->assertSame('deleting' === $event ? 1 : 0, $invoice->labels()->count());
     }
 
     /**
@@ -954,6 +1016,8 @@ final class ReverterTest extends TestCase
             $table->string('currency')->nullable();
             $table->string('unit');
             $table->timestampTz('paid_at')->nullable();
+            $table->time('starts_at')->nullable();
+            $table->decimal('rate', 8, 2)->nullable();
         });
         $schema->create('invoice_label', static function (Blueprint $table): void {
             $table->foreignId('invoice_id')->constrained('invoices');

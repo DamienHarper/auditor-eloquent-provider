@@ -453,8 +453,8 @@ final readonly class Reverter implements ReverterInterface
     }
 
     /**
-     * The objects whose class is not a model any more (renamed, removed), or not an audited one, and whose entries are read
-     * with the ones of another model of their table: they would be left out, or reverted without an entry.
+     * The objects whose class is not a model any more (renamed, removed), or not an audited one (disabled, or whose entries are read
+     * with the ones of another model of their table): they would be left out, or reverted without an entry.
      *
      * @param list<Entry> $entries
      *
@@ -465,7 +465,7 @@ final readonly class Reverter implements ReverterInterface
         $obstacles = [];
         foreach ($entries as $entry) {
             $object = self::source($entry);
-            if ($object instanceof Reference && !$this->provider->hasAuditTable($object->class)) {
+            if ($object instanceof Reference && !$this->provider->isAudited($object->class)) {
                 $obstacles[(string) $object] = new Obstacle(ObstacleKind::Unsupported, $object, \sprintf('%s: its class is not an audited model any more.', $object));
             }
         }
@@ -628,12 +628,11 @@ final readonly class Reverter implements ReverterInterface
             case OperationKind::Link:
                 $store->relation($model, (string) $operation->field)?->attach($operation->target?->id);
 
-                return true;
+                // attach() does not tell that a listener of the pivot refused it
+                return $operation->target instanceof Reference && 0 < $store->countLinks($operation->object, (string) $operation->field, $operation->target);
 
             case OperationKind::Unlink:
-                $store->relation($model, (string) $operation->field)?->detach([$operation->target?->id]);
-
-                return true;
+                return 0 < $store->relation($model, (string) $operation->field)?->detach([$operation->target?->id]);
         }
     }
 
