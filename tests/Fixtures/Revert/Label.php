@@ -6,6 +6,7 @@ namespace DH\Auditor\Provider\Eloquent\Tests\Fixtures\Revert;
 
 use Illuminate\Database\Eloquent\Concerns\HasUlids;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
 
 /**
@@ -21,4 +22,9 @@ class Label extends Model
     protected $table = 'labels';
 
     protected $guarded = [];
+
+    public function invoices(): BelongsToMany
+    {
+        return $this->belongsToMany(Invoice::class, 'invoice_label')->using(InvoiceLabel::class);
+    }
 }

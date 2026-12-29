@@ -20,6 +20,7 @@ use DH\Auditor\Revert\Field;
 use DH\Auditor\Revert\Obstacle;
 use DH\Auditor\Revert\ObstacleKind;
 use DH\Auditor\Revert\OperationKind;
+use DH\Auditor\Revert\OperationSorter;
 use DH\Auditor\Revert\Reference;
 use DH\Auditor\Revert\ReverterInterface;
 use DH\Auditor\Revert\RevertOperation;
@@ -306,17 +307,20 @@ final readonly class Reverter implements ReverterInterface
 
         array_push($operations['unlink'], ...$this->unlinkDeleted($store, $entries, $operations['delete']));
 
-        // a model is created after the ones it refers to, and deleted before them
-        $deletions = array_reverse(self::sort($operations['delete'], static fn (RevertOperation $operation): array => $operation->previous));
+        $sorter = new OperationSorter($store);
+        [$deletions, $emptied] = $sorter->deletions($operations['delete']);
+        [$creations, $completed] = $sorter->creations($operations['create']);
         [$firstDeletions, $deletions] = self::partition($deletions, self::previousReferences([...$operations['restore'], ...$operations['update']]));
         $created = array_fill_keys(array_map(static fn (RevertOperation $operation): string => (string) $operation->object, $operations['create']), true);
         $isIndependent = static fn (RevertOperation $operation): bool => array_all($operation->values, static fn (mixed $value): bool => !$value instanceof Reference || !isset($created[(string) $value]));
         $plan = new RevertPlan($plan->transactionIds, [
             ...$operations['unlink'],
+            ...$emptied,
             // what can go first leaves its unique values to the models created again
             ...$firstDeletions,
             ...array_filter($operations['update'], $isIndependent),
-            ...self::sort($operations['create'], static fn (RevertOperation $operation): array => $operation->values),
+            ...$creations,
+            ...$completed,
             ...$operations['restore'],
             ...array_filter($operations['update'], static fn (RevertOperation $operation): bool => !$isIndependent($operation)),
             ...$operations['link'],
@@ -351,20 +355,22 @@ final readonly class Reverter implements ReverterInterface
     private function unlinkDeleted(RevertStore $store, array $entries, array $deletions): array
     {
         $deleted = [];
+        $isKept = [];
         foreach ($deletions as $deletion) {
-            $model = $store->find($deletion->object);
-            // a soft deleted model keeps its links
-            if ($model instanceof Model && null === $store->deletedAtColumn($model)) {
-                $deleted[(string) $deletion->object] = $deletion;
-            }
+            $key = (string) $deletion->object;
+            $deleted[$key] = $deletion;
+            $isKept[$key] = null !== $store->softDeleteField($deletion->object->class);
         }
 
         $operations = [];
         foreach ($entries as $entry) {
-            $deletion = $deleted[(string) self::source($entry)] ?? null;
+            $source = (string) self::source($entry);
+            $deletion = $deleted[$source] ?? null;
             $target = Reference::fromSummary($entry->getDiffTarget());
             $field = $entry->getDiffSource()['field'] ?? null;
             if (null !== $deletion && TransactionType::Associate->value === $entry->type && $target instanceof Reference && \is_string($field)
+                // a soft deleted model keeps its links with the ones that stay
+                && !($isKept[$source] && ($isKept[(string) $target] ?? true))
                 && $store->countLinks($deletion->object, $field, $target) > 0
             ) {
                 $operations[$deletion->object.'.'.$field.'.'.$target] = new RevertOperation(OperationKind::Unlink, $deletion->object, $deletion->label, field: $field, target: $target);
@@ -372,41 +378,6 @@ final readonly class Reverter implements ReverterInterface
         }
 
         return array_values($operations);
-    }
-
-    /**
-     * The operations, each after the ones on the objects that its values refer to.
-     *
-     * @param list<RevertOperation>                           $operations
-     * @param \Closure(RevertOperation): array<string, mixed> $values
-     *
-     * @return list<RevertOperation>
-     */
-    private static function sort(array $operations, \Closure $values): array
-    {
-        $byObject = [];
-        foreach ($operations as $operation) {
-            $byObject[(string) $operation->object] = $operation;
-        }
-
-        $sorted = [];
-        $visit = static function (RevertOperation $operation) use (&$visit, &$byObject, &$sorted, $values): void {
-            unset($byObject[(string) $operation->object]);
-            foreach ($values($operation) as $value) {
-                $target = $value instanceof Reference ? $byObject[(string) $value] ?? null : null;
-                if ($target instanceof RevertOperation) {
-                    $visit($target);
-                }
-            }
-
-            $sorted[] = $operation;
-        };
-
-        while ([] !== $byObject) {
-            $visit(reset($byObject));
-        }
-
-        return $sorted;
     }
 
     /**
@@ -559,8 +530,7 @@ final readonly class Reverter implements ReverterInterface
             foreach ($store->foreignKeys($table) as $column => [$foreignTable, $foreignColumn]) {
                 foreach ($deleted[$foreignTable] ?? [] as [$object, $model]) {
                     $query = $connection->table($table)->where($column, $model->getAttributes()[$foreignColumn] ?? null);
-                    self::withoutPlanned($query, $store, $plan, $table, $column);
-                    if ($query->exists()) {
+                    if (self::isLeft($query, $store, $plan, $table, $column)) {
                         $obstacles[] = new Obstacle(ObstacleKind::Referenced, $object, \sprintf('%s: a row of the table "%s" (%s) refers to it, it cannot be deleted.', $object, $table, $column));
                     }
                 }
@@ -569,11 +539,14 @@ final readonly class Reverter implements ReverterInterface
     }
 
     /**
-     * Leaves out the rows of a table that the plan deletes, or makes refer to something else.
+     * Whether some rows of a table stay, once the plan has deleted the others or made them refer to something else.
      */
-    private static function withoutPlanned(Builder $query, RevertStore $store, RevertPlan $plan, string $table, string $column): void
+    private static function isLeft(Builder $query, RevertStore $store, RevertPlan $plan, string $table, string $column): bool
     {
         $keys = [];
+
+        /** @var array<string, array{string, string, array<string, true>}> $links the pairs that the plan unlinks, by columns */
+        $links = [];
         foreach ($plan->operations as $operation) {
             $model = $store->find($operation->object);
             if (!$model instanceof Model) {
@@ -583,9 +556,9 @@ final readonly class Reverter implements ReverterInterface
             if (OperationKind::Unlink === $operation->kind) {
                 $relation = $store->relation($model, (string) $operation->field);
                 if ($relation?->getTable() === $table) {
-                    $query->whereNot(static fn (Builder $query): Builder => $query
-                        ->where($relation->getForeignPivotKeyName(), $model->getAttribute($relation->getParentKeyName()))
-                        ->where($relation->getRelatedPivotKeyName(), $operation->target?->id));
+                    $columns = [$relation->getForeignPivotKeyName(), $relation->getRelatedPivotKeyName()];
+                    $links[implode("\0", $columns)] ??= [...$columns, []];
+                    $links[implode("\0", $columns)][2][self::pair($model->getAttribute($relation->getParentKeyName()), $operation->target?->id)] = true;
                 }
             } elseif ($model->getTable() === $table && (OperationKind::Delete === $operation->kind ? null === $store->deletedAtColumn($model) : \array_key_exists($column, $operation->values))) {
                 $keys[$model->getKeyName()][] = $model->getKey();
@@ -597,6 +570,25 @@ final readonly class Reverter implements ReverterInterface
                 $query->whereNotIn($keyName, $chunk);
             }
         }
+
+        if ([] === $links) {
+            return $query->exists();
+        }
+
+        // compared here: a condition for each pair is more than a database accepts
+        foreach ($query->cursor() as $row) {
+            $row = (array) $row;
+            if (!array_any($links, static fn (array $link): bool => isset($link[2][self::pair($row[$link[0]] ?? null, $row[$link[1]] ?? null)]))) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static function pair(mixed $parent, mixed $related): string
+    {
+        return (\is_scalar($parent) ? $parent : '')."\0".(\is_scalar($related) ? $related : '');
     }
 
     /**
@@ -618,7 +610,13 @@ final readonly class Reverter implements ReverterInterface
                 return $model->save();
 
             case OperationKind::Restore:
+                // the application may have restored it with another one
+                $model->refresh();
                 $this->fill($store, $operation->object, $model, $operation->values);
+
+                if (null === $model->getAttribute((string) $store->deletedAtColumn($model))) {
+                    return $model->save();
+                }
 
                 return method_exists($model, 'restore') && false !== $model->restore();
 

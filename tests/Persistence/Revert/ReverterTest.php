@@ -369,6 +369,123 @@ final class ReverterTest extends TestCase
     }
 
     /**
+     * As a model that restores its children, which the action deleted too.
+     */
+    public function testAModelThatAListenerRestoresIsRestoredOnce(): void
+    {
+        [$first, $second] = [Label::create(['name' => 'a']), Label::create(['name' => 'b'])];
+        $transaction = $this->transaction(static function () use ($first, $second): void {
+            $second->update(['name' => 'c']);
+            $second->delete();
+            $first->delete();
+        });
+        Label::restoring(static function (Label $label) use ($first, $second): void {
+            if ($label->id === $first->id) {
+                Label::withTrashed()->find($second->id)?->restore();
+            }
+        });
+
+        $this->reverter()->revert($transaction);
+
+        $this->assertSame(['b', null], [$second->fresh()->name, $second->fresh()->deleted_at]);
+        $diffs = array_map(static fn (Entry $entry): array => array_keys($entry->getDiffs()), new Reader($this->provider)->createQuery(Label::class, ['object_id' => $second->id, 'page_size' => 2])->resetOrderBy()->addOrderBy('id', 'DESC')->execute());
+        $this->assertSame([['name'], ['deleted_at']], $diffs);
+    }
+
+    /**
+     * No order of the queries allows it, without emptying a reference.
+     */
+    #[TestWith([true])]
+    #[TestWith([false])]
+    public function testModelsThatReferToEachOther(bool $snapshot): void
+    {
+        $invoices = [];
+        $creation = $this->transaction(static function () use (&$invoices): void {
+            $first = Invoice::create(['number' => 'F1']);
+            $second = Invoice::create(['number' => 'F2', 'corrects_id' => $first->id]);
+            $first->update(['corrects_id' => $second->id]);
+            $invoices = [$first, $second];
+        });
+        $rows = Manager::table('invoices')->orderBy('id')->get()->toJson();
+
+        $plan = $this->reverter()->revert($creation);
+
+        $this->assertSame(['update', 'delete', 'delete'], array_column($this->summary($plan), 0));
+        $this->assertSame(0, Manager::table('invoices')->count());
+
+        // the revert is an action that deleted them
+        $plan = $this->reverter()->revert((string) $this->lastEntry(Invoice::class)?->transactionId);
+        $this->assertSame(['create', 'create', 'update'], array_column($this->summary($plan), 0));
+        $this->assertSame($rows, Manager::table('invoices')->orderBy('id')->get()->toJson());
+    }
+
+    /**
+     * The row of the soft deleted one stays.
+     */
+    public function testASoftDeletedModelLeavesTheOnesDeletedWithIt(): void
+    {
+        $label = null;
+        $transaction = $this->transaction(function () use (&$label): void {
+            $label = Label::create(['name' => 'late', 'customer_id' => $this->customer()->id]);
+            $label->invoices()->attach(Invoice::create(['number' => 'F1'])->id);
+        });
+
+        $plan = $this->reverter()->revert($transaction);
+
+        $this->assertSame([], $plan->obstacles);
+        $this->assertSame([0, 0, 0], [Manager::table('customers')->count(), Manager::table('invoices')->count(), Manager::table('invoice_label')->count()]);
+        $label = Label::withTrashed()->find($label?->id);
+        $this->assertSame([true, null], [$label?->trashed(), $label?->customer_id]);
+
+        $this->reverter()->revert((string) $this->lastEntry(Label::class)?->transactionId, ConflictStrategy::Skip);
+        $this->assertSame([1, 1, 1], [Label::query()->whereNotNull('customer_id')->count(), Manager::table('invoices')->count(), Manager::table('invoice_label')->count()]);
+    }
+
+    public function testASoftDeletedModelKeepsItsLinks(): void
+    {
+        $invoice = Invoice::create(['number' => 'F1']);
+        $transaction = $this->transaction(static fn () => Label::create(['name' => 'late'])->invoices()->attach($invoice->id));
+
+        $plan = $this->reverter()->revert($transaction);
+
+        $this->assertSame([['delete', 'Label', []]], $this->summary($plan));
+        $this->assertSame(1, Manager::table('invoice_label')->count());
+    }
+
+    public function testAModelLinkedToManyOthers(): void
+    {
+        $ids = array_map(static fn (int $i): string => \sprintf('01ARZ3NDEKTSV4RRFFQ69G%04d', $i), range(1, 1_100));
+        foreach (array_chunk($ids, 100) as $chunk) {
+            Manager::table('labels')->insert(array_map(static fn (string $id): array => ['id' => $id, 'name' => $id], $chunk));
+        }
+
+        $invoice = null;
+        $transaction = $this->transaction(static function () use ($ids, &$invoice): void {
+            $invoice = Invoice::create(['number' => 'F1']);
+            $invoice->labels()->attach($ids);
+        });
+
+        $this->assertSame([], $this->reverter()->plan($transaction)->obstacles);
+
+        Manager::table('labels')->insert(['id' => '01ARZ3NDEKTSV4RRFFQ69G9999', 'name' => 'since']);
+        Manager::table('invoice_label')->insert(['invoice_id' => $invoice?->id, 'label_id' => '01ARZ3NDEKTSV4RRFFQ69G9999']);
+        $this->assertSame(['referenced'], array_column($this->obstacles($this->reverter()->plan($transaction)), 0));
+    }
+
+    /**
+     * SQLite keeps the text, which the queries of the application look for.
+     */
+    public function testADateIsWrittenAsItWas(): void
+    {
+        $line = Line::create(['unit' => 'h', 'day' => '2026-01-02']);
+        $transaction = $this->transaction(static fn () => $line->update(['day' => '2026-02-03']));
+
+        $this->reverter()->revert($transaction);
+
+        $this->assertSame('2026-01-02', Manager::table('lines')->value('day'));
+    }
+
+    /**
      * The entries write {} and [] the same way, but the snapshot of a removal holds the text of the document.
      */
     #[TestWith([true])]
@@ -1045,6 +1162,7 @@ final class ReverterTest extends TestCase
         $schema->create('labels', static function (Blueprint $table): void {
             $table->ulid('id')->primary();
             $table->string('name');
+            $table->foreignId('customer_id')->nullable()->constrained('customers');
             $table->softDeletes();
         });
         $schema->create('lines', static function (Blueprint $table): void {
@@ -1060,6 +1178,7 @@ final class ReverterTest extends TestCase
             $table->timestampTz('paid_at')->nullable();
             $table->time('starts_at')->nullable();
             $table->decimal('rate', 8, 2)->nullable();
+            $table->date('day')->nullable();
         });
         $schema->create('invoice_label', static function (Blueprint $table): void {
             $table->foreignId('invoice_id')->constrained('invoices');

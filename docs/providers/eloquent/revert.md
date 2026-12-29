@@ -53,6 +53,10 @@ offering them the revert, which ignores the roles and the read scope.
 - The order of the creations and of the deletions follows the **foreign keys of the database**, which also tell the
   references to a row that does not exist any more, and the rows that refer to a model to delete. Without foreign keys,
   none of this is checked.
+- When models refer to each other, no order works: the plan has an `update` that empties a nullable reference before the
+  deletions, or fills it after the creations. A soft deleted model keeps its row, so its nullable references to the
+  models really deleted are emptied too, and its links to them removed; one that is mandatory, or not audited, prevents the revert
+  (`Referenced`).
 - A generated key is written as it was. The auto-increment or the sequence does not move. A generated column
   (`storedAs()`, `virtualAs()`) is left to the database.
 - What can be deleted first is: a model that the action replaced by another one with the same unique value comes back.

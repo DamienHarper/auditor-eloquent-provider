@@ -164,8 +164,13 @@ final class RevertStore implements RevertStoreInterface
             return mb_rtrim($value, ' ');
         }
 
-        // "9:30", as a form gives it, comes back as "09:30:00"; SQLite keeps the text
-        if ('time' === $type && 'sqlite' !== $this->connection->getDriverName() && 1 === preg_match('/^(-?)(\d{1,3}):(\d{2})(?::(\d{2})(\.\d+)?)?$/D', $value, $time)) {
+        if ('sqlite' === $this->connection->getDriverName()) {
+            // it keeps the text of a time or a date: another one would not be found by the queries of the application
+            return $value;
+        }
+
+        // "9:30", as a form gives it, comes back as "09:30:00"
+        if ('time' === $type && 1 === preg_match('/^(-?)(\d{1,3}):(\d{2})(?::(\d{2})(\.\d+)?)?$/D', $value, $time)) {
             return \sprintf('%s%02d:%s:%s', $time[1], $time[2], $time[3], $time[4] ?? '00').mb_rtrim($time[5] ?? '', '.0');
         }
 
@@ -179,7 +184,7 @@ final class RevertStore implements RevertStoreInterface
             return self::withoutZeros($date->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d H:i:s.u')).'+00:00';
         }
 
-        return 'date' === $type && 'sqlite' !== $this->connection->getDriverName()
+        return 'date' === $type
             ? $date->format('Y-m-d')
             : self::withoutZeros($date->format('Y-m-d H:i:s.u'));
     }
