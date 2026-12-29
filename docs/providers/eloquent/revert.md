@@ -85,6 +85,8 @@ They add to the [limits that do not depend on the provider](https://damienharper
   default value of the model (`$attributes`), and the plan tells it (`UnknownState`). A column with a default value **in
   the database** takes that value instead, and the plan tells it too: the entries of a creation leave out both the
   columns that were null and the ones that the application did not give.
+- A column whose default value is in the database, given an explicit `null` at the creation, looks like one that the
+  database filled: the entry of the creation tells neither (a snapshot does).
 - A column that the database filled with its default value, and that the application changed before it read the model again
   (`Order::create([…])`, then `update()` on the same instance), is not put back (`UnreadableValue`): Eloquent does not
   know that value, its entry holds `null`.

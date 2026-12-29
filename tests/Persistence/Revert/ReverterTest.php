@@ -12,6 +12,7 @@ use DH\Auditor\Model\Entry;
 use DH\Auditor\Provider\Eloquent\Persistence\Reader\Reader;
 use DH\Auditor\Provider\Eloquent\Persistence\Revert\Reverter;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Resolver\CategoryLabelResolver;
+use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Revert\CastLabel;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Revert\Customer;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Revert\Invoice;
 use DH\Auditor\Provider\Eloquent\Tests\Fixtures\Revert\InvoiceLabel;
@@ -450,6 +451,36 @@ final class ReverterTest extends TestCase
 
         $this->assertSame([['delete', 'Label', []]], $this->summary($plan));
         $this->assertSame(1, Manager::table('invoice_label')->count());
+    }
+
+    public function testALinkOfAModelWhoseKeyIsAnObject(): void
+    {
+        $this->provider->getConfiguration()->setEntities(array_fill_keys([CastLabel::class, Invoice::class], ['enabled' => true]));
+        $this->transaction(static fn () => CastLabel::create(['name' => 'late'])->invoices()->attach(Invoice::create(['number' => 'F1'])->id));
+
+        $plan = $this->reverter()->revert((string) $this->lastEntry(Invoice::class)?->transactionId);
+
+        $this->assertSame(['unlink', 'delete', 'delete'], array_column($this->summary($plan), 0));
+        $this->assertSame(0, Manager::table('invoice_label')->count());
+    }
+
+    /**
+     * The reference that is written last does not move them.
+     */
+    public function testTheDatesOfModelsThatReferToEachOther(): void
+    {
+        [$first, $second] = [$this->customer(), $this->customer('Bob')];
+        $first->update(['sponsor_id' => $second->id, 'updated_at' => '2020-01-01 00:00:00']);
+        $second->update(['sponsor_id' => $first->id, 'updated_at' => '2020-01-01 00:00:00']);
+        $transaction = $this->transaction(static function () use ($first, $second): void {
+            $first->refresh()->update(['sponsor_id' => null, 'updated_at' => '2020-01-01 00:00:00']);
+            $second->delete();
+            $first->delete();
+        });
+
+        $this->reverter()->revert($transaction, ConflictStrategy::Skip);
+
+        $this->assertSame([[$second->id, '2020-01-01 00:00:00'], [$first->id, '2020-01-01 00:00:00']], Manager::table('customers')->orderBy('id')->get()->map(static fn (object $row): array => [$row->sponsor_id, $row->updated_at])->all());
     }
 
     public function testAModelLinkedToManyOthers(): void
@@ -1150,6 +1181,7 @@ final class ReverterTest extends TestCase
             $table->integer('points')->nullable()->default(5);
             $table->string('note')->nullable();
             $table->string('nickname')->default('');
+            $table->foreignId('sponsor_id')->nullable()->constrained('customers');
             $table->timestamps();
         });
         $schema->create('invoices', static function (Blueprint $table): void {

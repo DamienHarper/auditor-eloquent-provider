@@ -558,7 +558,7 @@ final readonly class Reverter implements ReverterInterface
                 if ($relation?->getTable() === $table) {
                     $columns = [$relation->getForeignPivotKeyName(), $relation->getRelatedPivotKeyName()];
                     $links[implode("\0", $columns)] ??= [...$columns, []];
-                    $links[implode("\0", $columns)][2][self::pair($model->getAttribute($relation->getParentKeyName()), $operation->target?->id)] = true;
+                    $links[implode("\0", $columns)][2][self::pair($model->getAttributes()[$relation->getParentKeyName()] ?? null, $operation->target?->id)] = true;
                 }
             } elseif ($model->getTable() === $table && (OperationKind::Delete === $operation->kind ? null === $store->deletedAtColumn($model) : \array_key_exists($column, $operation->values))) {
                 $keys[$model->getKeyName()][] = $model->getKey();
@@ -606,8 +606,15 @@ final readonly class Reverter implements ReverterInterface
         switch ($operation->kind) {
             case OperationKind::Update:
                 $this->fill($store, $operation->object, $model, $operation->values);
+                $timestamps = $model->timestamps;
+                // created again by the plan, with its dates
+                $model->timestamps = $timestamps && !$model->wasRecentlyCreated;
 
-                return $model->save();
+                try {
+                    return $model->save();
+                } finally {
+                    $model->timestamps = $timestamps;
+                }
 
             case OperationKind::Restore:
                 // the application may have restored it with another one

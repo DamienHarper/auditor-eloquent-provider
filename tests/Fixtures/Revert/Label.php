@@ -25,6 +25,6 @@ class Label extends Model
 
     public function invoices(): BelongsToMany
     {
-        return $this->belongsToMany(Invoice::class, 'invoice_label')->using(InvoiceLabel::class);
+        return $this->belongsToMany(Invoice::class, 'invoice_label', 'label_id', 'invoice_id')->using(InvoiceLabel::class);
     }
 }
