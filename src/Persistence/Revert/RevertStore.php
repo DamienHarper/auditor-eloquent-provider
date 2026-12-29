@@ -6,6 +6,7 @@ namespace DH\Auditor\Provider\Eloquent\Persistence\Revert;
 
 use DH\Auditor\Integrity\EntryHasher;
 use DH\Auditor\Model\Entry;
+use DH\Auditor\Model\TransactionType;
 use DH\Auditor\Provider\Eloquent\Auditing\Transaction\AuditTrait;
 use DH\Auditor\Provider\Eloquent\Configuration;
 use DH\Auditor\Provider\Eloquent\EloquentProvider;
@@ -18,6 +19,7 @@ use DH\Auditor\Revert\ObjectState;
 use DH\Auditor\Revert\Obstacle;
 use DH\Auditor\Revert\ObstacleKind;
 use DH\Auditor\Revert\Reference;
+use DH\Auditor\Revert\RevertOperation;
 use DH\Auditor\Revert\RevertStoreInterface;
 use Illuminate\Database\Connection;
 use Illuminate\Database\Eloquent\Model;
@@ -61,6 +63,9 @@ final class RevertStore implements RevertStoreInterface
 
     /** @var array<string, list<Entry>> entries read by history(), by class */
     private array $history = [];
+
+    /** @var array<string, array<string, list<string>>> JSON documents of the snapshots of the removals, by object and column */
+    private array $documents = [];
 
     /**
      * @param array<string, true> $objects the objects of the entries ("Class#id"), as keys
@@ -202,6 +207,23 @@ final class RevertStore implements RevertStoreInterface
         $this->history[$object->class] = [...$this->history[$object->class] ?? [], ...$entries];
 
         return $entries;
+    }
+
+    /**
+     * Keeps the text of the JSON documents that the snapshots of the removals of an object hold.
+     *
+     * @param list<Entry> $entries
+     */
+    public function keepDocuments(Reference $object, array $entries): void
+    {
+        foreach ($entries as $entry) {
+            foreach (TransactionType::Remove->value === $entry->type ? $entry->getDiffs() : [] as $name => $change) {
+                $document = \is_array($change) ? $change['old'] ?? null : null;
+                if (\is_string($document) && \is_array(self::decodeJson($document))) {
+                    $this->documents[(string) $object][(string) $name][] = $document;
+                }
+            }
+        }
     }
 
     /**
@@ -384,7 +406,7 @@ final class RevertStore implements RevertStoreInterface
     /**
      * A value of the plan, as the database takes it.
      */
-    public function rawValue(Model $model, string $column, mixed $value): mixed
+    public function rawValue(Reference $object, Model $model, string $column, mixed $value): mixed
     {
         if ($value instanceof Reference) {
             $value = $value->id;
@@ -396,11 +418,28 @@ final class RevertStore implements RevertStoreInterface
             return $value;
         }
 
-        $current = $model->getAttributes()[$column] ?? null;
-        $current = \is_string($current) ? json_decode($current) : null;
-        $value = [] === $value && 'object' === ($model->getCasts()[$column] ?? null) ? new \stdClass() : self::withEmptyObjects($value, $current);
+        $value = [] === $value && 'object' === ($model->getCasts()[$column] ?? null) ? new \stdClass() : self::withEmptyObjects($value, $this->document($object, $model, $column, $value));
 
         return json_encode($value, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION);
+    }
+
+    /**
+     * The columns of an operation cast to an object where nothing tells an empty object from an empty list: the entries
+     * write both the same way.
+     *
+     * @return list<string>
+     */
+    public function uncertainDocuments(RevertOperation $operation): array
+    {
+        $model = $this->find($operation->object) ?? $this->prototype($operation->object->class);
+        $names = [];
+        foreach ($operation->values as $name => $value) {
+            if ($model instanceof Model && \is_array($value) && [] !== $value && 'object' === ($model->getCasts()[$name] ?? null) && self::isUncertain($value, $this->document($operation->object, $model, $name, $value))) {
+                $names[] = $name;
+            }
+        }
+
+        return $names;
     }
 
     /**
@@ -460,6 +499,39 @@ final class RevertStore implements RevertStoreInterface
         }
 
         return $value;
+    }
+
+    /**
+     * Whether a document holds an empty list or object that the other one does not tell.
+     */
+    private static function isUncertain(mixed $value, mixed $current): bool
+    {
+        if ([] === $value) {
+            return !\is_array($current) && !$current instanceof \stdClass;
+        }
+
+        $current = \is_object($current) || \is_array($current) ? (array) $current : [];
+
+        return \is_array($value) && array_any($value, static fn (mixed $item, int|string $key): bool => self::isUncertain($item, $current[$key] ?? null));
+    }
+
+    /**
+     * What tells the empty objects of a document that the entries hold as arrays: the snapshot of a removal, which holds
+     * its text, or else the current document.
+     *
+     * @param array<array-key, mixed> $value
+     */
+    private function document(Reference $object, Model $model, string $column, array $value): mixed
+    {
+        foreach ($this->documents[(string) $object][$column] ?? [] as $json) {
+            if (self::decodeJson($json) === $value) {
+                return json_decode($json);
+            }
+        }
+
+        $current = $model->getAttributes()[$column] ?? null;
+
+        return \is_string($current) ? json_decode($current) : null;
     }
 
     private static function withoutZeros(string $date): string

@@ -25,9 +25,11 @@ use DH\Auditor\Revert\ReverterInterface;
 use DH\Auditor\Revert\RevertOperation;
 use DH\Auditor\Revert\RevertPlan;
 use DH\Auditor\Revert\RevertPlanner;
+use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Database\Connection;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Query\Builder;
+use Illuminate\Events\NullDispatcher;
 
 /**
  * Reverts whole actions: the models a transaction created are deleted, the ones it deleted are created again with
@@ -238,7 +240,15 @@ final readonly class Reverter implements ReverterInterface
             $objects[(string) self::source($entry)] = true;
         }
 
-        return new RevertStore($this->provider, $connection, $objects, $lock);
+        $store = new RevertStore($this->provider, $connection, $objects, $lock);
+        foreach ($entries as $entry) {
+            $object = self::source($entry);
+            if ($object instanceof Reference) {
+                $store->keepDocuments($object, [$entry]);
+            }
+        }
+
+        return $store;
     }
 
     /**
@@ -277,11 +287,15 @@ final readonly class Reverter implements ReverterInterface
         }
 
         $entries = array_merge(...array_values($read));
+        $obstacles = $this->notAudited($entries);
+        if ([] !== $obstacles) {
+            return new RevertPlan($transactionIds, [], $obstacles);
+        }
+
         $plan = new RevertPlanner($store)->plan($entries, $transactionIds, $strategy);
         // the planner read the history of the deleted objects
         $plan = $plan->with($store->altered([]));
 
-        $obstacles = [];
         $notices = [];
 
         /** @var array<string, list<RevertOperation>> $operations */
@@ -311,10 +325,14 @@ final readonly class Reverter implements ReverterInterface
 
         foreach ($plan->operations as $operation) {
             match ($operation->kind) {
-                OperationKind::Create => $this->checkCreated($store, $operation, $obstacles, $notices),
+                OperationKind::Create => $this->checkCreated($store, $operation, $plan, $obstacles, $notices),
                 OperationKind::Link => $this->checkLinked($store, $operation, $notices),
                 default => null,
             };
+
+            foreach ($store->uncertainDocuments($operation) as $name) {
+                $notices[] = new Obstacle(ObstacleKind::UnknownState, $operation->object, \sprintf('%s (%s): its audit entries write an empty list and an empty object the same way, it holds an empty list.', $operation->object, $name), $name);
+            }
         }
 
         $this->checkReferrers($store, $plan, $obstacles);
@@ -435,6 +453,27 @@ final readonly class Reverter implements ReverterInterface
     }
 
     /**
+     * The objects whose class is not a model any more (renamed, removed), or not an audited one, and whose entries are read
+     * with the ones of another model of their table: they would be left out, or reverted without an entry.
+     *
+     * @param list<Entry> $entries
+     *
+     * @return list<Obstacle>
+     */
+    private function notAudited(array $entries): array
+    {
+        $obstacles = [];
+        foreach ($entries as $entry) {
+            $object = self::source($entry);
+            if ($object instanceof Reference && !$this->provider->hasAuditTable($object->class)) {
+                $obstacles[(string) $object] = new Obstacle(ObstacleKind::Unsupported, $object, \sprintf('%s: its class is not an audited model any more.', $object));
+            }
+        }
+
+        return array_values($obstacles);
+    }
+
+    /**
      * The values of the generated columns, which a snapshot holds, are written by the database.
      */
     private static function withoutGenerated(RevertStore $store, RevertOperation $operation): RevertOperation
@@ -454,7 +493,7 @@ final readonly class Reverter implements ReverterInterface
      * @param list<Obstacle> $obstacles
      * @param list<Obstacle> $notices
      */
-    private function checkCreated(RevertStore $store, RevertOperation $operation, array &$obstacles, array &$notices): void
+    private function checkCreated(RevertStore $store, RevertOperation $operation, RevertPlan $plan, array &$obstacles, array &$notices): void
     {
         $object = $operation->object;
         $model = $store->prototype($object->class);
@@ -471,6 +510,8 @@ final readonly class Reverter implements ReverterInterface
                 $obstacles[] = new Obstacle(ObstacleKind::MissingValue, $object, \sprintf('%s (%s): it needs a value, which is not in the audit entries.', $object, $name), $name);
             } elseif ($store->isIgnored($model, $name)) {
                 $notices[] = new Obstacle(ObstacleKind::MissingValue, $object, \sprintf('%s (%s): its value is not audited, it is not put back.', $object, $name), $name);
+            } elseif ($column['nullable'] && $column['hasDefault'] && !$column['isGenerated'] && !self::isTold($plan, $object, $name)) {
+                $notices[] = new Obstacle(ObstacleKind::UnknownState, $object, \sprintf('%s (%s): no audit entry mentions it, it comes back with the default value of the database.', $object, $name), $name);
             }
         }
     }
@@ -572,12 +613,12 @@ final readonly class Reverter implements ReverterInterface
 
         switch ($operation->kind) {
             case OperationKind::Update:
-                $this->fill($store, $model, $operation->values);
+                $this->fill($store, $operation->object, $model, $operation->values);
 
                 return $model->save();
 
             case OperationKind::Restore:
-                $this->fill($store, $model, $operation->values);
+                $this->fill($store, $operation->object, $model, $operation->values);
 
                 return method_exists($model, 'restore') && false !== $model->restore();
 
@@ -597,7 +638,9 @@ final readonly class Reverter implements ReverterInterface
     }
 
     /**
-     * Creates a model again with its key, which Eloquent takes for an assigned one the time of the INSERT.
+     * Creates a model again with its key, which Eloquent takes for an assigned one the time of the INSERT. The listeners of
+     * "saving" and "creating" take it for a new model (a slug, a token…): the values of the plan are written back after
+     * them.
      */
     private function create(RevertStore $store, RevertOperation $operation): bool
     {
@@ -605,7 +648,38 @@ final readonly class Reverter implements ReverterInterface
         \assert($prototype instanceof Model);
         $model = $prototype->newInstance();
         $id = $operation->object->id;
-        $this->fill($store, $model, [$model->getKeyName() => 'int' === $model->getKeyType() ? (int) $id : $id] + $operation->values);
+        $this->fill($store, $operation->object, $model, [$model->getKeyName() => 'int' === $model->getKeyType() ? (int) $id : $id] + $operation->values);
+        $values = array_intersect_key($model->getAttributes(), $operation->values + [$model->getKeyName() => true]);
+
+        $dispatcher = Model::getEventDispatcher();
+        if ($dispatcher instanceof Dispatcher) {
+            Model::setEventDispatcher(new class($dispatcher, $model, $values) extends NullDispatcher {
+                /**
+                 * @param array<string, mixed> $values
+                 */
+                public function __construct(Dispatcher $dispatcher, private readonly Model $model, private readonly array $values)
+                {
+                    parent::__construct($dispatcher);
+                }
+
+                #[\Override]
+                public function dispatch($event, $payload = [], $halt = false): ?array
+                {
+                    return $this->dispatcher->dispatch($event, $payload, $halt);
+                }
+
+                #[\Override]
+                public function until($event, $payload = []): mixed
+                {
+                    $result = $this->dispatcher->until($event, $payload);
+                    if (!$this->model->exists) {
+                        $this->model->setRawAttributes([...$this->model->getAttributes(), ...$this->values]);
+                    }
+
+                    return $result;
+                }
+            });
+        }
 
         $incrementing = $model->getIncrementing();
         $model->setIncrementing(false);
@@ -614,6 +688,9 @@ final readonly class Reverter implements ReverterInterface
             $isSaved = $model->save();
         } finally {
             $model->setIncrementing($incrementing);
+            if ($dispatcher instanceof Dispatcher) {
+                Model::setEventDispatcher($dispatcher);
+            }
         }
 
         $store->set($operation->object, $model);
@@ -639,7 +716,7 @@ final readonly class Reverter implements ReverterInterface
             if (null === $value || \array_key_exists($name, $values) || !$field instanceof Field || !$field->nullable
                 || $store->isIgnored($model, $name)
                 // an entry mentions it, without its value
-                || array_any([...$plan->obstacles, ...$plan->notices], static fn (Obstacle $obstacle): bool => $name === $obstacle->field && (string) $object === (string) $obstacle->object)
+                || self::isTold($plan, $object, $name)
             ) {
                 continue;
             }
@@ -652,14 +729,22 @@ final readonly class Reverter implements ReverterInterface
     }
 
     /**
+     * Whether an obstacle or a notice of the plan is about a column.
+     */
+    private static function isTold(RevertPlan $plan, Reference $object, string $name): bool
+    {
+        return array_any([...$plan->obstacles, ...$plan->notices], static fn (Obstacle $obstacle): bool => $name === $obstacle->field && (string) $object === (string) $obstacle->object);
+    }
+
+    /**
      * Writes the raw values of the columns, without the mutators nor the casts of the model.
      *
      * @param array<string, mixed> $values
      */
-    private function fill(RevertStore $store, Model $model, array $values): void
+    private function fill(RevertStore $store, Reference $object, Model $model, array $values): void
     {
         foreach ($values as $name => $value) {
-            $values[$name] = $store->rawValue($model, $name, $value);
+            $values[$name] = $store->rawValue($object, $model, $name, $value);
         }
 
         $model->setRawAttributes([...$model->getAttributes(), ...$values]);

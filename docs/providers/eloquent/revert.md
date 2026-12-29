@@ -79,7 +79,15 @@ They add to the [limits that do not depend on the provider](https://damienharper
 
 - A nullable column that no audit entry mentions was empty when the model was created: it comes back `null`, not with the
   default value of the model (`$attributes`), and the plan tells it (`UnknownState`). A column with a default value **in
-  the database** takes that value instead.
+  the database** takes that value instead, and the plan tells it too: the entries of a creation leave out both the
+  columns that were null and the ones that the application did not give.
+- In a model created again, a column cast to `object` keeps its empty objects with `full_snapshot_on_remove` only. Without
+  it, the entries do not tell `{}` from `[]` inside a document: it comes back as `[]`, and the plan tells it.
+- A model that is not audited any more, or whose class was renamed or removed since, is an obstacle (`Unsupported`) when
+  its entries are read with the ones of another model of the same table. When its audit table is not read any more, nothing
+  tells that it was part of the action.
+- The listeners of `creating` and `saving` run on a model created again, and may fill what the plan does not hold, but
+  they do not replace the values of the plan. On the update of an existing model, they have the last word.
 - A pair linked several times by the same table (no unique key) is not unlinked when it has more rows than the action
   wrote: nothing tells which one to delete (`Unsupported`). Rows deleted together come back as one.
 - **Without foreign keys in the database, references are not checked**: a model that others refer to can be deleted, and

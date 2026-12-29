@@ -296,6 +296,17 @@ final class ReverterTest extends TestCase
         $this->assertNotContains(ObstacleKind::UnknownState, array_column($plan->notices, 'kind'));
     }
 
+    public function testAMaskedColumnWithADefaultValueInTheDatabaseIsToldOnce(): void
+    {
+        $this->provider->getConfiguration()->setEntities([Customer::class => ['enabled' => true, 'masks' => ['points' => MaskStrategy::Hidden]]]);
+        $customer = $this->customer();
+        $transaction = $this->transaction(static fn () => $customer->delete());
+
+        $notices = array_filter($this->reverter()->revert($transaction, ConflictStrategy::Skip)->notices, static fn (Obstacle $notice): bool => 'points' === $notice->field);
+
+        $this->assertSame([ObstacleKind::MaskedValue], array_column($notices, 'kind'));
+    }
+
     public function testAMaskedColumnThatWasEmpty(): void
     {
         $this->provider->getConfiguration()->setEntities([Line::class => ['enabled' => true, 'masks' => ['currency' => MaskStrategy::Hidden]]]);
@@ -353,6 +364,111 @@ final class ReverterTest extends TestCase
 
         $this->assertSame([['restore', 'Label', ['name']]], $this->summary($plan));
         $this->assertSame(['late', null], [$label->fresh()->name, $label->fresh()->deleted_at]);
+    }
+
+    /**
+     * The entries write {} and [] the same way, but the snapshot of a removal holds the text of the document.
+     */
+    #[TestWith([true])]
+    #[TestWith([false])]
+    public function testTheEmptyObjectsOfADeletedDocument(bool $snapshot): void
+    {
+        $line = Line::create(['options' => ['theme' => 'light', 'filters' => new \stdClass(), 'list' => []], 'extra' => ['a' => []]]);
+        $transaction = $this->transaction(static fn () => $line->delete());
+
+        $plan = $this->reverter()->revert($transaction);
+
+        $options = Line::findOrFail($line->id)->options;
+        $this->assertSame([$snapshot, []], [$options->filters instanceof \stdClass, $options->list]);
+        $this->assertSame($snapshot ? [] : ['options'], array_column($plan->notices, 'field'), 'Eloquent writes the empty documents of an array as lists.');
+    }
+
+    #[TestWith([true])]
+    #[TestWith([false])]
+    public function testTheEmptyObjectsOfADocumentChangedBeforeItsDeletion(bool $snapshot): void
+    {
+        $this->assertSame($snapshot, $this->provider->getConfiguration()->isFullSnapshotOnRemoveEnabled());
+        $line = Line::create(['options' => ['filters' => [], 'theme' => 'light']]);
+        $transaction = $this->transaction(static function () use ($line): void {
+            $line->update(['options' => ['filters' => new \stdClass(), 'theme' => 'dark']]);
+            $line->delete();
+        });
+
+        $plan = $this->reverter()->revert($transaction);
+
+        $this->assertSame(['light', []], [Line::findOrFail($line->id)->options->theme, Line::findOrFail($line->id)->options->filters]);
+        $this->assertSame(['options'], array_column($plan->notices, 'field'));
+    }
+
+    /**
+     * A slug, a token…: the listeners of "creating" and "saving" take the model for a new one.
+     */
+    #[TestWith(['creating'])]
+    #[TestWith(['saving'])]
+    public function testAListenerDoesNotReplaceTheValuesOfThePlan(string $event): void
+    {
+        $invoice = Invoice::create(['number' => 'F1']);
+        $transaction = $this->transaction(static fn () => $invoice->delete());
+        $dispatcher = Model::getEventDispatcher();
+        $dispatcher->listen('eloquent.'.$event.': '.Invoice::class, static function (Invoice $invoice): void {
+            $invoice->number = 'new';
+        });
+
+        $this->reverter()->revert($transaction);
+
+        $this->assertSame('F1', Invoice::findOrFail($invoice->id)->number);
+        $this->assertSame($dispatcher, Model::getEventDispatcher());
+        $this->assertSame('new', Invoice::create(['number' => 'F2'])->number);
+    }
+
+    public function testAListenerMayChangeTheModelOnceItIsCreatedAgain(): void
+    {
+        $invoice = Invoice::create(['number' => 'F1']);
+        $transaction = $this->transaction(static fn () => $invoice->delete());
+        Invoice::created(static fn (Invoice $invoice): bool => $invoice->update(['number' => 'F1 (again)']));
+
+        $this->reverter()->revert($transaction);
+
+        $this->assertSame('F1 (again)', Invoice::findOrFail($invoice->id)->number);
+    }
+
+    /**
+     * Its entries are read with the ones of the other models of its table.
+     */
+    public function testAModelThatIsNotAuditedAnyMoreIsAnObstacle(): void
+    {
+        [$customer, $invoice] = [$this->customer(), Invoice::create(['number' => 'F1'])];
+        $transaction = $this->transaction(static function () use ($customer, $invoice): void {
+            $customer->delete();
+            $invoice->delete();
+        });
+        $entry = $this->lastEntry(Invoice::class);
+        $this->assertInstanceOf(Entry::class, $entry);
+        $diffs = json_encode(array_replace_recursive(['source' => $entry->getDiffSource(), 'changes' => $entry->getDiffs()], ['source' => ['class' => 'App\Models\Bill']]), JSON_THROW_ON_ERROR);
+        Manager::table('invoices_audit')->where('id', $entry->id)->update(['diffs' => $diffs]);
+
+        $plan = $this->reverter()->plan($transaction, ConflictStrategy::Skip);
+
+        $this->assertSame([['unsupported', null]], $this->obstacles($plan));
+        $this->assertSame('App\Models\Bill#'.$entry->objectId, (string) $plan->obstacles[0]->object);
+    }
+
+    /**
+     * The entry of the creation does not tell a null from the default value of the database.
+     */
+    public function testAnEmptyColumnMayTakeTheDefaultValueOfTheDatabase(): void
+    {
+        [$customer, $told] = [$this->customer('Ann', ['points' => null]), $this->customer('Bob', ['points' => 2])];
+        $transaction = $this->transaction(static function () use ($customer, $told): void {
+            $customer->delete();
+            $told->delete();
+        });
+
+        $plan = $this->reverter()->revert($transaction, ConflictStrategy::Skip);
+
+        $this->assertSame([5, 2], [(int) Customer::findOrFail($customer->id)->points, (int) Customer::findOrFail($told->id)->points]);
+        $notices = array_filter($plan->notices, static fn (Obstacle $notice): bool => ObstacleKind::UnknownState === $notice->kind);
+        $this->assertSame([[(string) $customer->id, 'points']], array_values(array_map(static fn (Obstacle $notice): array => [$notice->object->id, $notice->field], $notices)));
     }
 
     /**
@@ -810,6 +926,7 @@ final class ReverterTest extends TestCase
             $table->text('code')->nullable();
             $table->dateTime('seen_at', 3)->nullable();
             $table->string('secret')->nullable();
+            $table->integer('points')->nullable()->default(5);
             $table->string('note')->nullable();
             $table->timestamps();
         });
@@ -844,12 +961,15 @@ final class ReverterTest extends TestCase
         });
     }
 
-    private function customer(string $name = 'Ann'): Customer
+    /**
+     * @param array<string, mixed> $attributes
+     */
+    private function customer(string $name = 'Ann', array $attributes = []): Customer
     {
-        return Customer::create([
+        return Customer::create($attributes + [
             'name' => $name, 'level' => Level::Gold, 'balance' => '12.5', 'active' => true, 'born_on' => '1990-02-03',
             'settings' => ['color' => 'red', 'sizes' => [1, 2]], 'code' => 'c0de', 'seen_at' => '2026-01-02 03:04:05.12',
-            'secret' => 'secret', 'note' => 'note', 'updated_at' => '2020-01-01 00:00:00',
+            'secret' => 'secret', 'note' => 'note', 'points' => 1, 'updated_at' => '2020-01-01 00:00:00',
         ]);
     }
 
