@@ -335,7 +335,8 @@ These are reported, although a method of a model runs them:
   whatever `innodb_autoinc_lock_mode`, when the number of rows is known. The rows are read by these keys, and the statement
   is refused when one is missing, not when a storage engine that reserves them one by one mixes two statements.
 - **An `INSERT` run with the `RETURNING` clause of the auditor** needs the right to read every column of the table
-  (PostgreSQL). Its SQL text is the one of the application in `DB::listen()` and in the query log, not in the log of the
+  (PostgreSQL), and with row-level security, a `SELECT` policy that lets the rows inserted be read: PostgreSQL refuses the
+  statement otherwise. Its SQL text is the one of the application in `DB::listen()` and in the query log, not in the log of the
   server. The values are those of before the `AFTER INSERT` triggers.
 - **The rows of the `RETURNING` clause of the application**, when it comes with an audited `INSERT`, can be fetched as
   objects, arrays, columns or pairs (`PDO::FETCH_OBJ`, the one of Laravel, `FETCH_ASSOC`, `FETCH_NUM`, `FETCH_BOTH`,
