@@ -64,6 +64,7 @@ final class BlameOriginFilterTest extends TestCase
         $stack = $this->provider->getAuditor()->getConfiguration()->getBlameContextStack();
         $stack->run(new BlameContext(BlameOrigin::CONSOLE_CONTEXT, 'app:import'), static fn (): Author => Author::create(['fullname' => 'Console', 'email' => 'console@example.com']));
         $stack->run(new BlameContext(BlameOrigin::MESSENGER_CONTEXT, 'ImportMessage'), static fn (): Author => Author::create(['fullname' => 'Messenger', 'email' => 'messenger@example.com']));
+        $stack->run(BlameContext::agent('support', 'create_author'), static fn (): Author => Author::create(['fullname' => 'Agent', 'email' => 'agent@example.com']));
         $stack->run(new BlameContext('import', 'Batch #1'), static fn (): Author => Author::create(['fullname' => 'Other context', 'email' => 'other@example.com']));
         $this->provider->getAuditor()->getConfiguration()->setSecurityProvider(static fn (): array => [null, null]);
         Author::create(['fullname' => 'System', 'email' => 'system@example.com']);
@@ -73,7 +74,7 @@ final class BlameOriginFilterTest extends TestCase
 
         $reader = new Reader($this->provider);
         $entries = $reader->createQuery(Author::class, ['page_size' => null])->execute();
-        foreach ([[BlameOrigin::Http], [BlameOrigin::Console], [BlameOrigin::Messenger], [BlameOrigin::System], [BlameOrigin::Console, BlameOrigin::Messenger]] as $origins) {
+        foreach ([[BlameOrigin::Http], [BlameOrigin::Console], [BlameOrigin::Messenger], [BlameOrigin::Agent], [BlameOrigin::System], [BlameOrigin::Console, BlameOrigin::Messenger]] as $origins) {
             $expected = array_values(array_filter($entries, static fn (Entry $entry): bool => \in_array(BlameOrigin::fromEntry($entry), $origins, true)));
             $this->assertNotSame([], $expected);
             $this->assertSame(

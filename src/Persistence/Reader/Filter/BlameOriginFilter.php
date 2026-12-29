@@ -11,7 +11,7 @@ use DH\Auditor\Provider\Eloquent\Persistence\Reader\Query;
 
 /**
  * Keeps the entries made from some origins (see BlameOrigin): a web request of an authenticated user, a console
- * command, a message handler or anything else.
+ * command, a message handler, an AI agent or anything else.
  *
  * Reads the blame JSON column (it needs native JSON support), and the firewall column of the entries written before
  * schema v2 in an upgraded legacy table.
@@ -80,7 +80,8 @@ final readonly class BlameOriginFilter implements QueryAwareFilterInterface
 
         $console = BlameOrigin::CONSOLE_CONTEXT;
         $messenger = BlameOrigin::MESSENGER_CONTEXT;
-        $noContext = \sprintf("(%1\$s IS NULL OR %1\$s NOT IN ('%2\$s', '%3\$s'))", $viaType, $console, $messenger);
+        $agent = BlameOrigin::AGENT_CONTEXT;
+        $noContext = \sprintf("(%1\$s IS NULL OR %1\$s NOT IN ('%2\$s', '%3\$s', '%4\$s'))", $viaType, $console, $messenger, $agent);
         $hasFirewall = \sprintf("(%1\$s IS NOT NULL AND %1\$s <> '')", $firewall);
 
         $conditions = [];
@@ -88,6 +89,7 @@ final readonly class BlameOriginFilter implements QueryAwareFilterInterface
             $conditions[] = match ($origin) {
                 BlameOrigin::Console => \sprintf("%s = '%s'", $viaType, $console),
                 BlameOrigin::Messenger => \sprintf("%s = '%s'", $viaType, $messenger),
+                BlameOrigin::Agent => \sprintf("%s = '%s'", $viaType, $agent),
                 BlameOrigin::Http => \sprintf('(%s AND %s)', $noContext, $hasFirewall),
                 BlameOrigin::System => \sprintf('(%s AND NOT %s)', $noContext, $hasFirewall),
             };
