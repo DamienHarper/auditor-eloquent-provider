@@ -14,6 +14,7 @@ use DH\Auditor\Provider\Eloquent\Configuration;
 use DH\Auditor\Provider\Eloquent\Diagnostic\Check;
 use DH\Auditor\Provider\Eloquent\Diagnostic\Doctor;
 use DH\Auditor\Provider\Eloquent\Diagnostic\Finding;
+use DH\Auditor\Provider\Eloquent\Diagnostic\Severity;
 use DH\Auditor\Provider\Eloquent\EloquentProvider;
 use DH\Auditor\Provider\Eloquent\Persistence\Schema\SchemaManager;
 use DH\Auditor\Provider\Eloquent\Service\AuditingService;
@@ -306,6 +307,16 @@ final class DoctorTest extends TestCase
         $this->assertContains('Error: 2 audit table(s) are missing, the changes that write to them fail: tags_audit, audit_root.', $this->problems());
     }
 
+    public function testAFindingAboutTheTablesOfOneModelNamesIt(): void
+    {
+        Manager::schema()->drop('tags_audit');
+        $this->entities([Tag::class => [], Author::class => []]);
+        $this->assertSame([Tag::class], $this->errorEntities());
+
+        Manager::schema()->drop('authors_audit');
+        $this->assertSame([null], $this->errorEntities());
+    }
+
     public function testMissingIntegrityTables(): void
     {
         $this->entities([Tag::class => ['integrity' => true]]);
@@ -456,6 +467,23 @@ final class DoctorTest extends TestCase
             static fn (Finding $finding): string => $finding->severity->name.': '.$finding->message,
             array_merge(...array_map(static fn (Check $check): array => $check->findings, $checks)),
         );
+    }
+
+    /**
+     * @return list<?string>
+     */
+    private function errorEntities(): array
+    {
+        $entities = [];
+        foreach (new Doctor($this->provider->getAuditor())->examine() as $check) {
+            foreach ($check->findings as $finding) {
+                if (Severity::Error === $finding->severity) {
+                    $entities[] = $finding->entity;
+                }
+            }
+        }
+
+        return $entities;
     }
 
     private function otherConnection(string $prefix = ''): SQLiteConnection

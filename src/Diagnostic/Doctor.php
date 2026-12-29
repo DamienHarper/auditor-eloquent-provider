@@ -396,11 +396,11 @@ final class Doctor
 
                 $columns = $this->columnsOf($connection, $auditTable);
                 if ([] === $columns) {
-                    $missing[$auditTable] = true;
+                    $missing[$auditTable][$model] = true;
                 } elseif ([] !== $schemaManager->missingColumns($columns, $isChained)) {
-                    $outdated[$auditTable] = true;
+                    $outdated[$auditTable][$model] = true;
                 } elseif ($schemaManager->isUnchained($auditTable, $columns)) {
-                    $unchained[$auditTable] = true;
+                    $unchained[$auditTable][$model] = true;
                 }
 
                 $tables = [
@@ -409,7 +409,7 @@ final class Doctor
                 ];
                 foreach ($tables as $table) {
                     if (!$schema->hasTable($table)) {
-                        $missing[$table] = true;
+                        $missing[$table][$model] = true;
                     }
                 }
             }
@@ -420,15 +420,15 @@ final class Doctor
         }
 
         if ([] !== $missing) {
-            $findings[] = new Finding(Severity::Error, \sprintf('%d audit table(s) are missing, the changes that write to them fail: %s.', \count($missing), $this->names(array_keys($missing))), $advice);
+            $findings[] = new Finding(Severity::Error, \sprintf('%d audit table(s) are missing, the changes that write to them fail: %s.', \count($missing), $this->names(array_keys($missing))), $advice, $this->onlyModel($missing));
         }
 
         if ([] !== $outdated) {
-            $findings[] = new Finding(Severity::Error, \sprintf('%d audit table(s) miss columns, the changes that write to them fail: %s.', \count($outdated), $this->names(array_keys($outdated))), $advice);
+            $findings[] = new Finding(Severity::Error, \sprintf('%d audit table(s) miss columns, the changes that write to them fail: %s.', \count($outdated), $this->names(array_keys($outdated))), $advice, $this->onlyModel($outdated));
         }
 
         if ([] !== $unchained) {
-            $findings[] = new Finding(Severity::Warning, \sprintf('%d audit table(s) are chained while their "integrity" option is off, their new entries will be reported as unchained: %s.', \count($unchained), $this->names(array_keys($unchained))), 'Turn the "integrity" option on again, or stop chaining the table (see the documentation of the integrity).');
+            $findings[] = new Finding(Severity::Warning, \sprintf('%d audit table(s) are chained while their "integrity" option is off, their new entries will be reported as unchained: %s.', \count($unchained), $this->names(array_keys($unchained))), 'Turn the "integrity" option on again, or stop chaining the table (see the documentation of the integrity).', $this->onlyModel($unchained));
         }
 
         foreach ($prefixed as $name => $prefix) {
@@ -436,6 +436,18 @@ final class Doctor
         }
 
         return new Check('Audit tables', $findings);
+    }
+
+    /**
+     * The only model that writes to these tables, null when there is more than one.
+     *
+     * @param array<string, array<string, true>> $tables
+     */
+    private function onlyModel(array $tables): ?string
+    {
+        $models = array_merge(...array_values($tables));
+
+        return 1 === \count($models) ? array_key_first($models) : null;
     }
 
     /**
