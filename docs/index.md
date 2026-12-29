@@ -133,6 +133,7 @@ The EloquentProvider supports the following RDBMS:
 - [Quick Start](getting-started/quick-start.md)
 - [Configuration Reference](configuration/index.md)
 - [EloquentProvider](providers/eloquent/index.md)
+- [Reverting an action](providers/eloquent/revert.md)
 - [Querying Audits](querying/index.md)
 - [Extra Data](extra-data.md)
 - [Audit entries](https://damienharper.github.io/auditor-docs/auditor/concepts/entries): what an entry records, in the core

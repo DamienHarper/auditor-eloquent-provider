@@ -26,6 +26,8 @@ description: "Upgrade notes of the auditor Eloquent provider between minor versi
 
 - `blame_origin` and `BlameOriginFilter` take `BlameOrigin::Agent`: the changes made by the tools of AI agents, written
   in a `BlameContext::agent()` context.
+- `Reverter` reverts whole actions (see [Reverting an action](providers/eloquent/revert.md)); auditor-laravel adds the
+  `audit:revert` command.
 - `Diagnostic\Doctor` tells why changes are not audited, model by model, and
   `EloquentProvider::getNotAuditedReason()` why a model or a field is not (see [Troubleshooting](troubleshooting.md)).
 - The [limitations](providers/eloquent/index.md#-limitations) of the provider are all listed.

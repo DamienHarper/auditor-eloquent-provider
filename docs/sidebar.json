@@ -65,6 +65,11 @@
         "type": "doc",
         "id": "providers/eloquent/integrity",
         "label": "Integrity"
+      },
+      {
+        "type": "doc",
+        "id": "providers/eloquent/revert",
+        "label": "Reverting an action"
       }
     ]
   },

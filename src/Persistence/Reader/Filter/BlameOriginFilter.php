@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace DH\Auditor\Provider\Eloquent\Persistence\Reader\Filter;
 
+use DH\Auditor\Blame\BlameContext;
 use DH\Auditor\Exception\InvalidArgumentException;
 use DH\Auditor\History\BlameOrigin;
 use DH\Auditor\Provider\Eloquent\Persistence\Helper\JsonPlatformHelper;
@@ -65,11 +66,11 @@ final readonly class BlameOriginFilter implements QueryAwareFilterInterface
 
     public function getSQLForQuery(Query $query): array
     {
-        [$viaType, $firewall] = match (JsonPlatformHelper::jsonPlatform($query->getConnection(), 'Filtering on the blame origin')) {
-            JsonPlatformHelper::POSTGRESQL => ["(CAST(blame AS jsonb) -> 'via' ->> 'type')", "(CAST(blame AS jsonb) ->> 'user_firewall')"],
-            JsonPlatformHelper::SQLITE => ["json_extract(blame, '$.via.type')", "json_extract(blame, '$.user_firewall')"],
+        [$viaType, $revertOrigin, $firewall] = match (JsonPlatformHelper::jsonPlatform($query->getConnection(), 'Filtering on the blame origin')) {
+            JsonPlatformHelper::POSTGRESQL => ["(CAST(blame AS jsonb) -> 'via' ->> 'type')", "(CAST(blame AS jsonb) -> 'via' -> 'data' ->> 'origin')", "(CAST(blame AS jsonb) ->> 'user_firewall')"],
+            JsonPlatformHelper::SQLITE => ["json_extract(blame, '$.via.type')", "json_extract(blame, '$.via.data.origin')", "json_extract(blame, '$.user_firewall')"],
             // MySQL and MariaDB: JSON_UNQUOTE() turns a JSON null into the string "null"
-            default => ["NULLIF(JSON_UNQUOTE(JSON_EXTRACT(blame, '$.via.type')), 'null')", "NULLIF(JSON_UNQUOTE(JSON_EXTRACT(blame, '$.user_firewall')), 'null')"],
+            default => ["NULLIF(JSON_UNQUOTE(JSON_EXTRACT(blame, '$.via.type')), 'null')", "NULLIF(JSON_UNQUOTE(JSON_EXTRACT(blame, '$.via.data.origin')), 'null')", "NULLIF(JSON_UNQUOTE(JSON_EXTRACT(blame, '$.user_firewall')), 'null')"],
         };
 
         if ($query->hasColumn(self::LEGACY_FIREWALL)) {
@@ -77,6 +78,9 @@ final readonly class BlameOriginFilter implements QueryAwareFilterInterface
             // column, as Entry::fromArray() reads it
             $firewall = \sprintf('(CASE WHEN blame IS NULL THEN %s ELSE %s END)', self::LEGACY_FIREWALL, $firewall);
         }
+
+        // a revert has the origin of the context it ran in
+        $viaType = \sprintf("(CASE WHEN %1\$s = '%2\$s' THEN %3\$s ELSE %1\$s END)", $viaType, BlameContext::REVERT, $revertOrigin);
 
         $console = BlameOrigin::CONSOLE_CONTEXT;
         $messenger = BlameOrigin::MESSENGER_CONTEXT;
