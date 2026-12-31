@@ -616,8 +616,9 @@ final class DirectQueryAuditor
      * Who runs the statement: whether it is a model whose events the auditor hears, and the model of the Eloquent query
      * it comes from, if any, and the methods of the connection that run it.
      *
-     * The frames of the connection and of the query builders are followed up to the first one of another object: the
-     * model, when it saves itself. A query run by a listener or a cast of the model has their frame in between.
+     * The frames of the connection, of the query builders and of the methods Eloquent splits a save into are followed up
+     * to the first one of another kind: the model, when it saves itself. A query run by a listener or a cast of the
+     * model has their frame in between.
      *
      * @return array{bool, null|class-string<Model>, list<string>}
      */
@@ -649,6 +650,11 @@ final class DirectQueryAuditor
                 \in_array($frame['function'], self::SAVE_METHODS, true)
                 || ($object->exists && \in_array($frame['function'], self::INCREMENT_METHODS, true))
             );
+
+            // a method of Eloquent between the save and its statement, as updateAndRefresh() since Laravel 13.50
+            if (!$isSave && $object instanceof Model && Model::class === ($frame['class'] ?? null)) {
+                continue;
+            }
 
             // saveQuietly() and withoutEvents() replace the dispatcher of the models
             return [$isSave && $this->provider->isListeningTo(Model::getEventDispatcher()) && $this->provider->isAudited($object), $queried, $methods];
