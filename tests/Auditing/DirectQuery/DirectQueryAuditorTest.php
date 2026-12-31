@@ -180,6 +180,71 @@ final class DirectQueryAuditorTest extends TestCase
         yield 'pretend()' => [static fn () => Manager::connection()->pretend(static fn () => Manager::table('tags')->delete())];
     }
 
+    public function testAModelThatRefreshesColumnsIsLeftAlone(): void
+    {
+        // Laravel 13.50 reads them with the RETURNING clause of its UPDATE, where there is one
+        $model = new class extends Tag {
+            protected array $refreshes = ['title'];
+        };
+        $this->provider->getConfiguration()->setEntities([$model::class => []]);
+
+        $tag = $model->newQuery()->find(1);
+        $this->assertInstanceOf(Tag::class, $tag);
+        $tag->title = 'x';
+        $tag->save();
+
+        $this->assertSame([], $this->logger->records);
+        $this->assertSame('x', Tag::query()->find(1)?->title);
+        $this->assertSame(1, Manager::table('tags_audit')->where('type', 'update')->count());
+    }
+
+    public function testAModelSavedThroughAnotherMethodOfEloquentIsLeftAlone(): void
+    {
+        // a method the auditor does not know, as a new version of Laravel may add
+        $model = new class extends Tag {
+            protected function performDeleteOnModel(): void
+            {
+                $this->forwardCallTo($this->newModelQuery()->whereKey($this->getKey()), 'delete', []);
+                $this->exists = false;
+            }
+        };
+        $this->provider->getConfiguration()->setEntities([$model::class => []]);
+
+        $model->newQuery()->find(1)?->delete();
+
+        $this->assertSame([], $this->logger->records);
+        $this->assertNull(Tag::query()->find(1));
+    }
+
+    public function testADirectQueryOfAMethodOfTheModelIsReported(): void
+    {
+        $model = new class extends Tag {
+            protected function setKeysForSaveQuery($query)
+            {
+                Manager::table('tags')->where('id', 2)->update(['title' => 'other']);
+
+                return parent::setKeysForSaveQuery($query);
+            }
+        };
+        $this->provider->getConfiguration()->setEntities([$model::class => []]);
+
+        $tag = $model->newQuery()->find(1);
+        $this->assertInstanceOf(Tag::class, $tag);
+        $tag->title = 'x';
+        $tag->save();
+
+        $this->assertCount(1, $this->logger->records);
+        $this->assertSame(1, $this->logger->records[0][2]['rows']);
+    }
+
+    public function testADirectQueryForwardedByAModelIsReported(): void
+    {
+        self::invoke(Tag::query()->find(1), 'insert', ['title' => 'x']);
+
+        $this->assertCount(1, $this->logger->records);
+        $this->assertSame('INSERT', $this->logger->records[0][2]['type']);
+    }
+
     public function testADirectQueryOfAListenerOfTheModelIsReported(): void
     {
         // it runs between the events of the model, which only tell the change of the model
