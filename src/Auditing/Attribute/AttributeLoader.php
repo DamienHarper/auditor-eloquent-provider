@@ -159,7 +159,7 @@ final class AttributeLoader
             $config['diff_label_resolvers'] = $diffLabelResolvers;
         }
 
-        $roots = array_values(array_unique(array_map(
+        $roots = array_values(array_unique(\array_map(
             static fn (\ReflectionAttribute $attribute): string => $attribute->newInstance()->path,
             $reflection->getAttributes(AuditRoot::class)
         )));

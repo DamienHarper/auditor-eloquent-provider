@@ -76,6 +76,6 @@ final class ImpersonatorFilterTest extends TestCase
      */
     private function objectIds(array $entries): array
     {
-        return array_map(static fn (Entry $entry): string => $entry->objectId, $entries);
+        return \array_map(static fn (Entry $entry): string => $entry->objectId, $entries);
     }
 }

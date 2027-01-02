@@ -56,7 +56,7 @@ final class QueryTest extends TestCase
 
         $entries = $query->execute();
 
-        $ids = array_map(static fn (Entry $e): ?int => $e->id, $entries);
+        $ids = \array_map(static fn (Entry $e): ?int => $e->id, $entries);
         $sorted = $ids;
         sort($sorted);
         $this->assertSame($sorted, $ids);

@@ -103,7 +103,7 @@ final readonly class ChangeRecorder
         }
 
         // a soft delete can be both an update and a removal of its row
-        $models = array_map(static fn (array $change): int => spl_object_id($change[0]), [...$updates, ...$removals]);
+        $models = \array_map(static fn (array $change): int => spl_object_id($change[0]), [...$updates, ...$removals]);
 
         return [true, $reason, \count(array_unique($models))];
     }
@@ -213,7 +213,7 @@ final readonly class ChangeRecorder
         // 0 is a key like any other in the SQL mode NO_AUTO_VALUE_ON_ZERO: no key is generated
         if ([] === array_filter($keys, $this->isKeySet(...)) && 0 !== $first) {
             $step = 1 === $count ? 1 : $this->variable($write, '@@auto_increment_increment');
-            $keys = array_map(static fn (int $i): int => $first + $i * $step, range(0, $count - 1));
+            $keys = \array_map(static fn (int $i): int => $first + $i * $step, range(0, $count - 1));
         }
 
         return $this->selectByKey($write, $keys);

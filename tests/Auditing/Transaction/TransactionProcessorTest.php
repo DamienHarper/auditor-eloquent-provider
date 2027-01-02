@@ -216,7 +216,7 @@ final class TransactionProcessorTest extends TestCase
     {
         // All inserts from transaction #1 share the same transaction id
         $allInserts = $this->reader()->createQuery(Author::class, ['type' => TransactionType::INSERT, 'page_size' => null])->execute();
-        $transactionIds = array_map(static fn (Entry $e): ?string => $e->transactionId, $allInserts);
+        $transactionIds = \array_map(static fn (Entry $e): ?string => $e->transactionId, $allInserts);
         $this->assertCount(1, array_unique($transactionIds));
 
         // ...and differ from the ones of the next transactions

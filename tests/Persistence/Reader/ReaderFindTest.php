@@ -63,9 +63,9 @@ final class ReaderFindTest extends TestCase
         foreach ([1, 3, 1_000] as $limit) {
             $read = $this->readAll($reader, new EntryCriteria(), $limit);
             $this->assertCount($total, $read, \sprintf('Pages of %d entries.', $limit));
-            $this->assertCount($total, array_unique(array_map(static fn (Entry $entry): string => $entry->entity.'#'.$entry->id, $read)), 'No entry is read twice.');
+            $this->assertCount($total, array_unique(\array_map(static fn (Entry $entry): string => $entry->entity.'#'.$entry->id, $read)), 'No entry is read twice.');
 
-            $keys = array_map(static fn (Entry $entry): string => $entry->getSortKey(), $read);
+            $keys = \array_map(static fn (Entry $entry): string => $entry->getSortKey(), $read);
             $sorted = $keys;
             rsort($sorted);
             $this->assertSame($sorted, $keys, 'Most recent first.');
@@ -86,14 +86,14 @@ final class ReaderFindTest extends TestCase
     public function testObjectHistory(): void
     {
         $reader = new Reader($this->provider);
-        $expected = array_map(static fn (Entry $entry): ?int => $entry->id, $reader->createQuery(Post::class, ['object_id' => '1', 'page_size' => null])->execute());
+        $expected = \array_map(static fn (Entry $entry): ?int => $entry->id, $reader->createQuery(Post::class, ['object_id' => '1', 'page_size' => null])->execute());
 
         $page = $reader->find(new EntryCriteria(entities: [Post::class], objectId: '1'), 100);
 
         $this->assertNotSame([], $expected);
-        $this->assertSame($expected, array_map(static fn (Entry $entry): ?int => $entry->id, $page->entries));
+        $this->assertSame($expected, \array_map(static fn (Entry $entry): ?int => $entry->id, $page->entries));
         $this->assertFalse($page->hasMore());
-        $this->assertSame([Post::class], array_values(array_unique(array_map(static fn (Entry $entry): ?string => $entry->entity, $page->entries))));
+        $this->assertSame([Post::class], array_values(array_unique(\array_map(static fn (Entry $entry): ?string => $entry->entity, $page->entries))));
     }
 
     public function testTypesAndTransaction(): void
@@ -102,7 +102,7 @@ final class ReaderFindTest extends TestCase
 
         $inserts = $this->readAll($reader, new EntryCriteria(types: ['insert']), 100);
         $this->assertNotSame([], $inserts);
-        $this->assertSame(['insert'], array_values(array_unique(array_map(static fn (Entry $entry): string => $entry->type, $inserts))));
+        $this->assertSame(['insert'], array_values(array_unique(\array_map(static fn (Entry $entry): string => $entry->type, $inserts))));
 
         $transactionId = $inserts[0]->transactionId;
         $this->assertIsString($transactionId);
@@ -113,7 +113,7 @@ final class ReaderFindTest extends TestCase
 
         $page = $reader->find(new EntryCriteria(transactionId: $transactionId), 1_000);
         $this->assertCount($expected, $page->entries);
-        $this->assertSame([$transactionId], array_values(array_unique(array_map(static fn (Entry $entry): ?string => $entry->transactionId, $page->entries))));
+        $this->assertSame([$transactionId], array_values(array_unique(\array_map(static fn (Entry $entry): ?string => $entry->transactionId, $page->entries))));
     }
 
     public function testBlameIdsAndChangedFields(): void
@@ -125,7 +125,7 @@ final class ReaderFindTest extends TestCase
         $byUser = 0;
         foreach ([1, 2] as $blameId) {
             $read = $this->readAll($reader, new EntryCriteria(entities: [Author::class], blameIds: [$blameId]), 1_000);
-            $this->assertSame(array_fill(0, \count($read), (string) $blameId), array_map(static fn (Entry $entry): string => (string) $entry->userId, $read));
+            $this->assertSame(array_fill(0, \count($read), (string) $blameId), \array_map(static fn (Entry $entry): string => (string) $entry->userId, $read));
             $byUser += \count($read);
         }
 
@@ -157,10 +157,10 @@ final class ReaderFindTest extends TestCase
 
         // the stored date, to the microsecond where the platform keeps them (SQLite), to the second otherwise
         $page = $reader->find(new EntryCriteria(entities: [Post::class], since: $createdAt, until: $createdAt->modify('+1 microsecond')), 100);
-        $this->assertContains($entry->id, array_map(static fn (Entry $read): ?int => $read->id, $page->entries), 'A range inside one second.');
+        $this->assertContains($entry->id, \array_map(static fn (Entry $read): ?int => $read->id, $page->entries), 'A range inside one second.');
 
         $later = $reader->find(new EntryCriteria(entities: [Post::class], since: $createdAt->modify('+1 microsecond')), 100);
-        $this->assertNotContains($entry->id, array_map(static fn (Entry $read): ?int => $read->id, $later->entries), 'An entry created before "since", in the same second.');
+        $this->assertNotContains($entry->id, \array_map(static fn (Entry $read): ?int => $read->id, $later->entries), 'An entry created before "since", in the same second.');
     }
 
     public function testAnEntityNamedTwiceIsReadOnce(): void
@@ -212,7 +212,7 @@ final class ReaderFindTest extends TestCase
         $this->assertNotNull($id, 'A transaction with several entries.');
         $query->getConnection()->statement(\sprintf('UPDATE %s SET transaction_id = NULL WHERE id = ?', $query->getTable()), [$id]);
 
-        $ids = static fn (array $entries): array => array_map(static fn (Entry $entry): ?int => $entry->id, $entries);
+        $ids = static fn (array $entries): array => \array_map(static fn (Entry $entry): ?int => $entry->id, $entries);
         $expected = $ids($all);
         sort($expected);
         foreach ([1, 2] as $limit) {
@@ -267,11 +267,11 @@ final class ReaderFindTest extends TestCase
         }
 
         $criteria = new EntryCriteria(entities: [Post::class, Comment::class], since: new \DateTimeImmutable('2030-01-01 00:00:00', new \DateTimeZone('UTC')));
-        $this->assertSame(['hash-2', 'hash-2', 'hash-1', 'hash-1'], array_map(static fn (Entry $entry): ?string => $entry->transactionId, $this->readAll($reader, $criteria, 1)));
+        $this->assertSame(['hash-2', 'hash-2', 'hash-1', 'hash-1'], \array_map(static fn (Entry $entry): ?string => $entry->transactionId, $this->readAll($reader, $criteria, 1)));
 
         $page = $reader->find($criteria, 1);
         $this->assertCount(2, $page->entries, 'A page keeps the transaction of its last entry whole.');
-        $this->assertSame(['hash-1', 'hash-1'], array_map(static fn (Entry $entry): ?string => $entry->transactionId, $reader->find($criteria, 1, $page->nextCursor)->entries));
+        $this->assertSame(['hash-1', 'hash-1'], \array_map(static fn (Entry $entry): ?string => $entry->transactionId, $reader->find($criteria, 1, $page->nextCursor)->entries));
     }
 
     public function testEntitiesTheUserCannotReadAreSkipped(): void
@@ -281,7 +281,7 @@ final class ReaderFindTest extends TestCase
 
         $read = $this->readAll($reader, new EntryCriteria(), 1_000);
         $this->assertNotSame([], $read);
-        $this->assertNotContains(Post::class, array_map(static fn (Entry $entry): ?string => $entry->entity, $read));
+        $this->assertNotContains(Post::class, \array_map(static fn (Entry $entry): ?string => $entry->entity, $read));
 
         $this->expectException(AccessDeniedException::class);
         $reader->find(new EntryCriteria(entities: [Post::class]));

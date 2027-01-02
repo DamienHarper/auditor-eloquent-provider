@@ -76,10 +76,10 @@ final class QueryTransactionsTest extends TestCase
 
     public function testTransactionsAcrossTables(): void
     {
-        $queries = array_map($this->query(...), self::ENTITIES);
+        $queries = \array_map($this->query(...), self::ENTITIES);
         $expected = $this->expected($queries);
 
-        $perTable = array_sum(array_map(static fn (Query $query): int => $query->countTransactions(), $queries));
+        $perTable = array_sum(\array_map(static fn (Query $query): int => $query->countTransactions(), $queries));
         $this->assertGreaterThan(\count($expected), $perTable, 'A transaction of the fixtures must touch several tables.');
         $this->assertSame($expected, $this->describe(Query::transactionsOf($queries, 100)));
         $this->assertSame(\array_slice($expected, 1, 2), $this->describe(Query::transactionsOf($queries, 2, 1)));
@@ -119,7 +119,7 @@ final class QueryTransactionsTest extends TestCase
     {
         $query = $this->query(Post::class);
         $connection = $query->getConnection();
-        $ids = array_map(static fn (Entry $entry): int => (int) $entry->id, $query->execute());
+        $ids = \array_map(static fn (Entry $entry): int => (int) $entry->id, $query->execute());
         \assert(\count($ids) >= 2);
         $connection->statement(\sprintf('UPDATE %s SET transaction_id = NULL WHERE id IN (%d, %d)', $query->getTable(), $ids[0], $ids[1]));
 
@@ -196,7 +196,7 @@ final class QueryTransactionsTest extends TestCase
         $connection->statement(\sprintf('UPDATE %s SET transaction_hash = transaction_id, transaction_id = NULL WHERE transaction_id = ?', $query->getTable()), [$converted]);
 
         $entries = $query->transactionEntries([$older, $converted]);
-        $this->assertSame([$converted, $older], array_values(array_unique(array_map(static fn (Entry $entry): ?string => $entry->transactionId, $entries))));
+        $this->assertSame([$converted, $older], array_values(array_unique(\array_map(static fn (Entry $entry): ?string => $entry->transactionId, $entries))));
         $this->assertSame($this->sortedByRecency($entries), $entries);
     }
 
@@ -241,8 +241,8 @@ final class QueryTransactionsTest extends TestCase
         $posts = $this->query(Post::class);
         $comments = $this->query(Comment::class);
         $shared = array_values(array_intersect(
-            array_map(static fn (TransactionSummary $summary): ?string => $summary->transactionId, $posts->transactions(100)),
-            array_map(static fn (TransactionSummary $summary): ?string => $summary->transactionId, $comments->transactions(100)),
+            \array_map(static fn (TransactionSummary $summary): ?string => $summary->transactionId, $posts->transactions(100)),
+            \array_map(static fn (TransactionSummary $summary): ?string => $summary->transactionId, $comments->transactions(100)),
         ));
         $this->assertNotSame([], $shared, 'A transaction of the fixtures must write posts and comments.');
 
@@ -278,11 +278,11 @@ final class QueryTransactionsTest extends TestCase
     {
         $query = $this->query(Post::class)->addFilter(new SimpleFilter(Query::TYPE, 'update'));
         $all = $this->query(Post::class);
-        $transactions = array_map(static fn (TransactionSummary $summary): string => (string) $summary->transactionId, $all->transactions(100));
+        $transactions = \array_map(static fn (TransactionSummary $summary): string => (string) $summary->transactionId, $all->transactions(100));
 
         $expected = array_values(array_filter($all->execute(), static fn (Entry $entry): bool => 'update' === $entry->type));
         $this->assertNotSame([], $expected);
-        $this->assertSame(array_map(static fn (Entry $entry): ?int => $entry->id, $expected), array_map(static fn (Entry $entry): ?int => $entry->id, $query->transactionEntries($transactions)), 'The filters of the query apply.');
+        $this->assertSame(\array_map(static fn (Entry $entry): ?int => $entry->id, $expected), \array_map(static fn (Entry $entry): ?int => $entry->id, $query->transactionEntries($transactions)), 'The filters of the query apply.');
         $this->assertCount(1, $query->transactionEntries($transactions, 1));
         $this->assertSame([], $query->transactionEntries([]));
     }
@@ -332,7 +332,7 @@ final class QueryTransactionsTest extends TestCase
     {
         // the fixtures behind 10,050 more recent transactions, two of their entries without transaction id
         $query = $this->query(Post::class);
-        $ids = array_map(static fn (Entry $entry): int => (int) $entry->id, (clone $query)->addFilter(new SimpleFilter(Query::TYPE, ['insert', 'update']))->execute());
+        $ids = \array_map(static fn (Entry $entry): int => (int) $entry->id, (clone $query)->addFilter(new SimpleFilter(Query::TYPE, ['insert', 'update']))->execute());
         \assert(\count($ids) >= 2);
         $query->getConnection()->statement(\sprintf('UPDATE %s SET transaction_id = NULL WHERE id IN (%d, %d)', $query->getTable(), $ids[0], $ids[1]));
         $this->addTransactions($query, 10_050, '2099-01-01 00:00:00');
@@ -370,7 +370,7 @@ final class QueryTransactionsTest extends TestCase
         $connection->statement(\sprintf("UPDATE %s SET created_at = '2030-01-01 23:59:59' WHERE id %% 2 = 0", $query->getTable()));
         $connection->statement(\sprintf("UPDATE %s SET created_at = '2030-01-02 00:00:01' WHERE id %% 2 = 1", $query->getTable()));
 
-        $ids = array_map(static fn (Entry $entry): int => (int) $entry->id, $query->execute());
+        $ids = \array_map(static fn (Entry $entry): int => (int) $entry->id, $query->execute());
         \assert(\count($ids) >= 2);
         $connection->statement(\sprintf('UPDATE %s SET transaction_id = NULL WHERE id IN (%d, %d)', $query->getTable(), $ids[0], $ids[1]));
 
@@ -627,7 +627,7 @@ final class QueryTransactionsTest extends TestCase
 
         ksort($keys);
 
-        return array_map(\count(...), $keys);
+        return \array_map(\count(...), $keys);
     }
 
     /**
@@ -637,6 +637,6 @@ final class QueryTransactionsTest extends TestCase
      */
     private function describe(array $summaries): array
     {
-        return array_map(static fn (TransactionSummary $summary): array => [$summary->key(), $summary->createdAt->format('Y-m-d H:i:s.u'), $summary->entries], $summaries);
+        return \array_map(static fn (TransactionSummary $summary): array => [$summary->key(), $summary->createdAt->format('Y-m-d H:i:s.u'), $summary->entries], $summaries);
     }
 }

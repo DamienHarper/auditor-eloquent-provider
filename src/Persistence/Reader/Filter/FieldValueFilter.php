@@ -128,7 +128,7 @@ final readonly class FieldValueFilter implements QueryAwareFilterInterface
 
         $sql = \sprintf(
             '(schema_version >= 2 AND (%s))',
-            implode(' OR ', array_map(static fn (string $text): string => $text.' '.$compared, $texts)),
+            implode(' OR ', \array_map(static fn (string $text): string => $text.' '.$compared, $texts)),
         );
 
         return ['sql' => $sql, 'params' => $params];

@@ -89,7 +89,7 @@ final class AuditExporterTest extends TestCase
         [$output] = $this->export('csv', [Tag::class], objectId: (string) Tag::query()->where('title', 'say "hi" \\')->value('id'));
 
         $this->assertStringContainsString('say \""hi\"" \\\\', $output);
-        $lines = array_map(static fn (string $line): array => str_getcsv($line, escape: ''), explode("\n", mb_rtrim($output, "\n")));
+        $lines = \array_map(static fn (string $line): array => str_getcsv($line, escape: ''), explode("\n", mb_rtrim($output, "\n")));
         $this->assertCount(2, $lines);
         $row = array_combine($lines[0], $lines[1]);
         $this->assertSame('say "hi" \\', $this->decode((string) $row['diffs'])['title']['new']);

@@ -113,7 +113,7 @@ final readonly class AuditExporter
                 $data = Entry::fromArray($row)->toArray();
                 $write(match ($format) {
                     'json' => (0 === $count ? '' : ',').$this->json($data),
-                    'csv' => (0 === $count ? $this->csvLine(array_keys($data)) : '').$this->csvLine(array_values(array_map($this->csvCell(...), $data))),
+                    'csv' => (0 === $count ? $this->csvLine(array_keys($data)) : '').$this->csvLine(array_values(\array_map($this->csvCell(...), $data))),
                     default => $this->json($data)."\n",
                 });
                 ++$count;

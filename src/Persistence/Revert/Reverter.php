@@ -120,7 +120,7 @@ final readonly class Reverter implements ReverterInterface
 
         asort($transactionIds, SORT_STRING);
 
-        return array_map(strval(...), array_keys($transactionIds));
+        return \array_map(\strval(...), array_keys($transactionIds));
     }
 
     /**
@@ -311,7 +311,7 @@ final readonly class Reverter implements ReverterInterface
         [$deletions, $emptied] = $sorter->deletions($operations['delete']);
         [$creations, $completed] = $sorter->creations($operations['create']);
         [$firstDeletions, $deletions] = self::partition($deletions, self::previousReferences([...$operations['restore'], ...$operations['update']]));
-        $created = array_fill_keys(array_map(static fn (RevertOperation $operation): string => (string) $operation->object, $operations['create']), true);
+        $created = array_fill_keys(\array_map(static fn (RevertOperation $operation): string => (string) $operation->object, $operations['create']), true);
         $isIndependent = static fn (RevertOperation $operation): bool => array_all($operation->values, static fn (mixed $value): bool => !$value instanceof Reference || !isset($created[(string) $value]));
         $plan = new RevertPlan($plan->transactionIds, [
             ...$operations['unlink'],

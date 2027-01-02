@@ -94,7 +94,7 @@ final class WatchedStatement extends \PDOStatement
      */
     public function getValues(): array
     {
-        return array_map(static fn (array $binding): mixed => $binding[0], $this->bindings);
+        return \array_map(static fn (array $binding): mixed => $binding[0], $this->bindings);
     }
 
     public function isExecuted(): bool

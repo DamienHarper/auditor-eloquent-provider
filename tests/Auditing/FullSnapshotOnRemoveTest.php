@@ -220,7 +220,7 @@ final class FullSnapshotOnRemoveTest extends TestCase
      */
     private function normalized(array $diffs): array
     {
-        return array_map(static fn (mixed $diff): mixed => \is_array($diff) && is_numeric($diff['old'] ?? null) ? ['new' => $diff['new'], 'old' => (int) $diff['old']] : $diff, $diffs);
+        return \array_map(static fn (mixed $diff): mixed => \is_array($diff) && is_numeric($diff['old'] ?? null) ? ['new' => $diff['new'], 'old' => (int) $diff['old']] : $diff, $diffs);
     }
 
     private function createAndInitEloquentProvider(): void

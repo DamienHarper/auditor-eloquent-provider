@@ -206,7 +206,7 @@ final readonly class AuditAdopter
                 // by range (the head is locked: no entry is chained below the adoption meanwhile), not by a list of ids,
                 // which a large batch would take over the limit of bound parameters
                 return $connection->table($auditTable)
-                    ->where('id', '>=', min(array_map(intval(...), $ids)))
+                    ->where('id', '>=', min(\array_map(\intval(...), $ids)))
                     ->where('id', '<=', $adoption)
                     ->whereNotNull('hash')
                     ->update(['hash' => null, 'previous_hash' => null])

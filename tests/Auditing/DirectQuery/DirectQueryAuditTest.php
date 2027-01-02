@@ -171,7 +171,7 @@ final class DirectQueryAuditTest extends TestCase
 
         $this->assertSame(['Post 1', 'Post 2', 'Post 3'], Post::query()->whereIn('id', [1, 2, 3])->orderBy('id')->pluck('title')->all());
         $written = \array_slice($this->entries(Post::class), 0, 3);
-        $this->assertSame([false, false, false], array_map(static fn (Entry $entry): bool => $entry->isDirect(), $written), 'The revert saves the models.');
+        $this->assertSame([false, false, false], \array_map(static fn (Entry $entry): bool => $entry->isDirect(), $written), 'The revert saves the models.');
     }
 
     public function testTheEntryTellsTheRowAsAModelWould(): void
@@ -198,7 +198,7 @@ final class DirectQueryAuditTest extends TestCase
         $this->assertSame('update', $restoration->type);
         $this->assertSame(['deleted_at'], array_keys($restoration->getDiffs()));
         $this->assertNull($restoration->getDiffs()['deleted_at']['new']);
-        $this->assertSame([1, 1], array_map(static fn (DirectQueryEvent $event): int => $event->changes, $this->events));
+        $this->assertSame([1, 1], \array_map(static fn (DirectQueryEvent $event): int => $event->changes, $this->events));
     }
 
     public function testTheRowsRemovedAreKeptWithAFullSnapshot(): void
@@ -294,8 +294,8 @@ final class DirectQueryAuditTest extends TestCase
         Manager::table('tags')->where('id', '<=', 2)->delete();
 
         $entries = $this->entries(PolymorphicTag::class);
-        $this->assertSame(['1', '1'], array_map(static fn (Entry $entry): string => $entry->objectId, $entries));
-        $this->assertSame([1, 1], array_map(static fn (DirectQueryEvent $event): int => $event->changes, $this->events));
+        $this->assertSame(['1', '1'], \array_map(static fn (Entry $entry): string => $entry->objectId, $entries));
+        $this->assertSame([1, 1], \array_map(static fn (DirectQueryEvent $event): int => $event->changes, $this->events));
     }
 
     public function testARowThatADeleteKeeps(): void
@@ -305,7 +305,7 @@ final class DirectQueryAuditTest extends TestCase
 
         Tag::query()->where('id', '<=', 3)->delete();
 
-        $this->assertSame(['1', '3'], $this->sorted(array_map(static fn (Entry $entry): string => $entry->objectId, $this->entries(Tag::class))));
+        $this->assertSame(['1', '3'], $this->sorted(\array_map(static fn (Entry $entry): string => $entry->objectId, $this->entries(Tag::class))));
         $this->assertSame(2, $this->events[0]->changes);
     }
 
@@ -713,7 +713,7 @@ final class DirectQueryAuditTest extends TestCase
 
         Tag::query()->orderByDesc('id')->limit(2)->delete();
 
-        $this->assertSame(['4', '5'], $this->sorted(array_map(static fn (Entry $entry): string => $entry->objectId, $this->entries(Tag::class))));
+        $this->assertSame(['4', '5'], $this->sorted(\array_map(static fn (Entry $entry): string => $entry->objectId, $this->entries(Tag::class))));
     }
 
     /**
@@ -869,7 +869,7 @@ final class DirectQueryAuditTest extends TestCase
 
         Author::query()->whereKey(1)->delete();
         $this->assertCount(1, $this->logger->records);
-        $this->assertSame([DirectQueryOutcome::Audited, DirectQueryOutcome::Reported], array_map(static fn (DirectQueryEvent $event): DirectQueryOutcome => $event->outcome, $this->events));
+        $this->assertSame([DirectQueryOutcome::Audited, DirectQueryOutcome::Reported], \array_map(static fn (DirectQueryEvent $event): DirectQueryOutcome => $event->outcome, $this->events));
     }
 
     public function testTheAttributeOfAModel(): void

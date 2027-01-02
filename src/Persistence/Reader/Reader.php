@@ -597,7 +597,7 @@ final class Reader implements AuditReaderInterface, AuditStatisticsInterface, In
      */
     private function checkRootQueryOptions(Configuration $configuration, ?array $include, array $paths): void
     {
-        $entities = array_map(strval(...), array_keys($configuration->getEntities()));
+        $entities = \array_map(\strval(...), array_keys($configuration->getEntities()));
         $unknown = array_diff($include ?? [], $entities);
         if ([] !== $unknown) {
             throw new InvalidArgumentException(\sprintf('Unknown audited models in "include": %s.', implode(', ', $unknown)));

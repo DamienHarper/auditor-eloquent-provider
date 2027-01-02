@@ -57,7 +57,7 @@ final readonly class RetentionPruner
     public function getAuditableEntities(): array
     {
         return array_values(array_filter(
-            array_map(strval(...), array_keys($this->configuration()->getEntities())),
+            \array_map(\strval(...), array_keys($this->configuration()->getEntities())),
             $this->provider->hasAuditTable(...),
         ));
     }

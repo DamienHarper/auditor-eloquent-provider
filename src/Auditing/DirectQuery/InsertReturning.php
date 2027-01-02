@@ -98,7 +98,7 @@ final readonly class InsertReturning
 
             $last = $row;
             if (++$count <= $limit) {
-                $rows[] = array_map($this->contents(...), $row);
+                $rows[] = \array_map($this->contents(...), $row);
             }
         }
 
@@ -120,7 +120,7 @@ final readonly class InsertReturning
      */
     private function columnsOf(array $record): array
     {
-        $columns = array_map(strval(...), array_keys($record));
+        $columns = \array_map(\strval(...), array_keys($record));
         $marker = array_search(self::MARKER, $columns, true);
 
         return false === $marker ? $columns : \array_slice($columns, 0, $marker);

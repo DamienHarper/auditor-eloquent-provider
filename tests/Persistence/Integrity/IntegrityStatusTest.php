@@ -757,7 +757,7 @@ final class IntegrityStatusTest extends TestCase
 
     public function testTheVerificationTableIsCreatedWithTheOtherIntegrityTables(): void
     {
-        $columns = array_map(mb_strtolower(...), $this->connection()->getSchemaBuilder()->getColumnListing($this->verificationTable()));
+        $columns = \array_map(mb_strtolower(...), $this->connection()->getSchemaBuilder()->getColumnListing($this->verificationTable()));
 
         $this->assertSame(['id', 'audit_table', 'verified_at', 'valid', 'from_last_seal', 'violation_count', 'last_entry_id', 'last_hash', 'data', 'key_id', 'algorithm', 'signature'], $columns);
     }

@@ -661,7 +661,7 @@ final readonly class SqlStatement
             }
         }
 
-        return null === $kind ? null : new self($kind, null, array_values(array_unique(array_filter($targets, is_string(...)))), unsupported: 'it starts with a CTE (WITH …)');
+        return null === $kind ? null : new self($kind, null, array_values(array_unique(array_filter($targets, \is_string(...)))), unsupported: 'it starts with a CTE (WITH …)');
     }
 
     /**

@@ -118,7 +118,7 @@ final class SnapshotterTest extends TestCase
 
     public function testTheHistoriesAreLookedUpByChunks(): void
     {
-        Manager::table('authors')->insert(array_map(static fn (int $i): array => ['fullname' => 'Author '.$i, 'email' => $i.'@example.com'], range(1, 600)));
+        Manager::table('authors')->insert(\array_map(static fn (int $i): array => ['fullname' => 'Author '.$i, 'email' => $i.'@example.com'], range(1, 600)));
         $snapshotter = new Snapshotter($this->provider);
         $this->assertSame(603, $snapshotter->snapshot(Author::class, batchSize: 1_000)->snapshotted);
 
@@ -263,8 +263,8 @@ final class SnapshotterTest extends TestCase
     {
         $table = new SchemaManager($this->provider)->getAuditTableName($entity);
 
-        return array_map(
-            static fn (object $row): array => array_map(static fn (mixed $value): mixed => \is_int($value) ? (string) $value : $value, (array) $row),
+        return \array_map(
+            static fn (object $row): array => \array_map(static fn (mixed $value): mixed => \is_int($value) ? (string) $value : $value, (array) $row),
             Manager::table($table)->orderBy('id')->get()->all(),
         );
     }

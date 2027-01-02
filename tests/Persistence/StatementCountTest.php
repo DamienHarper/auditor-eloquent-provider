@@ -172,7 +172,7 @@ final class StatementCountTest extends TestCase
         });
 
         $this->assertStatements(array_combine(
-            array_map(static fn (string $key): string => str_replace('posts_audit', 'tags_audit', $key), array_keys($expected)),
+            \array_map(static fn (string $key): string => str_replace('posts_audit', 'tags_audit', $key), array_keys($expected)),
             $expected
         ));
     }
