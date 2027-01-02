@@ -80,7 +80,7 @@ final class BlameOriginFilterTest extends TestCase
             $this->assertSame(
                 $this->ids($expected),
                 $this->ids($reader->createQuery(Author::class, ['blame_origin' => $origins, 'page_size' => null])->execute()),
-                implode(', ', array_map(static fn (BlameOrigin $origin): string => $origin->value, $origins)),
+                implode(', ', \array_map(static fn (BlameOrigin $origin): string => $origin->value, $origins)),
             );
         }
     }
@@ -120,6 +120,6 @@ final class BlameOriginFilterTest extends TestCase
      */
     private function ids(array $entries): array
     {
-        return array_map(static fn (Entry $entry): int => (int) $entry->id, $entries);
+        return \array_map(static fn (Entry $entry): int => (int) $entry->id, $entries);
     }
 }

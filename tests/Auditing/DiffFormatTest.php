@@ -349,7 +349,7 @@ final class DiffFormatTest extends TestCase
 
         ksort($diff);
 
-        return array_map($this->normalized(...), $diff);
+        return \array_map($this->normalized(...), $diff);
     }
 
     /**
@@ -365,7 +365,7 @@ final class DiffFormatTest extends TestCase
         $rank = static fn (int|string $key): int => \is_int($position = array_search($key, $expectedOrder, true)) ? $position : 99;
         uksort($diff, static fn (int|string $a, int|string $b): int => $rank($a) <=> $rank($b));
 
-        return array_map(fn (mixed $value): mixed => \is_array($value) && !\array_key_exists('new', $value) && !\array_key_exists('old', $value) ? $this->sorted($value) : $value, $diff);
+        return \array_map(fn (mixed $value): mixed => \is_array($value) && !\array_key_exists('new', $value) && !\array_key_exists('old', $value) ? $this->sorted($value) : $value, $diff);
     }
 
     private function configureEntities(): void

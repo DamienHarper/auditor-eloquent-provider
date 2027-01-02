@@ -113,7 +113,7 @@ final class Doctor
     public function resolveModel(string $name): array
     {
         $name = mb_ltrim($name, '\\');
-        $classes = array_values(array_unique([...$this->models, ...array_map(strval(...), array_keys($this->configuration($this->provider())->getEntities()))]));
+        $classes = array_values(array_unique([...$this->models, ...\array_map(\strval(...), array_keys($this->configuration($this->provider())->getEntities()))]));
         if (\in_array($name, $classes, true)) {
             return [$name];
         }
@@ -302,7 +302,7 @@ final class Doctor
             }
         }
 
-        foreach (array_unique([...$this->models, ...array_map(strval(...), array_keys($entities))]) as $model) {
+        foreach (array_unique([...$this->models, ...\array_map(\strval(...), array_keys($entities))]) as $model) {
             $ignored = class_exists($model) ? $this->unknownAttributes($model) : [];
             if ([] !== $ignored) {
                 $findings[] = new Finding(
@@ -331,7 +331,7 @@ final class Doctor
             $options = $configuration->getEntities()[$model];
             $auditedColumns = $options['audited_columns'] ?? null;
             if (\is_array($auditedColumns)) {
-                $unknown = array_diff(array_filter($auditedColumns, is_string(...)), $columns);
+                $unknown = array_diff(array_filter($auditedColumns, \is_string(...)), $columns);
                 if ([] !== $unknown) {
                     $findings[] = new Finding(Severity::Warning, \sprintf('The "audited_columns" of "%s" are not columns of its table: %s.', $model, $this->names($unknown)), 'Use the names of the columns, not the ones of accessors nor relations.', [$model]);
                 }
@@ -578,7 +578,7 @@ final class Doctor
      */
     private function columnsOf(Connection $connection, string $table): array
     {
-        return array_values(array_filter($connection->getSchemaBuilder()->getColumnListing($table), is_string(...)));
+        return array_values(array_filter($connection->getSchemaBuilder()->getColumnListing($table), \is_string(...)));
     }
 
     private function connectionName(string $model): ?string

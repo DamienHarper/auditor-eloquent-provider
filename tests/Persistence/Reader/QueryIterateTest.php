@@ -56,10 +56,10 @@ final class QueryIterateTest extends TestCase
         ];
 
         foreach ($orders as $name => $order) {
-            $expected = array_map(static fn (Entry $entry): int => (int) $entry->id, $order($this->authorQuery())->execute());
+            $expected = \array_map(static fn (Entry $entry): int => (int) $entry->id, $order($this->authorQuery())->execute());
             $rows = iterator_to_array($order($this->authorQuery())->iterate());
 
-            $ids = array_map(static fn (array $row): int => is_numeric($row['id']) ? (int) $row['id'] : 0, $rows);
+            $ids = \array_map(static fn (array $row): int => is_numeric($row['id']) ? (int) $row['id'] : 0, $rows);
             if (\in_array($name, ['order by date alone', 'order not ending with the id'], true)) {
                 sort($expected);
                 sort($ids);
@@ -85,8 +85,8 @@ final class QueryIterateTest extends TestCase
             ->addOrderBy(Query::TRANSACTION_ID, 'DESC')
             ->addOrderBy(Query::ID, 'DESC')
         ;
-        $expected = array_map(static fn (Entry $entry): int => (int) $entry->id, $order($this->authorQuery())->execute());
-        $ids = array_map(static fn (array $row): int => is_numeric($row['id']) ? (int) $row['id'] : 0, iterator_to_array($order($this->authorQuery())->iterate()));
+        $expected = \array_map(static fn (Entry $entry): int => (int) $entry->id, $order($this->authorQuery())->execute());
+        $ids = \array_map(static fn (array $row): int => is_numeric($row['id']) ? (int) $row['id'] : 0, iterator_to_array($order($this->authorQuery())->iterate()));
 
         $this->assertSame($expected, $ids);
     }
@@ -96,7 +96,7 @@ final class QueryIterateTest extends TestCase
         $connection = $this->sqlite();
         $connection->statement('CREATE TABLE authors_audit (id INTEGER PRIMARY KEY AUTOINCREMENT, object_id VARCHAR(255) NOT NULL, created_at DATETIME NOT NULL)');
         foreach (array_chunk(range(0, 2_499), 100) as $chunk) {
-            $connection->table('authors_audit')->insert(array_map(static fn (int $i): array => ['object_id' => (string) $i, 'created_at' => '2020-01-01 00:00:00'], $chunk));
+            $connection->table('authors_audit')->insert(\array_map(static fn (int $i): array => ['object_id' => (string) $i, 'created_at' => '2020-01-01 00:00:00'], $chunk));
         }
 
         $query = new Query('authors_audit', $connection, 'UTC')->addOrderBy(Query::CREATED_AT)->addOrderBy(Query::ID);
@@ -114,7 +114,7 @@ final class QueryIterateTest extends TestCase
         $connection = $this->sqlite();
         $connection->statement('CREATE TABLE authors_audit (ID INTEGER PRIMARY KEY AUTOINCREMENT, object_id VARCHAR(255) NOT NULL)');
         foreach (array_chunk(range(0, 1_000), 100) as $chunk) {
-            $connection->table('authors_audit')->insert(array_map(static fn (int $i): array => ['object_id' => (string) $i], $chunk));
+            $connection->table('authors_audit')->insert(\array_map(static fn (int $i): array => ['object_id' => (string) $i], $chunk));
         }
 
         $this->expectException(InvalidArgumentException::class);

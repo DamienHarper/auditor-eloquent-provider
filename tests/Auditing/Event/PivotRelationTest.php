@@ -66,7 +66,7 @@ final class PivotRelationTest extends TestCase
                 ['associate', 'tags', 'php'],
                 ['dissociate', 'tags', 'php'],
             ],
-            array_map(static fn (Entry $entry): array => [$entry->type, $entry->getDiffSource()['field'] ?? null, $entry->getDiffTarget()['label'] ?? null], $entries),
+            \array_map(static fn (Entry $entry): array => [$entry->type, $entry->getDiffSource()['field'] ?? null, $entry->getDiffTarget()['label'] ?? null], $entries),
         );
     }
 
@@ -115,7 +115,7 @@ final class PivotRelationTest extends TestCase
 
         $this->assertSame(
             [$one->title, $two->title],
-            array_map(static fn (Entry $entry): ?string => $entry->getDiffTarget()['label'] ?? null, $this->entries(Post::class, TransactionType::ASSOCIATE)),
+            \array_map(static fn (Entry $entry): ?string => $entry->getDiffTarget()['label'] ?? null, $this->entries(Post::class, TransactionType::ASSOCIATE)),
         );
 
         // a related model that no longer exists: its key is written under the name of the related key
@@ -137,7 +137,7 @@ final class PivotRelationTest extends TestCase
 
         $this->assertSame(
             ['tags', 'featuredComments'],
-            array_map(static fn (Entry $entry): ?string => $entry->getDiffSource()['field'] ?? null, $this->entries(Post::class, TransactionType::ASSOCIATE)),
+            \array_map(static fn (Entry $entry): ?string => $entry->getDiffSource()['field'] ?? null, $this->entries(Post::class, TransactionType::ASSOCIATE)),
         );
     }
 
@@ -175,7 +175,7 @@ final class PivotRelationTest extends TestCase
         $connection = $this->getDefaultConnection();
         $connection->enableQueryLog();
         $connection->transaction(static function () use ($post, $tags): void {
-            $post->tags()->attach(array_map(static fn (Tag $tag): int => $tag->id, $tags));
+            $post->tags()->attach(\array_map(static fn (Tag $tag): int => $tag->id, $tags));
         });
         $queries = array_column($connection->getQueryLog(), 'query');
         $connection->disableQueryLog();
@@ -183,7 +183,7 @@ final class PivotRelationTest extends TestCase
         $this->assertCount(1, $this->selectsFrom($queries, 'tags'));
         $this->assertSame(
             ['php', 'laravel', 'auditor'],
-            array_map(static fn (Entry $entry): ?string => $entry->getDiffTarget()['label'] ?? null, $this->entries(Post::class, TransactionType::ASSOCIATE)),
+            \array_map(static fn (Entry $entry): ?string => $entry->getDiffTarget()['label'] ?? null, $this->entries(Post::class, TransactionType::ASSOCIATE)),
         );
     }
 
@@ -279,7 +279,7 @@ final class PivotRelationTest extends TestCase
         $this->assertSame([], $this->selectsFrom($queries, 'tags'), 'The targets of an ignored relation are not read.');
         $this->assertSame(
             [['associate', 'featuredComments']],
-            array_map(static fn (Entry $entry): array => [$entry->type, $entry->getDiffSource()['field'] ?? null], $this->entries(Post::class)),
+            \array_map(static fn (Entry $entry): array => [$entry->type, $entry->getDiffSource()['field'] ?? null], $this->entries(Post::class)),
         );
     }
 

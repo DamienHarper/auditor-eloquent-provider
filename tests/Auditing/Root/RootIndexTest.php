@@ -65,7 +65,7 @@ final class RootIndexTest extends TestCase
     public function testHistoryIsSortedMostRecentFirst(): void
     {
         $history = $this->history(Author::class, 1);
-        $keys = array_map(static fn (Entry $entry): string => $entry->getSortKey(), $history);
+        $keys = \array_map(static fn (Entry $entry): string => $entry->getSortKey(), $history);
 
         $sorted = $keys;
         rsort($sorted);
@@ -78,11 +78,11 @@ final class RootIndexTest extends TestCase
             static fn (string $entity): bool => Comment::class !== $entity
         );
 
-        $entities = array_unique(array_map(static fn (Entry $entry): ?string => $entry->entity, $this->history(Post::class, 1)));
+        $entities = array_unique(\array_map(static fn (Entry $entry): ?string => $entry->entity, $this->history(Post::class, 1)));
         $this->assertSame([Comment::class, Post::class], $this->sorted($entities), 'The history of a root reads the models indexed under it.');
 
         $found = $this->reader()->find(new EntryCriteria(rootClass: Post::class, rootId: '1'), 100)->entries;
-        $this->assertSame([Post::class], $this->sorted(array_map(static fn (Entry $entry): ?string => $entry->entity, $found)), 'find() skips the models the user cannot read.');
+        $this->assertSame([Post::class], $this->sorted(\array_map(static fn (Entry $entry): ?string => $entry->entity, $found)), 'find() skips the models the user cannot read.');
 
         $this->expectException(AccessDeniedException::class);
         $this->history(Comment::class, 1);
@@ -101,7 +101,7 @@ final class RootIndexTest extends TestCase
     public function testPivotChangesAreIndexedUnderTheRootsOfTheParent(): void
     {
         $history = $this->history(Author::class, 1, ['author']);
-        $types = array_map(static fn (Entry $entry): string => $entry->entity.' '.$entry->type, $history);
+        $types = \array_map(static fn (Entry $entry): string => $entry->entity.' '.$entry->type, $history);
 
         // post #1 and post #2 were assigned to author #1, then post #1 got two tags
         $this->assertCount(2, array_keys($types, Post::class.' update', true));
@@ -252,8 +252,8 @@ final class RootIndexTest extends TestCase
     {
         $entries = $this->reader()->createQuery(Comment::class, ['root' => [Post::class, 3], 'page_size' => null])->execute();
 
-        $this->assertSame(['3', '2'], array_map(static fn (Entry $entry): string => $entry->objectId, $entries));
-        $this->assertSame(['post', 'post'], array_map(static fn (Entry $entry): ?string => $entry->rootPath, $entries));
+        $this->assertSame(['3', '2'], \array_map(static fn (Entry $entry): string => $entry->objectId, $entries));
+        $this->assertSame(['post', 'post'], \array_map(static fn (Entry $entry): ?string => $entry->rootPath, $entries));
         $this->assertSame(2, $this->reader()->createQuery(Comment::class, ['root' => [Post::class, 3], 'page_size' => null])->count());
     }
 
@@ -265,8 +265,8 @@ final class RootIndexTest extends TestCase
 
         $entries = $this->reader()->createQuery(Comment::class, ['page_size' => null])->execute();
 
-        $this->assertSame(['3', '2'], array_map(static fn (Entry $entry): string => $entry->objectId, $entries));
-        $this->assertSame(['post', 'post'], array_map(static fn (Entry $entry): ?string => $entry->rootPath, $entries));
+        $this->assertSame(['3', '2'], \array_map(static fn (Entry $entry): string => $entry->objectId, $entries));
+        $this->assertSame(['post', 'post'], \array_map(static fn (Entry $entry): ?string => $entry->rootPath, $entries));
     }
 
     public function testPayloadCarriesTheRoots(): void
@@ -391,9 +391,9 @@ final class RootIndexTest extends TestCase
 
         // the entries of the root itself are listed once, though they are also indexed under it
         $history = $this->history(Tag::class, 2);
-        $ids = array_map(static fn (Entry $entry): ?int => $entry->id, $history);
+        $ids = \array_map(static fn (Entry $entry): ?int => $entry->id, $history);
         $this->assertSame(array_values(array_unique($ids)), $ids);
-        $this->assertSame([TransactionType::REMOVE, TransactionType::INSERT], array_map(static fn (Entry $entry): string => $entry->type, $history));
+        $this->assertSame([TransactionType::REMOVE, TransactionType::INSERT], \array_map(static fn (Entry $entry): string => $entry->type, $history));
     }
 
     /**
@@ -401,7 +401,7 @@ final class RootIndexTest extends TestCase
      */
     private function commentEntries(string $rootClass, int $rootId): array
     {
-        return array_map(
+        return \array_map(
             static fn (Entry $entry): array => ['type' => $entry->type, 'post' => (string) ($entry->getDiffs()['post_id']['new'] ?? '')],
             $this->history($rootClass, $rootId, ['post'])
         );

@@ -207,8 +207,8 @@ final class ReaderTest extends TestCase
         $this->assertSame(\count($all), $page['numResults']);
         $this->assertSame(2, $page['currentPage']);
         $this->assertSame(
-            array_map(static fn (Entry $entry): int => $entry->id, \array_slice($all, 2, 2)),
-            array_map(static fn (Entry $entry): int => $entry->id, iterator_to_array($page['results'], false)),
+            \array_map(static fn (Entry $entry): int => $entry->id, \array_slice($all, 2, 2)),
+            \array_map(static fn (Entry $entry): int => $entry->id, iterator_to_array($page['results'], false)),
         );
     }
 

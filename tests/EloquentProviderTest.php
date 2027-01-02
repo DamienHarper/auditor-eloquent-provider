@@ -189,7 +189,7 @@ final class EloquentProviderTest extends TestCase
 
     public function testEveryReasonIsDescribed(): void
     {
-        $descriptions = array_map(static fn (NotAuditedReason $reason): string => $reason->describe(), NotAuditedReason::cases());
+        $descriptions = \array_map(static fn (NotAuditedReason $reason): string => $reason->describe(), NotAuditedReason::cases());
 
         $this->assertNotContains('', $descriptions);
         $this->assertCount(\count(NotAuditedReason::cases()), array_unique($descriptions));

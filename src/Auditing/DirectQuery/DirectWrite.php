@@ -60,6 +60,6 @@ final readonly class DirectWrite
      */
     public function entities(): array
     {
-        return array_map(static fn (Model $model): string => $model::class, $this->models);
+        return \array_map(static fn (Model $model): string => $model::class, $this->models);
     }
 }

@@ -86,7 +86,7 @@ final class RootIndexRebuilderTest extends TestCase
             ->unique()
             ->all()
         ;
-        $this->assertSame(['2'], array_values(array_map(strval(...), $authors)));
+        $this->assertSame(['2'], array_values(\array_map(\strval(...), $authors)));
     }
 
     public function testARebuildCanBeRunAgain(): void
@@ -280,7 +280,7 @@ final class RootIndexRebuilderTest extends TestCase
         $note->save();
 
         $written = $this->indexRows('notes_audit');
-        $roots = array_map(static fn (array $row): string => $row[0].'#'.$row[1].' '.$row[2], $written);
+        $roots = \array_map(static fn (array $row): string => $row[0].'#'.$row[1].' '.$row[2], $written);
         // insert: post #1, post #2 (by its title) and its author #1; the type change: author #1 and post #1 it leaves
         $this->assertCount(2, array_keys($roots, Post::class.'#1 notable', true));
         $this->assertCount(2, array_keys($roots, Author::class.'#1 notable', true));
@@ -455,8 +455,8 @@ final class RootIndexRebuilderTest extends TestCase
             $query->where('audit_table', $auditTable);
         }
 
-        $rows = array_map(
-            static fn (object $row): array => array_map(strval(...), array_values((array) $row)),
+        $rows = \array_map(
+            static fn (object $row): array => \array_map(\strval(...), array_values((array) $row)),
             $query->get()->all()
         );
         sort($rows);
@@ -499,7 +499,7 @@ final class RootIndexRebuilderTest extends TestCase
      */
     private function rootsOf(string $transactionId): array
     {
-        $roots = array_map(
+        $roots = \array_map(
             static fn (object $row): string => $row->root_class.'#'.$row->root_id.' '.$row->root_path,
             Manager::table('audit_root')->where('transaction_id', $transactionId)->get()->all()
         );

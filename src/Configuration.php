@@ -685,7 +685,7 @@ final class Configuration implements ConfigurationInterface
      */
     public function watchesDirectQueries(): bool
     {
-        $modes = array_map(fn (int|string $entity): string => $this->getDirectQueries((string) $entity), array_keys($this->entities ?? []));
+        $modes = \array_map(fn (int|string $entity): string => $this->getDirectQueries((string) $entity), array_keys($this->entities ?? []));
 
         return [] !== array_diff([$this->directQueries, ...$modes], [self::DIRECT_QUERIES_IGNORE]);
     }
@@ -893,7 +893,7 @@ final class Configuration implements ConfigurationInterface
         // a runtime change made before the provider is set is not taken for the configured state)
         $entities = $this->provider instanceof EloquentProvider
             ? $this->getEntities()
-            : new AttributeLoader()->load(array_map(strval(...), array_keys($this->entities ?? [])), $this->entities ?? []);
+            : new AttributeLoader()->load(\array_map(\strval(...), array_keys($this->entities ?? [])), $this->entities ?? []);
 
         $skipped = [];
         foreach ($entities as $entity => $options) {

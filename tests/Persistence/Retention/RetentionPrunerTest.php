@@ -313,7 +313,7 @@ final class RetentionPrunerTest extends TestCase
      */
     private function indexRows(): array
     {
-        $rows = array_map(
+        $rows = \array_map(
             static fn (object $row): string => $row->audit_table.' '.$row->object_id.' '.mb_rtrim($row->transaction_id),
             Manager::table($this->provider->getConfiguration()->getRootIndexTableName())->get(['audit_table', 'object_id', 'transaction_id'])->all(),
         );
@@ -329,6 +329,6 @@ final class RetentionPrunerTest extends TestCase
     {
         $table = new SchemaManager($this->provider)->getAuditTableName($entity);
 
-        return array_map(strval(...), Manager::table($table)->orderBy('id')->pluck('object_id')->all());
+        return \array_map(\strval(...), Manager::table($table)->orderBy('id')->pluck('object_id')->all());
     }
 }

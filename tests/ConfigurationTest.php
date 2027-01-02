@@ -193,7 +193,7 @@ final class ConfigurationTest extends TestCase
     #[TestWith([['author' => 'object'], 'string', 'stdClass'])]
     public function testRootResolverMustReturnModelsKeyedByPath(array $roots, string $keyType, string $valueType): void
     {
-        $roots = array_map(static fn (string $value): mixed => match ($value) {
+        $roots = \array_map(static fn (string $value): mixed => match ($value) {
             'model' => new Author(),
             'object' => new \stdClass(),
             default => $value,

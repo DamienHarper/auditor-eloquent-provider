@@ -438,7 +438,7 @@ final class EloquentSubscriberTest extends TestCase
      */
     private function authorNames(): array
     {
-        return array_map(
+        return \array_map(
             static fn (Entry $entry): mixed => $entry->getDiffs()['fullname']['new'] ?? null,
             $this->reader()->createQuery(Author::class, ['page_size' => null])->execute()
         );

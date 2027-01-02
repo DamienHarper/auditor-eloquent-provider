@@ -688,8 +688,8 @@ final class DirectQueryAuditor
         $configuration = $this->configuration();
         $options = $configuration->getEntities()[$model::class];
         $ignored = [...$configuration->getIgnoredColumns(), ...\is_array($options['ignored_columns'] ?? null) ? $options['ignored_columns'] : []];
-        $ignored = array_map(mb_strtolower(...), array_filter($ignored, is_string(...)));
-        $audited = \is_array($options['audited_columns'] ?? null) ? array_map(mb_strtolower(...), array_filter($options['audited_columns'], is_string(...))) : null;
+        $ignored = \array_map(mb_strtolower(...), array_filter($ignored, \is_string(...)));
+        $audited = \is_array($options['audited_columns'] ?? null) ? \array_map(mb_strtolower(...), array_filter($options['audited_columns'], \is_string(...))) : null;
 
         return array_any($columns, static fn (string $column): bool => !\in_array($column, $ignored, true) && (null === $audited || \in_array($column, $audited, true)));
     }
@@ -730,7 +730,7 @@ final class DirectQueryAuditor
      */
     private function tablesOf(Connection $connection): array
     {
-        $entities = array_map(strval(...), array_keys($this->configuration()->getEntities()));
+        $entities = \array_map(\strval(...), array_keys($this->configuration()->getEntities()));
         $default = Model::getConnectionResolver()?->getDefaultConnection();
 
         // the audited models, the default connection, its database and its prefix can change between two statements
@@ -794,14 +794,14 @@ final class DirectQueryAuditor
         if ('pgsql' === $connection->getDriverName()) {
             $searchPath = $connection->getConfig('search_path') ?? $connection->getConfig('schema') ?? 'public';
             $schemas = \is_string($searchPath) ? explode(',', $searchPath) : $searchPath;
-            $qualifiers = array_map(
+            $qualifiers = \array_map(
                 static fn (string $schema): string => mb_strtolower(mb_trim($schema, " \t\n\"'")),
-                \is_array($schemas) ? array_filter($schemas, is_string(...)) : [],
+                \is_array($schemas) ? array_filter($schemas, \is_string(...)) : [],
             );
         }
 
         if (!str_contains($name, '.')) {
-            return [$name, ...array_map(static fn (string $qualifier): string => $qualifier.'.'.$name, array_values($qualifiers))];
+            return [$name, ...\array_map(static fn (string $qualifier): string => $qualifier.'.'.$name, array_values($qualifiers))];
         }
 
         [$qualifier, $table] = explode('.', $name, 2);

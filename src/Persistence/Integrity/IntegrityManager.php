@@ -149,7 +149,7 @@ final readonly class IntegrityManager
 
         [$checkpoints, $refused] = new ChainVerifier($this->configuration->getCheckpointSigner())->timestampable($auditTable, $this->getCheckpoints($auditTable));
         $timestamped = [];
-        $failures = array_map(static fn (string $message): TimestampException => new TimestampException($message), $refused);
+        $failures = \array_map(static fn (string $message): TimestampException => new TimestampException($message), $refused);
         foreach ($authorities as $authority) {
             try {
                 foreach ($checkpoints as $checkpoint) {

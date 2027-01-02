@@ -52,7 +52,7 @@ final class FieldValueSearchTest extends TestCase
     {
         $page = new Reader($this->provider)->find(new EntryCriteria(entities: [Product::class], fieldValues: [$value]));
 
-        return array_map(static fn ($entry): string => $entry->type, $page->entries);
+        return \array_map(static fn ($entry): string => $entry->type, $page->entries);
     }
 
     private function configureEntities(): void

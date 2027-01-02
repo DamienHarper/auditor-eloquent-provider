@@ -99,7 +99,7 @@ final class ReaderHistoryTest extends TestCase
         $this->createPost();
 
         $entries = $this->reader()->getFieldHistory(Post::class, $this->post->id, 'title')->execute();
-        $this->assertSame(['update', 'update', 'insert'], array_map(static fn (Entry $entry): string => $entry->type, $entries));
+        $this->assertSame(['update', 'update', 'insert'], \array_map(static fn (Entry $entry): string => $entry->type, $entries));
 
         $all = $this->reader()->getFieldHistory(Post::class, null, 'title')->execute();
         $this->assertGreaterThan(\count($entries), \count($all), 'All the posts of a class.');
@@ -166,10 +166,10 @@ final class ReaderHistoryTest extends TestCase
 
         $this->assertSame([], $reader->createQuery(Post::class, ['object_id' => (string) $other->id])->execute(), 'A filter on the column of the scope does not widen it.');
         $this->assertSame([], $reader->createQuery(Post::class, ['object_id' => (string) $other->id])->resetQueryPart('filters')->addFilter(new SimpleFilter(Query::OBJECT_ID, (string) $other->id))->execute(), 'Resetting the filters keeps the scope.');
-        $this->assertSame([(string) $this->post->id], array_values(array_unique(array_map(static fn (Entry $entry): string => $entry->objectId, $reader->createQuery(Post::class, ['page_size' => null])->resetQueryPart('filters')->execute()))));
+        $this->assertSame([(string) $this->post->id], array_values(array_unique(\array_map(static fn (Entry $entry): string => $entry->objectId, $reader->createQuery(Post::class, ['page_size' => null])->resetQueryPart('filters')->execute()))));
         $this->assertSame([], $reader->createQuery(Post::class)->getFilters()[Query::OBJECT_ID], 'The filters of the scope are kept apart.');
 
-        $transactionIds = array_map(static fn (Entry $entry): ?string => $entry->transactionId, $reader->createQuery(Post::class, ['page_size' => null])->execute());
+        $transactionIds = \array_map(static fn (Entry $entry): ?string => $entry->transactionId, $reader->createQuery(Post::class, ['page_size' => null])->execute());
         $this->assertCount(3, $transactionIds);
         $first = $reader->createQuery(Post::class, ['transaction_id' => $transactionIds[0]]);
         $this->assertSame([], $first->transactionEntries([$transactionIds[1]]), 'The entries of transactions keep the filter of the query on the transaction column.');
@@ -189,7 +189,7 @@ final class ReaderHistoryTest extends TestCase
         $query = $this->reader()->createQuery(Post::class, ['type' => 'insert', 'object_id' => (string) $other->id]);
 
         $this->assertSame([], array_filter($query->getFilters()), 'The filters of the scope are not filters of the query.');
-        $this->assertSame([(string) $this->post->id], array_values(array_unique(array_map(static fn (Entry $entry): string => $entry->objectId, $query->resetQueryPart('filters')->execute()))));
+        $this->assertSame([(string) $this->post->id], array_values(array_unique(\array_map(static fn (Entry $entry): string => $entry->objectId, $query->resetQueryPart('filters')->execute()))));
     }
 
     public function testTheReadScopeSeesTheFiltersOfTheQuery(): void
@@ -197,7 +197,7 @@ final class ReaderHistoryTest extends TestCase
         $this->createPost();
         $seen = [];
         $this->configuration()->setReadScope(static function (Query $query) use (&$seen): void {
-            $seen[] = array_map(static fn (FilterInterface $filter): mixed => $filter->getValue(), $query->getFilters()[Query::OBJECT_ID]);
+            $seen[] = \array_map(static fn (FilterInterface $filter): mixed => $filter->getValue(), $query->getFilters()[Query::OBJECT_ID]);
             if ([] === $query->getFilters()[Query::OBJECT_ID]) {
                 $query->addFilter(new SimpleFilter(Query::TYPE, 'insert'));
             }
@@ -225,8 +225,8 @@ final class ReaderHistoryTest extends TestCase
 
         $this->assertNotEmpty($entries);
         $this->assertSame(
-            array_map(static fn (Entry $entry): ?int => $entry->id, $entries),
-            array_map(static fn (array $row): int => is_numeric($row['id']) ? (int) $row['id'] : 0, $rows),
+            \array_map(static fn (Entry $entry): ?int => $entry->id, $entries),
+            \array_map(static fn (array $row): int => is_numeric($row['id']) ? (int) $row['id'] : 0, $rows),
         );
         $this->assertIsString($rows[0]['created_at'], 'The raw value of created_at.');
         $this->assertArrayNotHasKey('entity', $rows[0]);
@@ -267,6 +267,6 @@ final class ReaderHistoryTest extends TestCase
      */
     private function types(array $entries): array
     {
-        return array_values(array_unique(array_map(static fn (Entry $entry): string => $entry->type, $entries)));
+        return array_values(array_unique(\array_map(static fn (Entry $entry): string => $entry->type, $entries)));
     }
 }

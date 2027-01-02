@@ -156,7 +156,7 @@ final class ReverterTest extends TestCase
 
         $plan = $this->reverter()->revert($transaction);
 
-        $this->assertSame([['unlink', 'Invoice'], ['delete', 'Invoice'], ['delete', 'Invoice'], ['delete', 'Customer']], array_values(array_filter(array_map(static fn (array $operation): array => \array_slice($operation, 0, 2), $this->summary($plan)), static fn (array $operation): bool => 'Label' !== $operation[1])));
+        $this->assertSame([['unlink', 'Invoice'], ['delete', 'Invoice'], ['delete', 'Invoice'], ['delete', 'Customer']], array_values(array_filter(\array_map(static fn (array $operation): array => \array_slice($operation, 0, 2), $this->summary($plan)), static fn (array $operation): bool => 'Label' !== $operation[1])));
         $this->assertSame([0, 0, 0, 0], [Customer::count(), Invoice::count(), Manager::table('invoice_label')->count(), Label::count()]);
         $this->assertSame(1, Label::withTrashed()->count(), 'A model that can be soft deleted is.');
         $this->assertSame('dissociate', $this->lastEntry(Invoice::class, ['type' => 'dissociate'])->type);
@@ -256,7 +256,7 @@ final class ReverterTest extends TestCase
 
         $this->assertSame([['unsupported', 'labels']], $this->obstacles($this->reverter()->plan($transaction)));
         $this->reverter()->revert($transaction, ConflictStrategy::Skip);
-        $this->assertSame([1, 2], $invoice->labels()->orderBy('position')->pluck('position')->map(intval(...))->all());
+        $this->assertSame([1, 2], $invoice->labels()->orderBy('position')->pluck('position')->map(\intval(...))->all());
     }
 
     /**
@@ -389,7 +389,7 @@ final class ReverterTest extends TestCase
         $this->reverter()->revert($transaction);
 
         $this->assertSame(['b', null], [$second->fresh()->name, $second->fresh()->deleted_at]);
-        $diffs = array_map(static fn (Entry $entry): array => array_keys($entry->getDiffs()), new Reader($this->provider)->createQuery(Label::class, ['object_id' => $second->id, 'page_size' => 2])->resetOrderBy()->addOrderBy('id', 'DESC')->execute());
+        $diffs = \array_map(static fn (Entry $entry): array => array_keys($entry->getDiffs()), new Reader($this->provider)->createQuery(Label::class, ['object_id' => $second->id, 'page_size' => 2])->resetOrderBy()->addOrderBy('id', 'DESC')->execute());
         $this->assertSame([['name'], ['deleted_at']], $diffs);
     }
 
@@ -506,9 +506,9 @@ final class ReverterTest extends TestCase
 
     public function testAModelLinkedToManyOthers(): void
     {
-        $ids = array_map(static fn (int $i): string => \sprintf('01ARZ3NDEKTSV4RRFFQ69G%04d', $i), range(1, 1_100));
+        $ids = \array_map(static fn (int $i): string => \sprintf('01ARZ3NDEKTSV4RRFFQ69G%04d', $i), range(1, 1_100));
         foreach (array_chunk($ids, 100) as $chunk) {
-            Manager::table('labels')->insert(array_map(static fn (string $id): array => ['id' => $id, 'name' => $id], $chunk));
+            Manager::table('labels')->insert(\array_map(static fn (string $id): array => ['id' => $id, 'name' => $id], $chunk));
         }
 
         $invoice = null;
@@ -741,7 +741,7 @@ final class ReverterTest extends TestCase
 
         $this->assertSame([5, 2], [(int) Customer::findOrFail($customer->id)->points, (int) Customer::findOrFail($told->id)->points]);
         $notices = array_filter($plan->notices, static fn (Obstacle $notice): bool => ObstacleKind::UnknownState === $notice->kind);
-        $this->assertSame([[(string) $customer->id, 'points']], array_values(array_map(static fn (Obstacle $notice): array => [$notice->object->id, $notice->field], $notices)));
+        $this->assertSame([[(string) $customer->id, 'points']], array_values(\array_map(static fn (Obstacle $notice): array => [$notice->object->id, $notice->field], $notices)));
     }
 
     /**
@@ -779,7 +779,7 @@ final class ReverterTest extends TestCase
 
         $this->reverter()->revert([$transaction, $extra]);
 
-        $row = array_map(static fn (mixed $value): string => str_replace(' ', '', (string) $value), (array) Manager::table('lines')->find($line->id));
+        $row = \array_map(static fn (mixed $value): string => str_replace(' ', '', (string) $value), (array) Manager::table('lines')->find($line->id));
         foreach (['"theme":"light"', '"filters":{}', '"list":[]'] as $part) {
             $this->assertStringContainsString($part, $row['options']);
         }
@@ -1086,7 +1086,7 @@ final class ReverterTest extends TestCase
         // null when it was deleted: its entries do not tell it from an empty document
         $line->fresh()->update(['extra' => null]);
         $plan = $this->reverter()->revert($this->transaction(static fn () => $line->delete()));
-        $this->assertSame([[ObstacleKind::UnknownState, 'extra']], array_map(static fn (Obstacle $notice): array => [$notice->kind, $notice->field], $plan->notices));
+        $this->assertSame([[ObstacleKind::UnknownState, 'extra']], \array_map(static fn (Obstacle $notice): array => [$notice->kind, $notice->field], $plan->notices));
         $this->assertNull(Line::find($line->id)?->extra);
     }
 
@@ -1255,7 +1255,7 @@ final class ReverterTest extends TestCase
     private function transaction(\Closure $callback): string
     {
         Manager::connection()->transaction(static fn () => $callback());
-        $entries = array_filter(array_map(fn (string $class): ?Entry => $this->lastEntry($class), array_filter([Customer::class, Invoice::class, Label::class, Line::class], $this->provider->hasAuditTable(...))));
+        $entries = array_filter(\array_map(fn (string $class): ?Entry => $this->lastEntry($class), array_filter([Customer::class, Invoice::class, Label::class, Line::class], $this->provider->hasAuditTable(...))));
         usort($entries, static fn (Entry $a, Entry $b): int => strcmp((string) $b->transactionId, (string) $a->transactionId));
 
         return (string) $entries[0]->transactionId;
@@ -1292,7 +1292,7 @@ final class ReverterTest extends TestCase
      */
     private function summary(RevertPlan $plan): array
     {
-        return array_map(static fn (RevertOperation $operation): array => [
+        return \array_map(static fn (RevertOperation $operation): array => [
             $operation->kind->value,
             mb_substr((string) mb_strrchr($operation->object->class, '\\'), 1),
             array_keys($operation->values),
@@ -1304,6 +1304,6 @@ final class ReverterTest extends TestCase
      */
     private function obstacles(RevertPlan $plan): array
     {
-        return array_map(static fn (Obstacle $obstacle): array => [$obstacle->kind->value, $obstacle->field], $plan->obstacles);
+        return \array_map(static fn (Obstacle $obstacle): array => [$obstacle->kind->value, $obstacle->field], $plan->obstacles);
     }
 }

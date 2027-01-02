@@ -80,7 +80,7 @@ final class BatchInsertTest extends TestCase
             $this->assertArrayNotHasKey('id', $payload, 'A listener that runs before the auditor cannot read the id: the entries are buffered.');
         }
 
-        $this->assertSame(2, Manager::table('comments_audit')->where('type', 'insert')->whereIn('object_id', Comment::query()->whereIn('body', ['First', 'Second'])->pluck('id')->map(strval(...))->all())->count());
+        $this->assertSame(2, Manager::table('comments_audit')->where('type', 'insert')->whereIn('object_id', Comment::query()->whereIn('body', ['First', 'Second'])->pluck('id')->map(\strval(...))->all())->count());
     }
 
     #[DataProvider('provideAutoBatchSizeWritesOneByOneForALaterListenerCases')]
@@ -577,7 +577,7 @@ final class BatchInsertTest extends TestCase
 
             ksort($value);
 
-            return array_map($sort, $value);
+            return \array_map($sort, $value);
         };
 
         return $sort(json_decode((string) $json, true));

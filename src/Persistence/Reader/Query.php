@@ -200,7 +200,7 @@ final class Query
             }
 
             /** @var list<array<string, mixed>> $rows */
-            $rows = array_map(static fn (mixed $row): array => (array) $row, $builder->get()->all());
+            $rows = \array_map(static fn (mixed $row): array => (array) $row, $builder->get()->all());
             foreach ($rows as $row) {
                 yield $key++ => $row;
             }
@@ -1149,7 +1149,7 @@ final class Query
             if ([] !== $met) {
                 $latest = [];
                 // by chunks: old SQLite versions bind at most 999 parameters
-                foreach (array_chunk(array_map(strval(...), array_keys($met)), 500) as $chunk) {
+                foreach (array_chunk(\array_map(\strval(...), array_keys($met)), 500) as $chunk) {
                     $latestRows = $this->buildTransactionQueryBuilder()
                         ->selectRaw(\sprintf('%s AS tx, MAX(created_at) AS last_at', $column))
                         ->whereRaw(\sprintf('%s IN (%s)', $column, implode(', ', array_fill(0, \count($chunk), '?'))), $chunk)
@@ -1222,7 +1222,7 @@ final class Query
     private function summaries(array $found, int $limit, int $offset): array
     {
         $column = $this->transactionColumn();
-        $page = array_map(fn (array $transaction): array => [$transaction[0], $transaction[1], new \DateTimeImmutable($transaction[2], $this->timezone)], array_values($found));
+        $page = \array_map(fn (array $transaction): array => [$transaction[0], $transaction[1], new \DateTimeImmutable($transaction[2], $this->timezone)], array_values($found));
         usort($page, static fn (array $a, array $b): int => [$b[2], $b[0] ?? '', $b[1] ?? 0] <=> [$a[2], $a[0] ?? '', $a[1] ?? 0]);
         $page = \array_slice($page, $offset, $limit);
 
@@ -1244,7 +1244,7 @@ final class Query
             }
         }
 
-        return array_map(fn (array $transaction): TransactionSummary => new TransactionSummary(
+        return \array_map(fn (array $transaction): TransactionSummary => new TransactionSummary(
             $transaction[0],
             $transaction[1],
             null === $transaction[0] ? $this->table : null,
@@ -1282,7 +1282,7 @@ final class Query
      */
     private function columns(): array
     {
-        return $this->columns ??= array_values(array_map(strval(...), $this->connection->getSchemaBuilder()->getColumnListing($this->table)));
+        return $this->columns ??= array_values(\array_map(\strval(...), $this->connection->getSchemaBuilder()->getColumnListing($this->table)));
     }
 
     /**

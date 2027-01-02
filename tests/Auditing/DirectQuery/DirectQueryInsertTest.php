@@ -266,7 +266,7 @@ final class DirectQueryInsertTest extends TestCase
 
         // only the rows inserted are listened to: the reader sets its own mode
         Manager::connection()->getEventDispatcher()->forget(StatementPrepared::class);
-        $this->assertSame($expected, array_map(static fn (mixed $row): mixed => \is_object($row) ? ['object' => get_object_vars($row)] : $row, $rows));
+        $this->assertSame($expected, \array_map(static fn (mixed $row): mixed => \is_object($row) ? ['object' => get_object_vars($row)] : $row, $rows));
         $this->assertSame([3 => 'x', 4 => 'y'], $this->titlesOf($this->entries(Tag::class)));
     }
 
@@ -304,7 +304,7 @@ final class DirectQueryInsertTest extends TestCase
         }
 
         $this->assertSame(['x', 'y'], $rows);
-        $this->assertSame([['title' => 'x']], array_map(get_object_vars(...), Manager::connection()->selectResultSets("INSERT INTO tags (title) VALUES ('x') RETURNING title", [], false)[0]));
+        $this->assertSame([['title' => 'x']], \array_map(get_object_vars(...), Manager::connection()->selectResultSets("INSERT INTO tags (title) VALUES ('x') RETURNING title", [], false)[0]));
         $this->assertSame([], Manager::connection()->selectFromWriteConnection('INSERT INTO tags (title) SELECT title FROM tags WHERE id = 99 RETURNING id'));
         $this->assertCount(3, $this->entries(Tag::class));
     }

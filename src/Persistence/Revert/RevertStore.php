@@ -370,7 +370,7 @@ final class RevertStore implements RevertStoreInterface
             return [];
         }
 
-        return $this->columns[$table] ??= array_column(array_map(static fn (array $column): array => [
+        return $this->columns[$table] ??= array_column(\array_map(static fn (array $column): array => [
             'name' => $column['name'],
             'type' => mb_strtolower($column['type_name']),
             // "decimal(10,2)"; a type without its precision keeps every decimal
@@ -606,7 +606,7 @@ final class RevertStore implements RevertStoreInterface
         $configuration = $this->provider->getConfiguration();
         \assert($configuration instanceof Configuration);
 
-        return array_map(strval(...), array_keys($configuration->getEntities()));
+        return \array_map(\strval(...), array_keys($configuration->getEntities()));
     }
 
     /**

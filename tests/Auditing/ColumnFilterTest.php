@@ -237,7 +237,7 @@ final class ColumnFilterTest extends TestCase
      */
     private function sortedKeys(array $diffs): array
     {
-        $keys = array_map(strval(...), array_keys($diffs));
+        $keys = \array_map(\strval(...), array_keys($diffs));
         sort($keys);
 
         return $keys;

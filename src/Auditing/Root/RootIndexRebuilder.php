@@ -82,7 +82,7 @@ final class RootIndexRebuilder
     public function rebuild(?array $entities = null, bool $dryRun = false): array
     {
         $configuration = $this->configuration();
-        $audited = array_map(strval(...), array_keys($configuration->getEntities()));
+        $audited = \array_map(\strval(...), array_keys($configuration->getEntities()));
         $unknown = array_diff($entities ?? [], $audited);
         if ([] !== $unknown) {
             throw new InvalidArgumentException(\sprintf('Unknown audited entities: %s.', implode(', ', $unknown)));
@@ -290,7 +290,7 @@ final class RootIndexRebuilder
             ->get()
         ;
         foreach ($found as $existingRow) {
-            $existing[implode("\0", array_map(static fn (mixed $value): string => \is_scalar($value) ? (string) $value : '', (array) $existingRow))] = true;
+            $existing[implode("\0", \array_map(static fn (mixed $value): string => \is_scalar($value) ? (string) $value : '', (array) $existingRow))] = true;
         }
 
         $rows = array_values(array_filter($rows, static fn (array $row): bool => !isset($existing[implode("\0", [$row['root_class'], $row['root_id'], $row['root_path'], $row['object_id'], $row['transaction_id']])])));

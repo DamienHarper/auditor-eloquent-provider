@@ -177,7 +177,7 @@ final readonly class JsonFilter implements QueryAwareFilterInterface
         $quote = JsonPlatformHelper::MARIADB === $platform
             ? static fn (string $key): string => json_encode($key, JSON_THROW_ON_ERROR)
             : static fn (string $key): string => '"'.$key.'"';
-        $params = ['json_path' => '$'.implode('', array_map(static fn (string $key): string => '.'.$quote($key), $this->keys))];
+        $params = ['json_path' => '$'.implode('', \array_map(static fn (string $key): string => '.'.$quote($key), $this->keys))];
 
         if (JsonPlatformHelper::SQLITE === $platform) {
             // json_extract() returns typed values: booleans as 1 and 0, numbers as numbers
@@ -200,7 +200,7 @@ final readonly class JsonFilter implements QueryAwareFilterInterface
     private function comparedValue(): array|string
     {
         if (\is_array($this->value)) {
-            return array_values(array_map(fn (mixed $item): string => $this->text($item, $this->operator), $this->value));
+            return array_values(\array_map(fn (mixed $item): string => $this->text($item, $this->operator), $this->value));
         }
 
         return $this->text($this->value, $this->operator);

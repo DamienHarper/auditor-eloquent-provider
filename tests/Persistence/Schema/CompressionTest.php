@@ -129,7 +129,7 @@ final class CompressionTest extends TestCase
      */
     private function compressedColumns(string $table): array
     {
-        $columns = array_map(
+        $columns = \array_map(
             static fn (object $row): string => mb_strtolower((string) ((array) $row)['name']),
             $this->getDefaultConnection()->select(
                 "SELECT COLUMN_NAME AS name FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_TYPE LIKE '%COMPRESSED%'",
@@ -146,7 +146,7 @@ final class CompressionTest extends TestCase
      */
     private function diffsOf(string $table): array
     {
-        return array_map(strval(...), Manager::table($table)->orderBy('id')->pluck('diffs')->all());
+        return \array_map(\strval(...), Manager::table($table)->orderBy('id')->pluck('diffs')->all());
     }
 
     private function replaceProvider(bool $compression): void

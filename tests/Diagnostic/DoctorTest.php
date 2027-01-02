@@ -63,7 +63,7 @@ final class DoctorTest extends TestCase
             'Audited fields',
             'Many-to-many relations',
             'Audit tables',
-        ], array_map(static fn (Check $check): string => $check->label, new Doctor($this->provider->getAuditor())->examine()));
+        ], \array_map(static fn (Check $check): string => $check->label, new Doctor($this->provider->getAuditor())->examine()));
     }
 
     public function testNothingIsWritten(): void
@@ -321,7 +321,7 @@ final class DoctorTest extends TestCase
         $this->entities([Tag::class => [], Author::class => [], TaggedPost::class => ['audit_table' => 'posts_audit']]);
 
         $checks = new Doctor($this->provider->getAuditor())->examine();
-        $findings = array_values(array_filter(array_merge(...array_map(static fn (Check $check): array => $check->findings, $checks)), static fn (Finding $finding): bool => Severity::Error === $finding->severity));
+        $findings = array_values(array_filter(array_merge(...\array_map(static fn (Check $check): array => $check->findings, $checks)), static fn (Finding $finding): bool => Severity::Error === $finding->severity));
         $this->assertCount(1, $findings);
         $this->assertSame([Tag::class, Author::class], $findings[0]->models);
         $this->assertTrue($findings[0]->concerns(Tag::class));
@@ -494,7 +494,7 @@ final class DoctorTest extends TestCase
     {
         $checks = new Doctor($this->provider->getAuditor(), $models)->examine();
 
-        return array_map(static fn (Finding $finding): array => $finding->models, array_merge(...array_map(static fn (Check $check): array => $check->findings, $checks)));
+        return \array_map(static fn (Finding $finding): array => $finding->models, array_merge(...\array_map(static fn (Check $check): array => $check->findings, $checks)));
     }
 
     /**
@@ -504,9 +504,9 @@ final class DoctorTest extends TestCase
      */
     private function messages(array $checks): array
     {
-        return array_map(
+        return \array_map(
             static fn (Finding $finding): string => $finding->severity->name.': '.$finding->message,
-            array_merge(...array_map(static fn (Check $check): array => $check->findings, $checks)),
+            array_merge(...\array_map(static fn (Check $check): array => $check->findings, $checks)),
         );
     }
 
